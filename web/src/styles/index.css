@@ -745,3 +745,174 @@ For commercial licensing, please contact support@quantumnous.com
     display: none;
   }
 }
+
+/* ── Cool Ice-White & Ocean-Slate landing surfaces ─────────────────────── */
+.jiji-hero-bg {
+  background:
+    radial-gradient(
+      760px 420px at 82% 20%,
+      rgba(36, 117, 232, 0.08),
+      transparent 66%
+    ),
+    radial-gradient(
+      540px 360px at 12% 16%,
+      rgba(25, 157, 149, 0.065),
+      transparent 64%
+    ),
+    var(--background);
+}
+
+.dark .jiji-hero-bg {
+  background:
+    radial-gradient(
+      ellipse 56% 52% at 80% 24%,
+      rgba(34, 81, 107, 0.45),
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 44% 40% at 14% 20%,
+      rgba(25, 157, 149, 0.16),
+      transparent 68%
+    ),
+    var(--background);
+}
+
+.jiji-crystal-text {
+  background: linear-gradient(
+    174deg,
+    #58b4ff 0%,
+    #1c80eb 34%,
+    #0e5ad9 64%,
+    #199d95 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dark .jiji-crystal-text {
+  background: linear-gradient(
+    174deg,
+    #e2f3ff 0%,
+    #8bc8ff 36%,
+    #5ba8f6 70%,
+    #5eead4 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.jiji-soft-band {
+  background-color: var(--surface-soft, var(--muted));
+}
+
+.jiji-card {
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  transition:
+    border-color 0.22s ease,
+    box-shadow 0.22s ease,
+    transform 0.22s ease;
+}
+
+.jiji-card:hover {
+  border-color: var(
+    --border-accent-soft,
+    color-mix(in srgb, var(--primary) 34%, var(--border))
+  );
+  box-shadow: var(--card-hover-shadow, 0 10px 28px rgba(25, 53, 74, 0.06));
+}
+
+/* Subtle top-down pastel washes for the 3-column comparison cards */
+.jiji-wash-mint {
+  background: linear-gradient(
+    180deg,
+    rgba(25, 157, 149, 0.075) 0%,
+    var(--card) 58%
+  );
+}
+
+.jiji-wash-slate {
+  background: linear-gradient(
+    180deg,
+    rgba(97, 122, 137, 0.07) 0%,
+    var(--card) 58%
+  );
+}
+
+.jiji-wash-blue {
+  background: linear-gradient(
+    180deg,
+    rgba(36, 117, 232, 0.08) 0%,
+    var(--card) 58%
+  );
+}
+
+.dark .jiji-wash-mint {
+  background: linear-gradient(
+    180deg,
+    rgba(45, 212, 191, 0.1) 0%,
+    var(--card) 62%
+  );
+}
+
+.dark .jiji-wash-slate {
+  background: linear-gradient(
+    180deg,
+    rgba(148, 163, 184, 0.08) 0%,
+    var(--card) 62%
+  );
+}
+
+.dark .jiji-wash-blue {
+  background: linear-gradient(
+    180deg,
+    rgba(130, 191, 248, 0.11) 0%,
+    var(--card) 62%
+  );
+}
+
+/* Native <details> FAQ card matching jiji.cc/#faq */
+.jiji-faq-item {
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.jiji-faq-item:hover {
+  border-color: var(
+    --border-accent-soft,
+    color-mix(in srgb, var(--primary) 38%, var(--border))
+  );
+}
+
+.jiji-faq-item[open] {
+  border-color: var(
+    --border-accent-soft,
+    color-mix(in srgb, var(--primary) 50%, var(--border))
+  );
+  box-shadow: 0 8px 24px -14px rgba(36, 117, 232, 0.22);
+}
+
+.jiji-faq-summary::-webkit-details-marker {
+  display: none;
+}
+
+.jiji-faq-item[open] .jiji-faq-plus {
+  transform: rotate(45deg);
+  color: var(--primary);
+}
+
+.jiji-closing-banner {
+  background: linear-gradient(110deg, #edf5ff 0%, #ebf7f6 100%);
+  border: 1px solid var(--border);
+}
+
+.dark .jiji-closing-banner {
+  background: linear-gradient(110deg, #203f58 0%, #244c4d 100%);
+  border-color: var(--border);
+}

@@ -207,6 +207,8 @@ export function PublicHeader(props: PublicHeaderProps) {
           )}
         >
           <nav
+            data-slot='public-header-nav'
+            data-scrolled={scrolled ? 'true' : 'false'}
             className={cn(
               'flex items-center justify-between gap-2 transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
               scrolled

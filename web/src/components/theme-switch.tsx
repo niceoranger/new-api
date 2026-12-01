@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Check, Moon, Sun } from 'lucide-react'
+import { Check, Moon, Palette, Sun } from 'lucide-react'
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -25,14 +25,30 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { useThemeCustomization } from '@/context/theme-customization-provider'
 import { useTheme } from '@/context/theme-provider'
+import { THEME_PRESETS } from '@/lib/theme-customization'
 import { cn } from '@/lib/utils'
+
+function getPresetDotBackground(
+  preset: (typeof THEME_PRESETS)[number]
+): string {
+  if (preset.value === 'clear-blue') {
+    return 'linear-gradient(135deg, #2563eb 0%, #38bdf8 60%, #22d3ee 100%)'
+  }
+  return `linear-gradient(135deg, ${preset.swatches[0]} 0%, ${preset.swatches[1] ?? preset.swatches[0]} 100%)`
+}
 
 export function ThemeSwitch() {
   const { t } = useTranslation()
   const { theme, setTheme } = useTheme()
+  const { customization, setPreset } = useThemeCustomization()
 
   /* Update theme-color meta tag
    * when theme is updated */
@@ -73,6 +89,35 @@ export function ThemeSwitch() {
             className={cn('ms-auto', theme !== 'system' && 'hidden')}
           />
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <Palette className='size-3.5 opacity-75' aria-hidden='true' />
+            <span>{t('Color preset')}</span>
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className='min-w-44'>
+            {THEME_PRESETS.map((preset) => (
+              <DropdownMenuItem
+                key={preset.value}
+                onClick={() => setPreset(preset.value)}
+              >
+                <span
+                  aria-hidden='true'
+                  className='ring-border/60 size-3 shrink-0 rounded-full ring-1'
+                  style={{ background: getPresetDotBackground(preset) }}
+                />
+                <span className='truncate'>{t(`preset.${preset.value}`)}</span>
+                <Check
+                  size={14}
+                  className={cn(
+                    'ms-auto',
+                    customization.preset !== preset.value && 'hidden'
+                  )}
+                />
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
       </DropdownMenuContent>
     </DropdownMenu>
   )

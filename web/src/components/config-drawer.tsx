@@ -244,6 +244,18 @@ function ThemeConfig() {
   )
 }
 
+function getPresetSwatchBackground(
+  preset: (typeof THEME_PRESETS)[number]
+): string {
+  if (preset.value === 'default') {
+    return 'linear-gradient(135deg, oklch(0.68 0.2 25) 0%, oklch(0.8 0.17 85) 25%, oklch(0.72 0.18 155) 50%, oklch(0.66 0.19 245) 75%, oklch(0.68 0.2 315) 100%)'
+  }
+  if (preset.value === 'clear-blue') {
+    return 'linear-gradient(135deg, #2563eb 0%, #38bdf8 60%, #22d3ee 100%)'
+  }
+  return `linear-gradient(135deg, ${preset.swatches[0]} 0%, ${preset.swatches[1] ?? preset.swatches[0]} 100%)`
+}
+
 function PresetConfig() {
   const { t } = useTranslation()
   const { defaults, customization, setPreset } = useThemeCustomization()
@@ -279,10 +291,7 @@ function PresetConfig() {
                 aria-hidden='true'
                 className='absolute inset-0 rounded-md'
                 style={{
-                  background:
-                    preset.value === 'default'
-                      ? 'linear-gradient(135deg, oklch(0.68 0.2 25) 0%, oklch(0.8 0.17 85) 25%, oklch(0.72 0.18 155) 50%, oklch(0.66 0.19 245) 75%, oklch(0.68 0.2 315) 100%)'
-                      : `linear-gradient(135deg, ${preset.swatches[0]} 0%, ${preset.swatches[1] ?? preset.swatches[0]} 100%)`,
+                  background: getPresetSwatchBackground(preset),
                 }}
               />
               <CircleCheck

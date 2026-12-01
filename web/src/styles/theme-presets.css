@@ -291,6 +291,136 @@ For commercial licensing, please contact support@quantumnous.com
   --sidebar-ring: oklch(0.6359 0.1699 307.95);
 }
 
+/* ── Clear Blue ───────────────────────────────────────────────────────── */
+/*
+ * Cool ice-white & ocean-slate editorial palette:
+ * Light mode pairs #F9FCFD ice-white canvas, #FFFFFF cards, #EFF7FB soft
+ * bands, #DCEBEF cyan-slate hairlines, #19354A navy ink, #2475E8 cobalt
+ * blue, and #199D95 flow-mint telemetry accents.
+ * Dark mode pairs #101F2D deep ocean-navy canvas, #192E3F cards, #152B3B
+ * soft bands, #344E61 hairlines, #E8F1F8 ink, and #82BFF8 sky-blue accents.
+ * Opted out of the semantic surface bridge so every neutral stays crisp.
+ */
+[data-theme-preset='clear-blue'] {
+  --background: #f9fcfd;
+  --foreground: #19354a;
+
+  --card: #ffffff;
+  --card-foreground: #19354a;
+  --popover: #ffffff;
+  --popover-foreground: #19354a;
+
+  --primary: #2475e8;
+  --primary-foreground: #ffffff;
+  --secondary: #eff7fb;
+  --secondary-foreground: #19354a;
+
+  --muted: #eff7fb;
+  --muted-foreground: #617a89;
+  --accent: #edf5ff;
+  --accent-foreground: #195dc4;
+
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --success: #199d95;
+  --success-foreground: #ffffff;
+  --warning: #d97706;
+  --warning-foreground: #ffffff;
+  --info: #2376d7;
+  --info-foreground: #ffffff;
+  --neutral: #617a89;
+  --neutral-foreground: #ffffff;
+
+  --border: #dcebef;
+  --input: #cbe0e8;
+  --ring: #2475e8;
+
+  --chart-1: #2475e8; /* cobalt blue */
+  --chart-2: #199d95; /* flow mint */
+  --chart-3: #308d97; /* deep teal */
+  --chart-4: #5aa8f5; /* sky blue */
+  --chart-5: #617a89; /* cool slate */
+
+  --sidebar: #f3f9fb;
+  --sidebar-foreground: #19354a;
+  --sidebar-primary: #2475e8;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #edf5ff;
+  --sidebar-accent-foreground: #195dc4;
+  --sidebar-border: #dcebef;
+  --sidebar-ring: #2475e8;
+
+  --skeleton-base: #eaf3f7;
+  --skeleton-highlight: #f7fbfd;
+
+  --radius: 0.625rem;
+
+  /* Editorial surface helpers */
+  --surface-soft: #eff7fb;
+  --surface-tile: #f4f9fc;
+  --flow-mint: #199d95;
+  --border-accent-soft: #9dc0f5;
+  --card-hover-shadow: 0 10px 28px rgba(25, 53, 74, 0.06);
+}
+.dark [data-theme-preset='clear-blue'] {
+  --background: #101f2d;
+  --foreground: #e8f1f8;
+
+  --card: #192e3f;
+  --card-foreground: #e8f1f8;
+  --popover: #1d3548;
+  --popover-foreground: #e8f1f8;
+
+  --primary: #82bff8;
+  --primary-foreground: #0f2030;
+  --secondary: #1f394d;
+  --secondary-foreground: #e8f1f8;
+
+  --muted: #152b3b;
+  --muted-foreground: #b0c3d2;
+  --accent: #244255;
+  --accent-foreground: #e8f1f8;
+
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --success: #2dd4bf;
+  --success-foreground: #0f2030;
+  --warning: #fbbf24;
+  --warning-foreground: #0f2030;
+  --info: #82bff8;
+  --info-foreground: #0f2030;
+  --neutral: #b0c3d2;
+  --neutral-foreground: #0f2030;
+
+  --border: #344e61;
+  --input: #3c5a70;
+  --ring: #82bff8;
+
+  --chart-1: #82bff8;
+  --chart-2: #2dd4bf;
+  --chart-3: #5eead4;
+  --chart-4: #60a5fa;
+  --chart-5: #94a3b8;
+
+  --sidebar: #112637;
+  --sidebar-foreground: #e8f1f8;
+  --sidebar-primary: #82bff8;
+  --sidebar-primary-foreground: #0f2030;
+  --sidebar-accent: #244255;
+  --sidebar-accent-foreground: #e8f1f8;
+  --sidebar-border: #304858;
+  --sidebar-ring: #82bff8;
+
+  --skeleton-base: #1b3244;
+  --skeleton-highlight: #244056;
+
+  --surface-soft: #152b3b;
+  --surface-tile: #142736;
+  --flow-mint: #2dd4bf;
+  --border-accent-soft: #5b97d5;
+  --card-hover-shadow: 0 14px 34px rgba(5, 13, 21, 0.42);
+}
+
 /* ── Simple Large-font ────────────────────────────────────────────────── */
 [data-theme-preset='simple-large'] {
   --background: oklch(0.99 0 0);
@@ -426,10 +556,13 @@ For commercial licensing, please contact support@quantumnous.com
  *   - `anthropic`: warm cream surfaces are a brand choice, NOT a primary-mix
  *     derivation (the Anthropic system deliberately uses warm neutrals for
  *     cards/borders rather than tinting them with the clay accent).
- *   - `simple-large`: keeps intentionally neutral, high-contrast surfaces. */
+ *   - `simple-large`: keeps intentionally neutral, high-contrast surfaces.
+ *   - `clear-blue`: keeps clean neutral white / obsidian surfaces with hairline borders. */
 [data-theme-preset]:not([data-theme-preset='default']):not(
-  [data-theme-preset='anthropic']
-):not([data-theme-preset='simple-large']) {
+    [data-theme-preset='anthropic']
+  ):not([data-theme-preset='simple-large']):not(
+    [data-theme-preset='clear-blue']
+  ) {
   --card: color-mix(in oklch, var(--primary) 3%, var(--background));
   --popover: color-mix(in oklch, var(--primary) 5%, var(--background));
   --muted: color-mix(in oklch, var(--primary) 7%, var(--background));
@@ -454,7 +587,9 @@ For commercial licensing, please contact support@quantumnous.com
 .dark
   [data-theme-preset]:not([data-theme-preset='default']):not(
     [data-theme-preset='anthropic']
-  ):not([data-theme-preset='simple-large']) {
+  ):not([data-theme-preset='simple-large']):not(
+    [data-theme-preset='clear-blue']
+  ) {
   --card: color-mix(in oklch, var(--primary) 8%, var(--background));
   --popover: color-mix(in oklch, var(--primary) 12%, var(--background));
   --muted: color-mix(in oklch, var(--primary) 12%, var(--background));
@@ -469,6 +604,24 @@ For commercial licensing, please contact support@quantumnous.com
   --sidebar: color-mix(in oklch, var(--primary) 5%, var(--background));
   --sidebar-accent: color-mix(in oklch, var(--primary) 18%, var(--background));
   --sidebar-border: color-mix(in oklch, var(--primary) 22%, var(--background));
+}
+
+/* ── Clear Blue surface refinements ───────────────────────────────────── */
+[data-theme-preset='clear-blue'] ::selection {
+  background: rgba(90, 162, 255, 0.35);
+}
+[data-theme-preset='clear-blue'] [data-slot='card'] {
+  --tw-ring-color: var(--border);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+.dark [data-theme-preset='clear-blue'] [data-slot='card'] {
+  box-shadow: none;
+}
+[data-theme-preset='clear-blue']
+  [data-slot='public-header-nav'][data-scrolled='true'] {
+  background-color: color-mix(in srgb, var(--background) 82%, transparent);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
 }
 
 /* ── Anthropic ────────────────────────────────────────────────────────── */

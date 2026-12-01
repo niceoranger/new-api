@@ -19,23 +19,46 @@ For commercial licensing, please contact support@quantumnous.com
 import { useRef, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { AnimateInView } from '@/components/animate-in-view'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
+import { getLobeIcon } from '@/lib/lobe-icon'
+
+const ECOSYSTEM_PROVIDERS = [
+  { name: 'OpenAI', icon: 'OpenAI' },
+  { name: 'Claude', icon: 'Claude.Color' },
+  { name: 'Anthropic', icon: 'Anthropic' },
+  { name: 'Gemini', icon: 'Gemini.Color' },
+  { name: 'DeepSeek', icon: 'DeepSeek.Color' },
+  { name: 'Qwen', icon: 'Qwen.Color' },
+  { name: 'Meta', icon: 'Meta.Color' },
+  { name: 'Mistral', icon: 'Mistral.Color' },
+  { name: 'xAI', icon: 'Grok' },
+] as const
+
 interface CounterProps {
   end: number
   suffix?: string
   prefix?: string
   duration?: number
   decimals?: number
+  locale?: string
 }
 
 function Counter(props: CounterProps) {
-  const { end, suffix = '', prefix = '', duration = 1600, decimals = 0 } = props
   const ref = useRef<HTMLSpanElement>(null)
   const startedRef = useRef(false)
+  const end = props.end
+  const suffix = props.suffix ?? ''
+  const prefix = props.prefix ?? ''
+  const duration = props.duration ?? 1600
+  const decimals = props.decimals ?? 0
+  const locale = props.locale
 
   const formatValue = useCallback(
     (v: number) =>
-      decimals > 0 ? v.toFixed(decimals) : Math.round(v).toLocaleString(),
-    [decimals]
+      decimals > 0 ? v.toFixed(decimals) : formatNumber(Math.round(v), locale),
+    [decimals, locale]
   )
 
   const animate = useCallback(() => {
@@ -69,7 +92,7 @@ function Counter(props: CounterProps) {
           observer.unobserve(el)
         }
       },
-      { threshold: 0.5 }
+      { threshold: 0.4 }
     )
 
     observer.observe(el)
@@ -95,7 +118,8 @@ interface StatItem {
 }
 
 export function Stats(_props: StatsProps) {
-  const { t } = useTranslation()
+  const { i18n, t } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
 
   const stats: StatItem[] = [
     { end: 50, suffix: '+', label: t('upstream services integrated') },
@@ -105,20 +129,48 @@ export function Stats(_props: StatsProps) {
   ]
 
   return (
-    <div className='border-border/40 bg-muted/10 relative z-10 border-y'>
-      <div className='mx-auto max-w-6xl px-6 py-10 md:py-12'>
-        <div className='grid grid-cols-2 gap-8 md:grid-cols-4 md:gap-12'>
-          {stats.map((s) => (
+    <div className='relative z-10'>
+      {/* 4-column hero stat strip with crisp vertical hairline dividers */}
+      <div className='border-border bg-card/80 border-t'>
+        <AnimateInView
+          animation='fade-up'
+          className='mx-auto max-w-[1180px] px-6 py-7'
+        >
+          <div className='divide-border grid grid-cols-2 gap-y-5 md:grid-cols-4 md:divide-x'>
+            {stats.map((s) => (
+              <div
+                key={s.label}
+                className='flex flex-col items-center px-4 text-center'
+              >
+                <span className='text-foreground font-mono text-2xl font-bold tracking-tight md:text-[28px]'>
+                  <Counter
+                    end={s.end}
+                    suffix={s.suffix}
+                    decimals={s.decimals}
+                    locale={locale}
+                  />
+                </span>
+                <span className='text-muted-foreground mt-1 text-xs'>
+                  {s.label}
+                </span>
+              </div>
+            ))}
+          </div>
+        </AnimateInView>
+      </div>
+
+      {/* Model Ecosystem Strip bounded by hairline borders (jiji.cc style) */}
+      <div className='border-border bg-card border-y'>
+        <div className='mx-auto flex max-w-[1180px] flex-wrap items-center justify-center gap-x-8 gap-y-3 px-6 py-4 md:justify-between'>
+          {ECOSYSTEM_PROVIDERS.map((provider) => (
             <div
-              key={s.label}
-              className='flex flex-col items-center text-center'
+              key={provider.name}
+              className='text-muted-foreground hover:text-foreground inline-flex items-center gap-2 text-xs font-semibold tracking-wide transition-colors'
             >
-              <span className='text-2xl font-bold tracking-tight md:text-3xl'>
-                <Counter end={s.end} suffix={s.suffix} decimals={s.decimals} />
+              <span className='flex size-5 shrink-0 items-center justify-center'>
+                {getLobeIcon(provider.icon, 18)}
               </span>
-              <span className='text-muted-foreground mt-1.5 text-xs'>
-                {s.label}
-              </span>
+              <span>{provider.name}</span>
             </div>
           ))}
         </div>
