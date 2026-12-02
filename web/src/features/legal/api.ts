@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
 
-import type { LegalDocumentResponse } from './types'
+import type { LegalDocumentResponse, LegalInfoResponse } from './types'
 
 // Both documents drop the client's global `Cache-Control: no-store` for the
 // same reason as getNotice in @/lib/api: `no-store` stops the browser from
@@ -36,5 +36,17 @@ export async function getPrivacyPolicy(): Promise<LegalDocumentResponse> {
   const res = await api.get<LegalDocumentResponse>('/api/privacy-policy', {
     headers: { 'Cache-Control': null },
   })
+  return res.data
+}
+
+export async function getRefundPolicy(): Promise<LegalDocumentResponse> {
+  const res = await api.get<LegalDocumentResponse>('/api/refund-policy', {
+    headers: { 'Cache-Control': null },
+  })
+  return res.data
+}
+
+export async function getLegalInfo(): Promise<LegalInfoResponse> {
+  const res = await api.get<LegalInfoResponse>('/api/legal-info')
   return res.data
 }

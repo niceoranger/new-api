@@ -20,6 +20,7 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"sync"
@@ -44,9 +45,10 @@ type cachedModelHealth struct {
 }
 
 var (
-	healthCacheMu      sync.RWMutex
-	channelHealthCache = map[string]cachedChannelHealth{}
-	modelHealthCache   = map[int]cachedModelHealth{}
+	healthCacheMu        sync.RWMutex
+	channelHealthCache   = map[string]cachedChannelHealth{}
+	modelHealthCache     = map[int]cachedModelHealth{}
+	healthCacheLastSweep time.Time
 )
 
 // ResetHealthCaches clears in-memory health aggregation caches (primarily for tests).
@@ -54,7 +56,27 @@ func ResetHealthCaches() {
 	healthCacheMu.Lock()
 	clear(channelHealthCache)
 	clear(modelHealthCache)
+	healthCacheLastSweep = time.Time{}
 	healthCacheMu.Unlock()
+}
+
+// sweepHealthCachesLocked drops expired entries so a per-user cache cannot grow
+// without bound on a long-running process. Callers must hold the write lock.
+func sweepHealthCachesLocked(now time.Time) {
+	if len(modelHealthCache) < 1024 && now.Sub(healthCacheLastSweep) < time.Minute {
+		return
+	}
+	healthCacheLastSweep = now
+	for key, entry := range channelHealthCache {
+		if now.After(entry.expiresAt) {
+			delete(channelHealthCache, key)
+		}
+	}
+	for key, entry := range modelHealthCache {
+		if now.After(entry.expiresAt) {
+			delete(modelHealthCache, key)
+		}
+	}
 }
 
 // ChannelHealth is the sanitized, user-facing view of a channel: no key, base
@@ -137,7 +159,7 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 		row := byChannel[channel.Id]
 		health = append(health, ChannelHealth{
 			Id:           channel.Id,
-			Name:         channel.Name,
+			Name:         fmt.Sprintf("Channel #%d", channel.Id),
 			Status:       channel.Status,
 			ResponseTime: channel.ResponseTime,
 			TestTime:     channel.TestTime,
@@ -151,6 +173,7 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 		expiresAt: now.Add(channelHealthCacheTTL),
 		items:     slices.Clone(health),
 	}
+	sweepHealthCachesLocked(now)
 	healthCacheMu.Unlock()
 	return health, nil
 }
@@ -226,6 +249,7 @@ func GetUserModelHealth(userId int, window time.Duration) ([]ModelHealth, error)
 		expiresAt: now.Add(modelHealthCacheTTL),
 		items:     slices.Clone(out),
 	}
+	sweepHealthCachesLocked(now)
 	healthCacheMu.Unlock()
 	return out, nil
 }

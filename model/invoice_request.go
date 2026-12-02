@@ -21,6 +21,7 @@ package model
 import (
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,9 +31,16 @@ import (
 )
 
 const (
-	InvoiceStatusPending  = "pending"
-	InvoiceStatusIssued   = "issued"
-	InvoiceStatusRejected = "rejected"
+	InvoiceStatusPending   = "pending"
+	InvoiceStatusIssued    = "issued"
+	InvoiceStatusRejected  = "rejected"
+	InvoiceStatusCancelled = "cancelled"
+)
+
+const (
+	InvoiceTypePersonal       = "personal"
+	InvoiceTypeCompanyNormal  = "company_normal"
+	InvoiceTypeCompanySpecial = "company_special"
 )
 
 var (
@@ -40,27 +48,39 @@ var (
 	ErrInvoiceNotFound           error = common.NewMessage("Invoice request not found")
 	ErrInvoiceInsufficientAmount error = common.NewMessage("Requested amount exceeds available invoiceable balance")
 	ErrInvoiceCannotModify       error = common.NewMessage("Invoice request status cannot be changed")
+	ErrInvoiceCurrencyRequired   error = common.NewMessage("Invoice currency is required")
+	ErrInvoiceTypeInvalid        error = common.NewMessage("Invalid invoice type")
+	ErrInvoiceRejectReasonNeeded error = common.NewMessage("A rejection reason is required")
 )
 
 // InvoiceRequest is a user's request for a receipt/invoice covering a paid
-// top-up amount.
+// top-up amount. Currency scopes the request to one payment currency because
+// top-up money is stored in the gateway's own currency.
 type InvoiceRequest struct {
-	Id        int     `json:"id" gorm:"primaryKey"`
-	UserId    int     `json:"user_id" gorm:"index"`
-	Username  string  `json:"username,omitempty" gorm:"-"`
-	Amount    float64 `json:"amount"`
-	Title     string  `json:"title" gorm:"type:varchar(200)"`
-	TaxNo     string  `json:"tax_no" gorm:"type:varchar(64)"`
-	Email     string  `json:"email" gorm:"type:varchar(128)"`
-	Remark    string  `json:"remark" gorm:"type:text"`
-	Status    string  `json:"status" gorm:"type:varchar(16);index"`
-	CreatedAt int64   `json:"created_at" gorm:"bigint"`
-	UpdatedAt int64   `json:"updated_at" gorm:"bigint"`
+	Id           int     `json:"id" gorm:"primaryKey"`
+	UserId       int     `json:"user_id" gorm:"index"`
+	Username     string  `json:"username,omitempty" gorm:"-"`
+	Amount       float64 `json:"amount"`
+	Currency     string  `json:"currency" gorm:"type:varchar(8);index"`
+	InvoiceType  string  `json:"invoice_type" gorm:"type:varchar(32)"`
+	Title        string  `json:"title" gorm:"type:varchar(200)"`
+	TaxNo        string  `json:"tax_no" gorm:"type:varchar(64)"`
+	Email        string  `json:"email" gorm:"type:varchar(128)"`
+	Remark       string  `json:"remark" gorm:"type:text"`
+	Status       string  `json:"status" gorm:"type:varchar(16);index"`
+	InvoiceNo    string  `json:"invoice_no" gorm:"type:varchar(128)"`
+	FileUrl      string  `json:"file_url" gorm:"type:varchar(512)"`
+	RejectReason string  `json:"reject_reason" gorm:"type:varchar(500)"`
+	ReviewedBy   int     `json:"reviewed_by"`
+	ReviewedAt   int64   `json:"reviewed_at" gorm:"bigint"`
+	CreatedAt    int64   `json:"created_at" gorm:"bigint"`
+	UpdatedAt    int64   `json:"updated_at" gorm:"bigint"`
 }
 
 // InvoiceSummary reports how much of a user's completed top-ups remains
-// eligible for new invoice requests.
+// eligible for new invoice requests in one currency.
 type InvoiceSummary struct {
+	Currency        string  `json:"currency"`
 	TotalPaid       float64 `json:"total_paid"`
 	UsedAmount      float64 `json:"used_amount"`
 	AvailableAmount float64 `json:"available_amount"`
@@ -68,17 +88,26 @@ type InvoiceSummary struct {
 
 func IsValidInvoiceStatus(status string) bool {
 	switch status {
-	case InvoiceStatusPending, InvoiceStatusIssued, InvoiceStatusRejected:
+	case InvoiceStatusPending, InvoiceStatusIssued, InvoiceStatusRejected, InvoiceStatusCancelled:
 		return true
 	default:
 		return false
 	}
 }
 
-func computeInvoiceSummary(tx *gorm.DB, userId int) (*InvoiceSummary, error) {
+func IsValidInvoiceType(invoiceType string) bool {
+	switch invoiceType {
+	case InvoiceTypePersonal, InvoiceTypeCompanyNormal, InvoiceTypeCompanySpecial:
+		return true
+	default:
+		return false
+	}
+}
+
+func computeInvoiceSummary(tx *gorm.DB, userId int, currency string) (*InvoiceSummary, error) {
 	var totalPaid float64
 	if err := tx.Model(&TopUp{}).
-		Where("user_id = ? AND status = ?", userId, common.TopUpStatusSuccess).
+		Where("user_id = ? AND status = ? AND currency = ? AND amount > 0", userId, common.TopUpStatusSuccess, currency).
 		Select("COALESCE(SUM(money), 0)").
 		Scan(&totalPaid).Error; err != nil {
 		return nil, err
@@ -86,7 +115,7 @@ func computeInvoiceSummary(tx *gorm.DB, userId int) (*InvoiceSummary, error) {
 
 	var usedAmount float64
 	if err := tx.Model(&InvoiceRequest{}).
-		Where("user_id = ? AND status IN ?", userId, []string{InvoiceStatusPending, InvoiceStatusIssued}).
+		Where("user_id = ? AND currency = ? AND status IN ?", userId, currency, []string{InvoiceStatusPending, InvoiceStatusIssued}).
 		Select("COALESCE(SUM(amount), 0)").
 		Scan(&usedAmount).Error; err != nil {
 		return nil, err
@@ -103,17 +132,104 @@ func computeInvoiceSummary(tx *gorm.DB, userId int) (*InvoiceSummary, error) {
 	usedF, _ := dUsed.Float64()
 	availF, _ := dAvail.Float64()
 	return &InvoiceSummary{
+		Currency:        currency,
 		TotalPaid:       totalF,
 		UsedAmount:      usedF,
 		AvailableAmount: availF,
 	}, nil
 }
 
-func GetUserInvoiceSummary(userId int) (*InvoiceSummary, error) {
-	return computeInvoiceSummary(DB, userId)
+// GetUserInvoiceSummaries returns one summary per currency the user has paid
+// in, so invoices never mix USD and CNY amounts.
+func GetUserInvoiceSummaries(userId int) ([]*InvoiceSummary, error) {
+	var paidRows []struct {
+		Currency  string
+		TotalPaid float64
+	}
+	if err := DB.Model(&TopUp{}).
+		Where("user_id = ? AND status = ? AND amount > 0 AND currency <> ''", userId, common.TopUpStatusSuccess).
+		Select("currency, COALESCE(SUM(money), 0) AS total_paid").
+		Group("currency").
+		Scan(&paidRows).Error; err != nil {
+		return nil, err
+	}
+
+	var usedRows []struct {
+		Currency   string
+		UsedAmount float64
+	}
+	if err := DB.Model(&InvoiceRequest{}).
+		Where("user_id = ? AND status IN ?", userId, []string{InvoiceStatusPending, InvoiceStatusIssued}).
+		Select("currency, COALESCE(SUM(amount), 0) AS used_amount").
+		Group("currency").
+		Scan(&usedRows).Error; err != nil {
+		return nil, err
+	}
+
+	usedByCurrency := make(map[string]float64, len(usedRows))
+	for _, row := range usedRows {
+		usedByCurrency[row.Currency] = row.UsedAmount
+	}
+
+	summaries := make([]*InvoiceSummary, 0, len(paidRows))
+	for _, row := range paidRows {
+		currency := strings.TrimSpace(row.Currency)
+		if currency == "" {
+			continue
+		}
+		dTotal := decimal.NewFromFloat(row.TotalPaid).Round(2)
+		dUsed := decimal.NewFromFloat(usedByCurrency[currency]).Round(2)
+		dAvail := dTotal.Sub(dUsed)
+		if dAvail.IsNegative() {
+			dAvail = decimal.Zero
+		}
+		totalF, _ := dTotal.Float64()
+		usedF, _ := dUsed.Float64()
+		availF, _ := dAvail.Float64()
+		summaries = append(summaries, &InvoiceSummary{
+			Currency:        currency,
+			TotalPaid:       totalF,
+			UsedAmount:      usedF,
+			AvailableAmount: availF,
+		})
+	}
+	slices.SortFunc(summaries, func(a, b *InvoiceSummary) int {
+		return strings.Compare(a.Currency, b.Currency)
+	})
+	return summaries, nil
+}
+
+// migrateInvoiceCurrency backfills historical requests, which were all treated
+// as CNY before currency scoping existed.
+func migrateInvoiceCurrency() error {
+	if !DB.Migrator().HasTable(&InvoiceRequest{}) {
+		return nil
+	}
+	return DB.Exec("UPDATE invoice_requests SET currency = 'CNY' WHERE currency IS NULL OR currency = ''").Error
+}
+
+func GetUserInvoiceSummary(userId int) ([]*InvoiceSummary, error) {
+	return GetUserInvoiceSummaries(userId)
 }
 
 func CreateInvoiceRequest(record *InvoiceRequest) error {
+	record.Currency = strings.ToUpper(strings.TrimSpace(record.Currency))
+	if record.Currency == "" {
+		return ErrInvoiceCurrencyRequired
+	}
+	if len(record.Currency) > 8 {
+		return common.NewMessage("Invoice currency is too long")
+	}
+	record.InvoiceType = strings.TrimSpace(record.InvoiceType)
+	if record.InvoiceType == "" {
+		record.InvoiceType = InvoiceTypePersonal
+	}
+	if !IsValidInvoiceType(record.InvoiceType) {
+		return ErrInvoiceTypeInvalid
+	}
+	if record.InvoiceType != InvoiceTypePersonal && strings.TrimSpace(record.TaxNo) == "" {
+		return common.NewMessage("Tax number is required for company invoices")
+	}
 	if strings.TrimSpace(record.Title) == "" ||
 		math.IsNaN(record.Amount) || math.IsInf(record.Amount, 0) || record.Amount <= 0 {
 		return common.NewMessage("Amount and title are required")
@@ -136,7 +252,7 @@ func CreateInvoiceRequest(record *InvoiceRequest) error {
 		if err := lockForUpdate(tx).Select("id").Where("id = ?", record.UserId).First(&user).Error; err != nil {
 			return err
 		}
-		summary, err := computeInvoiceSummary(tx, record.UserId)
+		summary, err := computeInvoiceSummary(tx, record.UserId, record.Currency)
 		if err != nil {
 			return err
 		}
@@ -214,12 +330,16 @@ func ListAllInvoiceRequests(pageInfo *common.PageInfo, status string) ([]*Invoic
 	return records, total, nil
 }
 
-func SetInvoiceRequestStatus(id int, status string) error {
+func SetInvoiceRequestStatus(id int, status string, invoiceNo string, fileUrl string, rejectReason string, reviewerId int) (*InvoiceRequest, error) {
 	if status != InvoiceStatusIssued && status != InvoiceStatusRejected {
-		return ErrInvoiceStatusInvalid
+		return nil, ErrInvoiceStatusInvalid
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
-		var record InvoiceRequest
+	invoiceNo = strings.TrimSpace(invoiceNo)
+	fileUrl = strings.TrimSpace(fileUrl)
+	rejectReason = strings.TrimSpace(rejectReason)
+
+	var record InvoiceRequest
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockForUpdate(tx).Where("id = ?", id).First(&record).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrInvoiceNotFound
@@ -229,10 +349,38 @@ func SetInvoiceRequestStatus(id int, status string) error {
 		if record.Status != InvoiceStatusPending {
 			return ErrInvoiceCannotModify
 		}
-		return tx.Model(&InvoiceRequest{}).
-			Where("id = ?", id).
-			Updates(map[string]any{"status": status, "updated_at": time.Now().Unix()}).Error
+		if status == InvoiceStatusRejected && rejectReason == "" {
+			return ErrInvoiceRejectReasonNeeded
+		}
+		if status == InvoiceStatusIssued && invoiceNo == "" && fileUrl == "" {
+			return common.NewMessage("An invoice number or file link is required to mark the request issued")
+		}
+		now := time.Now().Unix()
+		updates := map[string]any{
+			"status":        status,
+			"invoice_no":    invoiceNo,
+			"file_url":      fileUrl,
+			"reject_reason": rejectReason,
+			"reviewed_by":   reviewerId,
+			"reviewed_at":   now,
+			"updated_at":    now,
+		}
+		if err := tx.Model(&InvoiceRequest{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return err
+		}
+		record.Status = status
+		record.InvoiceNo = invoiceNo
+		record.FileUrl = fileUrl
+		record.RejectReason = rejectReason
+		record.ReviewedBy = reviewerId
+		record.ReviewedAt = now
+		record.UpdatedAt = now
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return &record, nil
 }
 
 func CancelUserInvoiceRequest(id, userId int) error {
@@ -247,6 +395,8 @@ func CancelUserInvoiceRequest(id, userId int) error {
 		if record.Status != InvoiceStatusPending {
 			return ErrInvoiceCannotModify
 		}
-		return tx.Delete(&record).Error
+		return tx.Model(&InvoiceRequest{}).
+			Where("id = ?", id).
+			Updates(map[string]any{"status": InvoiceStatusCancelled, "updated_at": time.Now().Unix()}).Error
 	})
 }

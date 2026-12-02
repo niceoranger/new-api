@@ -102,6 +102,13 @@ export interface SubscriptionPayResponse {
     pay_link?: string
     // Waffo Pancake / Creem hosted checkout URL.
     checkout_url?: string
+    // Direct pay (Alipay / WeChat) order payload.
+    trade_no?: string
+    qr_code?: string
+    pay_url?: string
+    money?: number
+    payment_method?: string
+    status?: string
     // Pancake-only: order metadata + self-service buyer session token,
     // surfaced for future flows (refund / cancel from new-api's own UI).
     session_id?: string

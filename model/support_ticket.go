@@ -41,15 +41,19 @@ var (
 
 // SupportTicket is a user-raised support thread with the operator.
 type SupportTicket struct {
-	Id          int    `json:"id" gorm:"primaryKey"`
-	UserId      int    `json:"user_id" gorm:"index"`
-	Username    string `json:"username,omitempty" gorm:"-"`
-	Title       string `json:"title" gorm:"type:varchar(200)"`
-	Category    string `json:"category" gorm:"type:varchar(32)"`
-	Status      string `json:"status" gorm:"type:varchar(16);index"`
-	LastReplyAt int64  `json:"last_reply_at" gorm:"bigint;default:0"`
-	CreatedAt   int64  `json:"created_at" gorm:"bigint"`
-	UpdatedAt   int64  `json:"updated_at" gorm:"bigint"`
+	Id              int    `json:"id" gorm:"primaryKey"`
+	UserId          int    `json:"user_id" gorm:"index"`
+	Username        string `json:"username,omitempty" gorm:"-"`
+	Title           string `json:"title" gorm:"type:varchar(200)"`
+	Category        string `json:"category" gorm:"type:varchar(32)"`
+	Status          string `json:"status" gorm:"type:varchar(16);index"`
+	LastReplyAt     int64  `json:"last_reply_at" gorm:"bigint;default:0"`
+	LastReplyByAdmin bool  `json:"last_reply_by_admin"`
+	UserLastReadAt  int64  `json:"user_last_read_at" gorm:"bigint;default:0"`
+	AdminLastReadAt int64  `json:"admin_last_read_at" gorm:"bigint;default:0"`
+	Unread          bool   `json:"unread" gorm:"-"`
+	CreatedAt       int64  `json:"created_at" gorm:"bigint"`
+	UpdatedAt       int64  `json:"updated_at" gorm:"bigint"`
 }
 
 // SupportTicketMessage is one message inside a ticket; admin replies are
@@ -81,6 +85,7 @@ func CreateSupportTicket(ticket *SupportTicket, firstMessage string) error {
 	ticket.CreatedAt = now
 	ticket.UpdatedAt = now
 	ticket.LastReplyAt = now
+	ticket.LastReplyByAdmin = false
 	if !IsValidTicketStatus(ticket.Status) {
 		ticket.Status = TicketStatusOpen
 	}
@@ -98,33 +103,66 @@ func CreateSupportTicket(ticket *SupportTicket, firstMessage string) error {
 	})
 }
 
-func ListUserSupportTickets(userId int, pageInfo *common.PageInfo) ([]*SupportTicket, int64, error) {
-	var tickets []*SupportTicket
-	var total int64
-	query := DB.Model(&SupportTicket{}).Where("user_id = ?", userId)
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	err := query.Order("last_reply_at desc, id desc").
-		Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).
-		Find(&tickets).Error
-	return tickets, total, err
+type SupportTicketFilter struct {
+	Keyword  string
+	Category string
+	Status   string
 }
 
-func ListAllSupportTickets(pageInfo *common.PageInfo, status string) ([]*SupportTicket, int64, error) {
+func applySupportTicketFilters(query *gorm.DB, filter SupportTicketFilter) (*gorm.DB, error) {
+	if filter.Status != "" {
+		query = query.Where("status = ?", filter.Status)
+	}
+	if filter.Category != "" {
+		query = query.Where("category = ?", filter.Category)
+	}
+	if filter.Keyword != "" {
+		pattern, err := sanitizeLikePattern(filter.Keyword)
+		if err != nil {
+			return nil, err
+		}
+		query = query.Where(
+			"(title LIKE ? ESCAPE '!' OR EXISTS (SELECT 1 FROM support_ticket_messages m WHERE m.ticket_id = support_tickets.id AND m.content LIKE ? ESCAPE '!'))",
+			pattern, pattern,
+		)
+	}
+	return query, nil
+}
+
+func ListUserSupportTickets(userId int, pageInfo *common.PageInfo, filter SupportTicketFilter) ([]*SupportTicket, int64, error) {
 	var tickets []*SupportTicket
 	var total int64
-	query := DB.Model(&SupportTicket{})
-	if status != "" {
-		query = query.Where("status = ?", status)
+	query, err := applySupportTicketFilters(DB.Model(&SupportTicket{}).Where("user_id = ?", userId), filter)
+	if err != nil {
+		return nil, 0, err
 	}
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	err := query.Order("last_reply_at desc, id desc").
+	if err := query.Order("last_reply_at desc, id desc").
 		Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).
-		Find(&tickets).Error
+		Find(&tickets).Error; err != nil {
+		return nil, 0, err
+	}
+	for _, ticket := range tickets {
+		ticket.Unread = ticket.LastReplyByAdmin && ticket.LastReplyAt > ticket.UserLastReadAt
+	}
+	return tickets, total, nil
+}
+
+func ListAllSupportTickets(pageInfo *common.PageInfo, filter SupportTicketFilter) ([]*SupportTicket, int64, error) {
+	var tickets []*SupportTicket
+	var total int64
+	query, err := applySupportTicketFilters(DB.Model(&SupportTicket{}), filter)
 	if err != nil {
+		return nil, 0, err
+	}
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if err := query.Order("last_reply_at desc, id desc").
+		Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).
+		Find(&tickets).Error; err != nil {
 		return nil, 0, err
 	}
 	userIds := make([]int, 0, len(tickets))
@@ -136,7 +174,33 @@ func ListAllSupportTickets(pageInfo *common.PageInfo, status string) ([]*Support
 			t.Username = usernames[t.UserId]
 		}
 	}
+	for _, ticket := range tickets {
+		ticket.Unread = !ticket.LastReplyByAdmin && ticket.LastReplyAt > ticket.AdminLastReadAt
+	}
 	return tickets, total, nil
+}
+
+// MarkSupportTicketRead records that the viewer has seen the ticket's current
+// activity. Users may only mark their own tickets; administrators may mark any.
+func MarkSupportTicketRead(ticketId, userId int, isAdmin bool) error {
+	now := time.Now().Unix()
+	var res *gorm.DB
+	if isAdmin {
+		res = DB.Model(&SupportTicket{}).
+			Where("id = ?", ticketId).
+			Update("admin_last_read_at", now)
+	} else {
+		res = DB.Model(&SupportTicket{}).
+			Where("id = ? AND user_id = ?", ticketId, userId).
+			Update("user_last_read_at", now)
+	}
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrTicketNotFound
+	}
+	return nil
 }
 
 func GetSupportTicket(id int) (*SupportTicket, error) {
@@ -185,7 +249,11 @@ func AddSupportTicketMessage(ticketId, userId int, isAdmin bool, content string)
 		}).Error; err != nil {
 			return err
 		}
-		updates := map[string]any{"last_reply_at": now, "updated_at": now}
+		updates := map[string]any{
+			"last_reply_at":       now,
+			"last_reply_by_admin": isAdmin,
+			"updated_at":          now,
+		}
 		// An operator reply moves an untouched ticket into processing, while still
 		// updating timestamps for replies on already-processing tickets.
 		if isAdmin && ticket.Status == TicketStatusOpen {

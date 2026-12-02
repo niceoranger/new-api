@@ -64,6 +64,10 @@ const defaultOperationsSettings: OperationsSettings = {
   'perf_metrics_setting.flush_interval': 5,
   'perf_metrics_setting.bucket_time': 'hour',
   'perf_metrics_setting.retention_days': 0,
+  'lottery_setting.enabled': false,
+  'lottery_setting.timezone': 'Asia/Shanghai',
+  'lottery_setting.daily_budget_quota': 0,
+  'lottery_setting.prizes': '[]',
 }
 
 export function OperationsSettings() {

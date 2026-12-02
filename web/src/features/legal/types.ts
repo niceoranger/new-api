@@ -21,3 +21,17 @@ export type LegalDocumentResponse = {
   message?: string
   data?: string
 }
+
+export type LegalInfo = {
+  operator_name: string
+  contact_email: string
+  icp_license: string
+  license_notice: string
+  refund_policy_enabled: boolean
+}
+
+export type LegalInfoResponse = {
+  success: boolean
+  message?: string
+  data?: LegalInfo
+}

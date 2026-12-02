@@ -284,7 +284,12 @@ export interface UserWalletData {
 /**
  * Topup record status
  */
-export type TopupStatus = 'success' | 'pending' | 'expired'
+export type TopupStatus =
+  | 'success'
+  | 'pending'
+  | 'expired'
+  | 'failed'
+  | 'refunded'
 
 /**
  * Topup billing record
@@ -296,8 +301,12 @@ export interface TopupRecord {
   user_id: number
   /** Topup amount (quota) */
   amount: number
+  /** Derived quota credited to the wallet */
+  credited_quota?: number
   /** Payment amount (actual money paid) */
   money: number
+  /** Payment currency (CNY, USD, ...) */
+  currency?: string
   /** Trade/order number */
   trade_no: string
   /** Payment method type */
@@ -306,6 +315,10 @@ export interface TopupRecord {
   create_time: number
   /** Completion timestamp */
   complete_time?: number
+  /** Refund timestamp */
+  refund_time?: number
+  /** Refund reason */
+  refund_reason?: string
   /** Payment status */
   status: TopupStatus
 }

@@ -18,10 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileCheck2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
@@ -31,8 +32,6 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { toIntlLocale } from '@/i18n/languages'
-import { formatLocalCurrencyAmount } from '@/lib/currency'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
@@ -44,9 +43,18 @@ import {
   getInvoices,
   getInvoiceSummary,
   updateInvoiceStatus,
+  type InvoiceRequest,
 } from './api'
 
 const PAGE_SIZE = 20
+
+const INVOICE_TYPES = [
+  'personal',
+  'company_normal',
+  'company_special',
+] as const
+
+type InvoiceType = (typeof INVOICE_TYPES)[number]
 
 function InvoiceStatusBadge(props: { status: string }) {
   const { t } = useTranslation()
@@ -56,12 +64,14 @@ function InvoiceStatusBadge(props: { status: string }) {
   if (props.status === 'rejected') {
     return <Badge variant='destructive'>{t('invoices.status.rejected')}</Badge>
   }
+  if (props.status === 'cancelled') {
+    return <Badge variant='secondary'>{t('invoices.status.cancelled')}</Badge>
+  }
   return <Badge variant='warning'>{t('invoices.status.pending')}</Badge>
 }
 
 export function Invoices() {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const { t } = useTranslation()
   const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.auth.user)
   const isAdmin = (user?.role ?? 0) >= ROLE.ADMIN
@@ -69,10 +79,20 @@ export function Invoices() {
   const [statusFilter, setStatusFilter] = useState('')
   const [page, setPage] = useState(1)
   const [amount, setAmount] = useState('')
+  const [currency, setCurrency] = useState('')
+  const [invoiceType, setInvoiceType] = useState<InvoiceType>('personal')
   const [title, setTitle] = useState('')
   const [taxNo, setTaxNo] = useState('')
   const [email, setEmail] = useState('')
   const [remark, setRemark] = useState('')
+
+  const [reviewRow, setReviewRow] = useState<InvoiceRequest | null>(null)
+  const [reviewStatus, setReviewStatus] = useState<'issued' | 'rejected'>(
+    'issued'
+  )
+  const [invoiceNo, setInvoiceNo] = useState('')
+  const [fileUrl, setFileUrl] = useState('')
+  const [rejectReason, setRejectReason] = useState('')
 
   const showAll = scope === 'all' && isAdmin
   const summaryQuery = useQuery({
@@ -88,7 +108,11 @@ export function Invoices() {
       }),
   })
 
-  const summary = summaryQuery.data
+  const summaries = useMemo(
+    () => summaryQuery.data ?? [],
+    [summaryQuery.data]
+  )
+  const summary = summaries.find((item) => item.currency === currency)
   const availableAmount = summary?.available_amount ?? 0
   const rows = listQuery.data?.items ?? []
   const total = listQuery.data?.total ?? 0
@@ -96,6 +120,17 @@ export function Invoices() {
   const parsedAmount = Number(amount) || 0
   const exceedsAvailable =
     summary !== undefined && parsedAmount > availableAmount + 0.001
+  const companyInvoice = invoiceType !== 'personal'
+
+  useEffect(() => {
+    if (summaries.length === 0) return
+    if (!summaries.some((item) => item.currency === currency)) {
+      setCurrency(summaries[0].currency)
+    }
+  }, [currency, summaries])
+
+  const formatAmount = (value: number, code: string) =>
+    code ? `${code} ${value.toFixed(2)}` : value.toFixed(2)
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['invoices'] })
@@ -105,6 +140,8 @@ export function Invoices() {
     mutationFn: () =>
       createInvoice({
         amount: parsedAmount,
+        currency,
+        invoice_type: invoiceType,
         title,
         tax_no: taxNo,
         email,
@@ -132,19 +169,45 @@ export function Invoices() {
   })
 
   const statusMutation = useMutation({
-    mutationFn: (input: { id: number; status: string }) =>
-      updateInvoiceStatus(input.id, input.status),
-    onSuccess: () => invalidate(),
+    mutationFn: (input: {
+      id: number
+      status: 'issued' | 'rejected'
+      invoice_no?: string
+      file_url?: string
+      reject_reason?: string
+    }) =>
+      updateInvoiceStatus(input.id, {
+        status: input.status,
+        invoice_no: input.invoice_no,
+        file_url: input.file_url,
+        reject_reason: input.reject_reason,
+      }),
+    onSuccess: () => {
+      toast.success(t('invoices.reviewSaved'))
+      setReviewRow(null)
+      invalidate()
+    },
     onError: (error) => handleServerError(error),
   })
 
-  const formatAmount = (value: number) =>
-    formatLocalCurrencyAmount(value, {
-      digitsLarge: 2,
-      digitsSmall: 2,
-      abbreviate: false,
-      locale,
+  const openReview = (row: InvoiceRequest, status: 'issued' | 'rejected') => {
+    setReviewRow(row)
+    setReviewStatus(status)
+    setInvoiceNo('')
+    setFileUrl('')
+    setRejectReason('')
+  }
+
+  const submitReview = () => {
+    if (!reviewRow) return
+    statusMutation.mutate({
+      id: reviewRow.id,
+      status: reviewStatus,
+      invoice_no: invoiceNo.trim(),
+      file_url: fileUrl.trim(),
+      reject_reason: rejectReason.trim(),
     })
+  }
 
   let listBody
   if (listQuery.isLoading) {
@@ -165,7 +228,7 @@ export function Invoices() {
   } else {
     listBody = (
       <div className='overflow-x-auto'>
-        <table className='w-full min-w-[900px] border-collapse text-sm'>
+        <table className='w-full min-w-[1100px] border-collapse text-sm'>
           <thead>
             <tr className='text-muted-foreground border-border border-b text-left text-xs'>
               {showAll && (
@@ -175,11 +238,16 @@ export function Invoices() {
                 {t('invoices.amount')}
               </th>
               <th className='px-4 py-2.5 font-medium'>
+                {t('invoices.type')}
+              </th>
+              <th className='px-4 py-2.5 font-medium'>
                 {t('invoices.titleCol')}
               </th>
               <th className='px-4 py-2.5 font-medium'>{t('invoices.taxNo')}</th>
               <th className='px-4 py-2.5 font-medium'>{t('invoices.email')}</th>
-              <th className='px-4 py-2.5 font-medium'>{t('Remark')}</th>
+              <th className='px-4 py-2.5 font-medium'>
+                {t('invoices.invoiceNo')}
+              </th>
               <th className='px-4 py-2.5 font-medium'>{t('Status')}</th>
               <th className='px-4 py-2.5 font-medium'>
                 {t('tickets.createdAt')}
@@ -199,7 +267,10 @@ export function Invoices() {
                   </td>
                 )}
                 <td className='text-foreground px-4 py-2.5 font-medium tabular-nums'>
-                  {formatAmount(row.amount)}
+                  {formatAmount(row.amount, row.currency)}
+                </td>
+                <td className='text-muted-foreground px-4 py-2.5 text-xs'>
+                  {t(`invoices.type.${row.invoice_type}`)}
                 </td>
                 <td className='text-foreground px-4 py-2.5'>{row.title}</td>
                 <td className='text-muted-foreground px-4 py-2.5 font-mono text-xs'>
@@ -208,11 +279,19 @@ export function Invoices() {
                 <td className='text-muted-foreground px-4 py-2.5 text-xs'>
                   {row.email || '-'}
                 </td>
-                <td
-                  className='text-muted-foreground max-w-[200px] truncate px-4 py-2.5 text-xs'
-                  title={row.remark || undefined}
-                >
-                  {row.remark || '-'}
+                <td className='text-muted-foreground px-4 py-2.5 text-xs'>
+                  {row.file_url ? (
+                    <a
+                      href={row.file_url}
+                      target='_blank'
+                      rel='noopener noreferrer'
+                      className='text-primary hover:underline'
+                    >
+                      {row.invoice_no || t('invoices.viewFile')}
+                    </a>
+                  ) : (
+                    row.invoice_no || row.reject_reason || '-'
+                  )}
                 </td>
                 <td className='px-4 py-2.5'>
                   <InvoiceStatusBadge status={row.status} />
@@ -222,35 +301,21 @@ export function Invoices() {
                 </td>
                 <td className='px-4 py-2.5'>
                   <div className='flex gap-2'>
-                    {showAll && (
+                    {showAll && row.status === 'pending' && (
                       <>
                         <Button
                           size='sm'
                           variant='outline'
-                          disabled={
-                            row.status !== 'pending' || statusMutation.isPending
-                          }
-                          onClick={() =>
-                            statusMutation.mutate({
-                              id: row.id,
-                              status: 'issued',
-                            })
-                          }
+                          disabled={statusMutation.isPending}
+                          onClick={() => openReview(row, 'issued')}
                         >
                           {t('invoices.markIssued')}
                         </Button>
                         <Button
                           size='sm'
                           variant='ghost'
-                          disabled={
-                            row.status !== 'pending' || statusMutation.isPending
-                          }
-                          onClick={() =>
-                            statusMutation.mutate({
-                              id: row.id,
-                              status: 'rejected',
-                            })
-                          }
+                          disabled={statusMutation.isPending}
+                          onClick={() => openReview(row, 'rejected')}
                         >
                           {t('invoices.markRejected')}
                         </Button>
@@ -278,6 +343,14 @@ export function Invoices() {
       </div>
     )
   }
+
+  const submitDisabled =
+    createMutation.isPending ||
+    parsedAmount <= 0 ||
+    exceedsAvailable ||
+    !title.trim() ||
+    !currency ||
+    (companyInvoice && !taxNo.trim())
 
   return (
     <SectionPageLayout>
@@ -317,6 +390,9 @@ export function Invoices() {
                 <NativeSelectOption value='rejected'>
                   {t('invoices.status.rejected')}
                 </NativeSelectOption>
+                <NativeSelectOption value='cancelled'>
+                  {t('invoices.status.cancelled')}
+                </NativeSelectOption>
               </NativeSelect>
             )}
           </div>
@@ -324,19 +400,41 @@ export function Invoices() {
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='space-y-4'>
+          <div className='flex flex-wrap items-center gap-2'>
+            <span className='text-muted-foreground text-xs'>
+              {t('invoices.currency')}
+            </span>
+            <NativeSelect
+              value={currency}
+              onChange={(event) => {
+                setCurrency(event.target.value)
+                setAmount('')
+              }}
+              aria-label={t('invoices.currency')}
+              className='h-8 w-32 text-xs'
+              disabled={summaries.length === 0}
+            >
+              {summaries.map((item) => (
+                <NativeSelectOption key={item.currency} value={item.currency}>
+                  {item.currency}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+
           <div className='grid gap-3 sm:grid-cols-3'>
             {[
               {
                 label: t('invoices.totalPaid'),
-                value: formatAmount(summary?.total_paid ?? 0),
+                value: formatAmount(summary?.total_paid ?? 0, currency),
               },
               {
                 label: t('invoices.usedAmount'),
-                value: formatAmount(summary?.used_amount ?? 0),
+                value: formatAmount(summary?.used_amount ?? 0, currency),
               },
               {
                 label: t('invoices.availableAmount'),
-                value: formatAmount(availableAmount),
+                value: formatAmount(availableAmount, currency),
               },
             ].map((card) => (
               <div
@@ -363,75 +461,98 @@ export function Invoices() {
             <p className='text-muted-foreground mt-1 text-xs'>
               {t('invoices.formDesc')}
             </p>
-            <div className='mt-3 grid gap-2 sm:grid-cols-2'>
-              <Input
-                value={amount}
-                onChange={(event) => setAmount(event.target.value)}
-                inputMode='decimal'
-                placeholder={t('invoices.amount')}
-                aria-label={t('invoices.amount')}
-                aria-invalid={exceedsAvailable || undefined}
-              />
-              <Input
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                placeholder={t('invoices.titlePlaceholder')}
-                aria-label={t('invoices.titleCol')}
-                maxLength={200}
-              />
-              <Input
-                value={taxNo}
-                onChange={(event) => setTaxNo(event.target.value)}
-                placeholder={t('invoices.taxNoPlaceholder')}
-                aria-label={t('invoices.taxNo')}
-                maxLength={64}
-              />
-              <Input
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                type='email'
-                placeholder={t('invoices.emailPlaceholder')}
-                aria-label={t('invoices.email')}
-                maxLength={128}
-              />
-            </div>
-            <Textarea
-              value={remark}
-              onChange={(event) => setRemark(event.target.value)}
-              placeholder={t('invoices.remarkPlaceholder')}
-              aria-label={t('invoices.remarkPlaceholder')}
-              rows={2}
-              maxLength={1000}
-              className='mt-2'
-            />
-            {exceedsAvailable && (
-              <p className='text-destructive mt-2 text-xs'>
-                {t('Requested amount exceeds available invoiceable balance')}
+            {summaries.length === 0 ? (
+              <p className='text-muted-foreground mt-3 text-xs'>
+                {t('invoices.noInvoiceablePayments')}
               </p>
+            ) : (
+              <>
+                <div className='mt-3 grid gap-2 sm:grid-cols-2'>
+                  <Input
+                    value={amount}
+                    onChange={(event) => setAmount(event.target.value)}
+                    inputMode='decimal'
+                    placeholder={t('invoices.amount')}
+                    aria-label={t('invoices.amount')}
+                    aria-invalid={exceedsAvailable || undefined}
+                  />
+                  <NativeSelect
+                    value={invoiceType}
+                    onChange={(event) =>
+                      setInvoiceType(event.target.value as InvoiceType)
+                    }
+                    aria-label={t('invoices.type')}
+                  >
+                    {INVOICE_TYPES.map((type) => (
+                      <NativeSelectOption key={type} value={type}>
+                        {t(`invoices.type.${type}`)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <Input
+                    value={title}
+                    onChange={(event) => setTitle(event.target.value)}
+                    placeholder={t('invoices.titlePlaceholder')}
+                    aria-label={t('invoices.titleCol')}
+                    maxLength={200}
+                  />
+                  <Input
+                    value={taxNo}
+                    onChange={(event) => setTaxNo(event.target.value)}
+                    placeholder={t('invoices.taxNoPlaceholder')}
+                    aria-label={t('invoices.taxNo')}
+                    maxLength={64}
+                  />
+                  <Input
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    type='email'
+                    placeholder={t('invoices.emailPlaceholder')}
+                    aria-label={t('invoices.email')}
+                    maxLength={128}
+                  />
+                </div>
+                <Textarea
+                  value={remark}
+                  onChange={(event) => setRemark(event.target.value)}
+                  placeholder={t('invoices.remarkPlaceholder')}
+                  aria-label={t('invoices.remarkPlaceholder')}
+                  rows={2}
+                  maxLength={1000}
+                  className='mt-2'
+                />
+                {exceedsAvailable && (
+                  <p className='text-destructive mt-2 text-xs'>
+                    {t(
+                      'Requested amount exceeds available invoiceable balance'
+                    )}
+                  </p>
+                )}
+                {companyInvoice && !taxNo.trim() && (
+                  <p className='text-destructive mt-2 text-xs'>
+                    {t('invoices.taxNoRequired')}
+                  </p>
+                )}
+                <div className='mt-3 flex flex-wrap items-center gap-2'>
+                  <Button
+                    disabled={submitDisabled}
+                    onClick={() => createMutation.mutate()}
+                  >
+                    {t('invoices.submit')}
+                  </Button>
+                  {availableAmount > 0 && (
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='sm'
+                      onClick={() => setAmount(availableAmount.toFixed(2))}
+                    >
+                      {t('invoices.useAvailable')}
+                    </Button>
+                  )}
+                </div>
+              </>
             )}
-            <div className='mt-3 flex flex-wrap items-center gap-2'>
-              <Button
-                disabled={
-                  createMutation.isPending ||
-                  parsedAmount <= 0 ||
-                  exceedsAvailable ||
-                  !title.trim()
-                }
-                onClick={() => createMutation.mutate()}
-              >
-                {t('invoices.submit')}
-              </Button>
-              {availableAmount > 0 && (
-                <Button
-                  type='button'
-                  variant='ghost'
-                  size='sm'
-                  onClick={() => setAmount(availableAmount.toFixed(2))}
-                >
-                  {t('invoices.useAvailable')}
-                </Button>
-              )}
-            </div>
           </section>
 
           <div className='bg-card border-border overflow-hidden rounded-xl border'>
@@ -471,6 +592,72 @@ export function Invoices() {
           </div>
         </div>
       </SectionPageLayout.Content>
+
+      <Dialog
+        open={!!reviewRow}
+        onOpenChange={(open) => !open && setReviewRow(null)}
+        title={
+          reviewStatus === 'issued'
+            ? t('invoices.markIssued')
+            : t('invoices.markRejected')
+        }
+        contentHeight='auto'
+      >
+        <div className='space-y-3'>
+          <p className='text-muted-foreground text-xs'>
+            {reviewRow
+              ? `${reviewRow.title} · ${formatAmount(reviewRow.amount, reviewRow.currency)}`
+              : ''}
+          </p>
+          {reviewStatus === 'issued' ? (
+            <>
+              <Input
+                value={invoiceNo}
+                onChange={(event) => setInvoiceNo(event.target.value)}
+                placeholder={t('invoices.invoiceNo')}
+                maxLength={128}
+              />
+              <Input
+                value={fileUrl}
+                onChange={(event) => setFileUrl(event.target.value)}
+                placeholder={t('invoices.fileUrl')}
+                maxLength={512}
+              />
+              <p className='text-muted-foreground text-xs'>
+                {t('invoices.issuedDetailsHint')}
+              </p>
+            </>
+          ) : (
+            <Textarea
+              value={rejectReason}
+              onChange={(event) => setRejectReason(event.target.value)}
+              placeholder={t('invoices.rejectReason')}
+              rows={3}
+              maxLength={500}
+            />
+          )}
+          <div className='flex justify-end gap-2'>
+            <Button
+              variant='ghost'
+              onClick={() => setReviewRow(null)}
+              disabled={statusMutation.isPending}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              onClick={submitReview}
+              disabled={
+                statusMutation.isPending ||
+                (reviewStatus === 'issued'
+                  ? !invoiceNo.trim() && !fileUrl.trim()
+                  : !rejectReason.trim())
+              }
+            >
+              {t('Confirm')}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
     </SectionPageLayout>
   )
 }

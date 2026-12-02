@@ -14,15 +14,33 @@ import (
 
 type TopUp struct {
 	Id              int     `json:"id"`
-	UserId          int     `json:"user_id" gorm:"index"`
+	UserId          int     `json:"user_id" gorm:"index;index:idx_topups_user_create,priority:1"`
 	Amount          int64   `json:"amount"`
 	Money           float64 `json:"money"`
+	Currency        string  `json:"currency" gorm:"type:varchar(8);index"`
 	TradeNo         string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
 	PaymentMethod   string  `json:"payment_method" gorm:"type:varchar(50)"`
 	PaymentProvider string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	CreateTime      int64   `json:"create_time"`
+	CreateTime      int64   `json:"create_time" gorm:"index:idx_topups_user_create,priority:2"`
 	CompleteTime    int64   `json:"complete_time"`
 	Status          string  `json:"status"`
+	RefundTime      int64   `json:"refund_time"`
+	RefundReason    string  `json:"refund_reason" gorm:"type:varchar(255)"`
+	RefundOperator  int     `json:"refund_operator"`
+	CreditedQuota   int     `json:"credited_quota" gorm:"-"`
+}
+
+// AfterFind fills the derived quota the order credits, so the console can show
+// one consistent "credited" value across gateways with different Amount
+// semantics (Creem stores quota, the others store display units).
+func (topUp *TopUp) AfterFind(_ *gorm.DB) error {
+	if topUp == nil {
+		return nil
+	}
+	if quota, err := topUpCreditedQuota(topUp); err == nil {
+		topUp.CreditedQuota = quota
+	}
+	return nil
 }
 
 const (
@@ -56,6 +74,7 @@ var (
 	ErrInvalidTopUpQuota        error = common.NewMessage("Invalid top-up quota")
 	ErrTopUpQuotaLimitExceeded  error = common.NewMessage("Top-up quota limit exceeded")
 	ErrWalletQuotaLimitExceeded error = common.NewMessage("Wallet quota limit exceeded")
+	ErrTopUpNotRefundable       error = common.NewMessage("Only a successful top-up can be refunded")
 )
 
 func (topUp *TopUp) Insert() error {
@@ -129,6 +148,16 @@ func (topUp *TopUp) Update() error {
 	return err
 }
 
+// migrateTopUpCurrency backfills the currency of orders created before the
+// column existed. Epay and direct-pay orders store CNY; the other gateways
+// store their configured USD amount.
+func migrateTopUpCurrency() error {
+	if !DB.Migrator().HasTable(&TopUp{}) {
+		return nil
+	}
+	return DB.Exec("UPDATE top_ups SET currency = CASE WHEN payment_provider IN ('stripe','waffo','waffo_pancake','creem') THEN 'USD' ELSE 'CNY' END WHERE currency IS NULL OR currency = ''").Error
+}
+
 func GetTopUpById(id int) *TopUp {
 	var topUp *TopUp
 	var err error
@@ -147,6 +176,19 @@ func GetTopUpByTradeNo(tradeNo string) *TopUp {
 		return nil
 	}
 	return topUp
+}
+
+// ListPendingDirectPayTopUps returns pending Alipay/WeChat direct-pay orders
+// older than createdBefore, oldest first. The reconciliation task uses it to
+// settle payments whose webhook was lost.
+func ListPendingDirectPayTopUps(createdBefore int64, limit int) ([]*TopUp, error) {
+	var topUps []*TopUp
+	err := DB.Where("status = ? AND payment_provider IN ? AND create_time <= ?",
+		common.TopUpStatusPending,
+		[]string{PaymentProviderAlipay, PaymentProviderWechatPay},
+		createdBefore,
+	).Order("id asc").Limit(limit).Find(&topUps).Error
+	return topUps, err
 }
 
 func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, targetStatus string) error {
@@ -358,14 +400,8 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 	return nil
 }
 
-// topUpQueryWindowSeconds 限制充值记录查询的时间窗口（秒）。
-const topUpQueryWindowSeconds int64 = 30 * 24 * 60 * 60
-
-// topUpQueryCutoff 返回允许查询的最早 create_time（秒级 Unix 时间戳）。
-func topUpQueryCutoff() int64 {
-	return common.GetTimestamp() - topUpQueryWindowSeconds
-}
-
+// GetUserTopUps returns the user's full order history. The console shows every
+// order so its totals match the invoice summary, which also covers all history.
 func GetUserTopUps(userId int, pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
 	// Start transaction
 	tx := DB.Begin()
@@ -378,17 +414,15 @@ func GetUserTopUps(userId int, pageInfo *common.PageInfo) (topups []*TopUp, tota
 		}
 	}()
 
-	cutoff := topUpQueryCutoff()
-
 	// Get total count within transaction
-	err = tx.Model(&TopUp{}).Where("user_id = ? AND create_time >= ?", userId, cutoff).Count(&total).Error
+	err = tx.Model(&TopUp{}).Where("user_id = ?", userId).Count(&total).Error
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, err
 	}
 
 	// Get paginated topups within same transaction
-	err = tx.Where("user_id = ? AND create_time >= ?", userId, cutoff).Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&topups).Error
+	err = tx.Where("user_id = ?", userId).Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&topups).Error
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, err
@@ -447,7 +481,7 @@ func SearchUserTopUps(userId int, keyword string, pageInfo *common.PageInfo) (to
 		}
 	}()
 
-	query := tx.Model(&TopUp{}).Where("user_id = ? AND create_time >= ?", userId, topUpQueryCutoff())
+	query := tx.Model(&TopUp{}).Where("user_id = ?", userId)
 	if keyword != "" {
 		pattern, perr := sanitizeLikePattern(keyword)
 		if perr != nil {
@@ -590,6 +624,98 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	syncCreditUserQuotaCache(userId, quotaToAdd, common.LogText("manual topup"))
 	RecordTopupLog(userId, common.NewMessage("Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", payMoney)}), callerIp, paymentMethod, "admin")
 	return nil
+}
+
+// topUpCreditedQuota returns the quota a completed order added to the wallet,
+// using the same rule as its original recharge path.
+func topUpCreditedQuota(topUp *TopUp) (int, error) {
+	if topUp == nil {
+		return 0, ErrTopUpNotFound
+	}
+	switch topUp.PaymentProvider {
+	case PaymentProviderCreem:
+		return common.WalletQuotaFromDecimalStrict(decimal.NewFromInt(topUp.Amount))
+	case PaymentProviderStripe:
+		return common.WalletQuotaFromDecimalStrict(
+			decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
+		)
+	default:
+		return common.WalletQuotaFromDecimalStrict(
+			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
+		)
+	}
+}
+
+// RefundTopUp marks a successful order as refunded and claws back the credited
+// quota. The deduction is capped at the current balance so a spent wallet never
+// goes negative; the shortfall is reported for the operator log. It is
+// idempotent: refunding an already refunded order is a no-op.
+func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string) (userId int, deducted int, shortfall int, err error) {
+	if tradeNo == "" {
+		return 0, 0, 0, common.NewMessage("Order number not provided")
+	}
+	refCol := "`trade_no`"
+	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+		refCol = `"trade_no"`
+	}
+
+	var alreadyRefunded bool
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		topUp := &TopUp{}
+		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
+			return ErrTopUpNotFound
+		}
+		userId = topUp.UserId
+		if topUp.Status == common.TopUpStatusRefunded {
+			alreadyRefunded = true
+			return nil
+		}
+		if topUp.Status != common.TopUpStatusSuccess {
+			return ErrTopUpNotRefundable
+		}
+		creditedQuota, quotaErr := topUpCreditedQuota(topUp)
+		if quotaErr != nil || creditedQuota <= 0 {
+			return ErrInvalidTopUpQuota
+		}
+
+		var user User
+		if err := lockForUpdate(tx).Select("id", "quota").Where("id = ?", topUp.UserId).First(&user).Error; err != nil {
+			return err
+		}
+		deducted = min(user.Quota, creditedQuota)
+		shortfall = creditedQuota - deducted
+		if deducted > 0 {
+			if err := tx.Model(&User{}).
+				Where("id = ? AND quota >= ?", user.Id, deducted).
+				Update("quota", gorm.Expr("quota - ?", deducted)).Error; err != nil {
+				return err
+			}
+		}
+
+		topUp.Status = common.TopUpStatusRefunded
+		topUp.RefundTime = common.GetTimestamp()
+		topUp.RefundReason = reason
+		topUp.RefundOperator = operatorId
+		return tx.Save(topUp).Error
+	})
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if alreadyRefunded {
+		return userId, 0, 0, nil
+	}
+	if deducted > 0 {
+		if cacheErr := cacheDecrUserQuota(userId, int64(deducted)); cacheErr != nil {
+			common.SysLog(common.LogText("failed to sync top-up refund to user quota cache: %s", cacheErr.Error()))
+		}
+	}
+	RecordLog(userId, LogTypeRefund, common.NewMessage("Top-up refunded: {{quota}}, shortfall: {{shortfall}}, reason: {{reason}}", map[string]any{
+		"quota":     logger.FormatQuota(deducted),
+		"shortfall": logger.FormatQuota(shortfall),
+		"reason":    reason,
+	}))
+	common.SysLog(common.LogText("top-up refunded trade_no=%s user_id=%d deducted=%d shortfall=%d operator_id=%d reason=%q caller_ip=%s", tradeNo, userId, deducted, shortfall, operatorId, reason, callerIp))
+	return userId, deducted, shortfall, nil
 }
 func RechargeCreem(referenceId string, customerEmail string, customerName string, callerIp string) (err error) {
 	if referenceId == "" {

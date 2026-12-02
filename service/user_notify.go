@@ -37,6 +37,21 @@ func NotifyUpstreamModelUpdateWatchers(render func(lang string) (subject string,
 	common.SysLog(common.LogText("upstream model update notifications sent: %d", sentCount))
 }
 
+// NotifyInvoiceAdmins sends a new invoice request to every administrator.
+func NotifyInvoiceAdmins(render func(lang string) (subject string, content string)) int {
+	return notifyAdmins(dto.NotifyTypeInvoiceUpdate, func(_ int, _ dto.UserSetting) bool {
+		return true
+	}, render)
+}
+
+// NotifyTicketAdmins sends a new support ticket or user reply to every
+// administrator.
+func NotifyTicketAdmins(render func(lang string) (subject string, content string)) int {
+	return notifyAdmins(dto.NotifyTypeTicketUpdate, func(_ int, _ dto.UserSetting) bool {
+		return true
+	}, render)
+}
+
 // notifyAdmins sends a notice to each enabled administrator for whom receives
 // returns true, and returns how many notices it sent.
 func notifyAdmins(notifyType string, receives func(role int, setting dto.UserSetting) bool, render func(lang string) (subject string, content string)) int {

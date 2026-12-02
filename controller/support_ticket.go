@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 package controller
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,6 +28,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 )
 
 const (
@@ -85,13 +88,23 @@ func CreateSupportTicket(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	service.NotifyTicketAdmins(func(_ string) (string, string) {
+		return "New support ticket", fmt.Sprintf(
+			"User %d opened ticket #%d: %s", ticket.UserId, ticket.Id, ticket.Title,
+		)
+	})
 	common.ApiSuccess(c, ticket)
 }
 
 // ListSupportTickets returns the caller's tickets.
 func ListSupportTickets(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	tickets, total, err := model.ListUserSupportTickets(c.GetInt("id"), pageInfo)
+	filter := model.SupportTicketFilter{
+		Keyword:  strings.TrimSpace(c.Query("keyword")),
+		Category: strings.TrimSpace(c.Query("category")),
+		Status:   strings.TrimSpace(c.Query("status")),
+	}
+	tickets, total, err := model.ListUserSupportTickets(c.GetInt("id"), pageInfo, filter)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -122,6 +135,9 @@ func GetSupportTicket(c *gin.Context) {
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	if err := model.MarkSupportTicketRead(ticketId, c.GetInt("id"), isAdminContext(c)); err != nil {
+		common.SysLog(common.LogText("failed to mark ticket %d as read: %s", ticketId, err.Error()))
 	}
 	common.ApiSuccess(c, gin.H{"ticket": ticket, "messages": messages})
 }
@@ -164,6 +180,21 @@ func handleTicketReply(c *gin.Context, isAdmin bool) {
 		common.ApiError(c, err)
 		return
 	}
+	if isAdmin {
+		notifyTicketOwner(ticket, "Support ticket updated", fmt.Sprintf(
+			"Ticket #%d received a new operator reply.", ticket.Id,
+		))
+		recordManageAuditFor(c, ticket.UserId, "support_ticket.admin_reply", map[string]any{
+			"ticket_id": ticket.Id,
+			"title":     ticket.Title,
+		})
+	} else {
+		service.NotifyTicketAdmins(func(_ string) (string, string) {
+			return "New support ticket reply", fmt.Sprintf(
+				"User %d replied to ticket #%d: %s", ticket.UserId, ticket.Id, ticket.Title,
+			)
+		})
+	}
 	common.ApiSuccess(c, nil)
 }
 
@@ -184,7 +215,12 @@ func CloseSupportTicket(c *gin.Context) {
 // ListAllSupportTickets returns every ticket for operators.
 func ListAllSupportTickets(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	tickets, total, err := model.ListAllSupportTickets(pageInfo, strings.TrimSpace(c.Query("status")))
+	filter := model.SupportTicketFilter{
+		Keyword:  strings.TrimSpace(c.Query("keyword")),
+		Category: strings.TrimSpace(c.Query("category")),
+		Status:   strings.TrimSpace(c.Query("status")),
+	}
+	tickets, total, err := model.ListAllSupportTickets(pageInfo, filter)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -210,7 +246,30 @@ func UpdateSupportTicketStatus(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if ticket, err := model.GetSupportTicket(ticketId); err == nil && ticket != nil {
+		notifyTicketOwner(ticket, "Support ticket updated", fmt.Sprintf(
+			"Ticket #%d status changed to %s.", ticket.Id, ticket.Status,
+		))
+		recordManageAuditFor(c, ticket.UserId, "support_ticket.admin_status", map[string]any{
+			"ticket_id": ticket.Id,
+			"status":    ticket.Status,
+		})
+	}
 	common.ApiSuccess(c, nil)
+}
+
+func notifyTicketOwner(ticket *model.SupportTicket, title, content string) {
+	if ticket == nil {
+		return
+	}
+	user, err := model.GetUserById(ticket.UserId, false)
+	if err != nil || user == nil {
+		return
+	}
+	userSetting, _ := model.GetUserSetting(user.Id, false)
+	if notifyErr := service.NotifyUser(user.Id, user.Email, userSetting, dto.NewNotify(dto.NotifyTypeTicketUpdate, title, content, nil)); notifyErr != nil {
+		common.SysLog(common.LogText("failed to notify user %d about ticket update: %s", user.Id, notifyErr.Error()))
+	}
 }
 
 func isAdminContext(c *gin.Context) bool {

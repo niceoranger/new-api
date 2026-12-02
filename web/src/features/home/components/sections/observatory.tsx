@@ -48,7 +48,7 @@ interface ObservatoryStat {
 
 const OBSERVATORY_STATS: ObservatoryStat[] = [
   { icon: Waypoints, labelKey: 'home.observatory.stat.protocols', value: '04' },
-  { icon: Server, labelKey: 'home.observatory.stat.providers', value: '50+' },
+  { icon: Server, labelKey: 'home.observatory.stat.providers', value: '40+' },
   { icon: Radio, labelKey: 'home.observatory.stat.streaming', value: 'SSE' },
   { icon: Repeat, labelKey: 'home.observatory.stat.failover', value: '24/7' },
 ]

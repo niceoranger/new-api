@@ -24,16 +24,24 @@ export interface InvoiceRequest {
   user_id: number
   username?: string
   amount: number
+  currency: string
+  invoice_type: string
   title: string
   tax_no: string
   email: string
   remark: string
   status: string
+  invoice_no: string
+  file_url: string
+  reject_reason: string
+  reviewed_by: number
+  reviewed_at: number
   created_at: number
   updated_at: number
 }
 
 export interface InvoiceSummary {
+  currency: string
   total_paid: number
   used_amount: number
   available_amount: number
@@ -44,20 +52,14 @@ interface PagedInvoices {
   total: number
 }
 
-export async function getInvoiceSummary(): Promise<InvoiceSummary> {
+export async function getInvoiceSummary(): Promise<InvoiceSummary[]> {
   const res = await api.get<{
     success: boolean
     message?: string
-    data?: InvoiceSummary
+    data?: InvoiceSummary[]
   }>('/api/user/invoice/summary')
   const body = requireServerSuccess(res.data)
-  return (
-    body.data ?? {
-      total_paid: 0,
-      used_amount: 0,
-      available_amount: 0,
-    }
-  )
+  return body.data ?? []
 }
 
 export async function getInvoices(
@@ -81,6 +83,8 @@ export async function getInvoices(
 
 export async function createInvoice(input: {
   amount: number
+  currency: string
+  invoice_type: string
   title: string
   tax_no: string
   email: string
@@ -101,10 +105,18 @@ export async function cancelInvoice(id: number) {
   return requireServerSuccess(res.data)
 }
 
-export async function updateInvoiceStatus(id: number, status: string) {
+export async function updateInvoiceStatus(
+  id: number,
+  input: {
+    status: string
+    invoice_no?: string
+    file_url?: string
+    reject_reason?: string
+  }
+) {
   const res = await api.put<{ success: boolean; message?: string }>(
     `/api/user/invoice-admin/${id}/status`,
-    { status }
+    input
   )
   return requireServerSuccess(res.data)
 }

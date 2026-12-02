@@ -109,6 +109,13 @@ function LegalLinks(props: { leadingSeparator?: boolean }) {
       href: '/privacy-policy',
     })
   }
+  if (status?.refund_policy_enabled) {
+    items.push({
+      key: 'refund-policy',
+      label: t('Refund Policy'),
+      href: '/refund-policy',
+    })
+  }
   if (items.length === 0) {
     return null
   }
@@ -163,6 +170,7 @@ function ProjectAttribution(props: { currentYear: number; inline?: boolean }) {
 
 export function Footer(props: FooterProps) {
   const { t } = useTranslation()
+  const { status } = useStatus()
   const {
     systemName,
     logo: systemLogo,
@@ -249,6 +257,11 @@ export function Footer(props: FooterProps) {
               dangerouslySetInnerHTML={{ __html: footerHtml }}
             />
             <div className='border-border/60 text-muted-foreground/45 flex w-full flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t pt-4 text-xs sm:w-auto sm:justify-end sm:border-t-0 sm:border-l sm:pt-0 sm:pl-5'>
+              {status?.license_notice && (
+                <span className='max-w-[280px] text-center whitespace-pre-wrap sm:text-right'>
+                  {status.license_notice}
+                </span>
+              )}
               <LegalLinks />
               <ProjectAttribution currentYear={currentYear} inline />
             </div>
@@ -279,6 +292,11 @@ export function Footer(props: FooterProps) {
             <p className='text-muted-foreground/60 mt-3 max-w-[200px] text-xs leading-relaxed'>
               {t('Powerful API Management Platform')}
             </p>
+            {status?.license_notice && (
+              <p className='text-muted-foreground/55 mt-3 max-w-[240px] text-xs leading-relaxed whitespace-pre-wrap'>
+                {status.license_notice}
+              </p>
+            )}
           </div>
 
           {/* Links columns: admin-configured columns always render; the

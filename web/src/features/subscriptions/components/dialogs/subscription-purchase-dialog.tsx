@@ -28,6 +28,8 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Separator } from '@/components/ui/separator'
 import { useSystemConfig } from '@/hooks/use-system-config'
+import { DirectPayDialog } from '@/features/wallet/components/dialogs/direct-pay-dialog'
+import type { DirectPayOrder } from '@/features/wallet/types'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { DEFAULT_CURRENCY_CONFIG } from '@/stores/system-config-store'
@@ -36,6 +38,7 @@ import {
   paySubscriptionStripe,
   paySubscriptionCreem,
   paySubscriptionEpay,
+  paySubscriptionDirectPay,
   paySubscriptionWaffoPancake,
   paySubscriptionBalance,
 } from '../../api'
@@ -55,7 +58,9 @@ interface Props {
   enableCreem?: boolean
   enableWaffoPancake?: boolean
   enableOnlineTopUp?: boolean
+  enableDirectPay?: boolean
   epayMethods?: PaymentMethod[]
+  directPayMethods?: PaymentMethod[]
   purchaseLimit?: number
   purchaseCount?: number
   userQuota?: number
@@ -67,6 +72,9 @@ export function SubscriptionPurchaseDialog(props: Props) {
   const { currency } = useSystemConfig()
   const [paying, setPaying] = useState(false)
   const [selectedEpayMethod, setSelectedEpayMethod] = useState('')
+  const [selectedDirectPayMethod, setSelectedDirectPayMethod] = useState('')
+  const [activeDirectOrder, setActiveDirectOrder] =
+    useState<DirectPayOrder | null>(null)
 
   useEffect(() => {
     if (props.open && props.epayMethods && props.epayMethods.length > 0) {
@@ -75,6 +83,18 @@ export function SubscriptionPurchaseDialog(props: Props) {
       setSelectedEpayMethod('')
     }
   }, [props.open, props.epayMethods])
+
+  useEffect(() => {
+    if (
+      props.open &&
+      props.directPayMethods &&
+      props.directPayMethods.length > 0
+    ) {
+      setSelectedDirectPayMethod(props.directPayMethods[0].type)
+    } else if (!props.open) {
+      setSelectedDirectPayMethod('')
+    }
+  }, [props.open, props.directPayMethods])
 
   const plan = props.plan?.plan
   if (!plan) return null
@@ -85,7 +105,10 @@ export function SubscriptionPurchaseDialog(props: Props) {
     props.enableWaffoPancake && !!plan.waffo_pancake_product_id
   const hasEpay =
     props.enableOnlineTopUp && (props.epayMethods || []).length > 0
-  const hasAnyPayment = hasStripe || hasCreem || hasWaffoPancake || hasEpay
+  const hasDirectPay =
+    props.enableDirectPay && (props.directPayMethods || []).length > 0
+  const hasAnyPayment =
+    hasStripe || hasCreem || hasWaffoPancake || hasEpay || hasDirectPay
   const totalAmount = Number(plan.total_amount || 0)
   const price = Number(plan.price_amount || 0).toFixed(2)
   const quotaPerUnit =
@@ -202,6 +225,34 @@ export function SubscriptionPurchaseDialog(props: Props) {
     }
   }
 
+  const handlePayDirect = async () => {
+    if (!selectedDirectPayMethod) {
+      toast.error(t('Please select a payment method'))
+      return
+    }
+    setPaying(true)
+    try {
+      const isMobile =
+        typeof navigator !== 'undefined' &&
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+      const res = await paySubscriptionDirectPay({
+        plan_id: plan.id,
+        payment_method: selectedDirectPayMethod,
+        is_mobile: isMobile,
+      })
+      if (res.message === 'success' && res.data?.trade_no) {
+        setActiveDirectOrder(res.data as DirectPayOrder)
+        props.onOpenChange(false)
+      } else {
+        handleServerError(res, t('Payment request failed'))
+      }
+    } catch (error) {
+      handleServerError(error, t('Payment request failed'))
+    } finally {
+      setPaying(false)
+    }
+  }
+
   const handlePayBalance = async () => {
     if (!allowBalancePay) {
       toast.error(t('This plan does not allow balance redemption'))
@@ -225,20 +276,21 @@ export function SubscriptionPurchaseDialog(props: Props) {
   }
 
   return (
-    <Dialog
-      open={props.open}
-      onOpenChange={props.onOpenChange}
-      title={
-        <>
-          <Crown className='h-5 w-5' />
-          {t('Purchase Subscription')}
-        </>
-      }
-      contentClassName='max-sm:w-[calc(100vw-1.5rem)] sm:max-w-md'
-      titleClassName='flex items-center gap-2'
-      contentHeight='auto'
-      bodyClassName='space-y-4'
-    >
+    <>
+      <Dialog
+        open={props.open}
+        onOpenChange={props.onOpenChange}
+        title={
+          <>
+            <Crown className='h-5 w-5' />
+            {t('Purchase Subscription')}
+          </>
+        }
+        contentClassName='max-sm:w-[calc(100vw-1.5rem)] sm:max-w-md'
+        titleClassName='flex items-center gap-2'
+        contentHeight='auto'
+        bodyClassName='space-y-4'
+      >
       <div className='space-y-3 sm:space-y-4'>
         <div className='bg-muted/50 space-y-2.5 rounded-lg border p-3 sm:space-y-3 sm:p-4'>
           <div className='flex justify-between'>
@@ -391,9 +443,40 @@ export function SubscriptionPurchaseDialog(props: Props) {
                 </Button>
               </div>
             )}
+            {hasDirectPay && (
+              <div className='grid grid-cols-[minmax(0,1fr)_auto] gap-2'>
+                <Combobox
+                  options={(props.directPayMethods || []).map((m) => ({
+                    value: m.type,
+                    label: m.name || m.type,
+                  }))}
+                  value={selectedDirectPayMethod}
+                  onValueChange={(v) =>
+                    v !== null && setSelectedDirectPayMethod(v)
+                  }
+                  disabled={limitReached}
+                  className='flex-1'
+                />
+                <Button
+                  onClick={handlePayDirect}
+                  disabled={paying || !selectedDirectPayMethod || limitReached}
+                >
+                  {t('Pay')}
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </div>
-    </Dialog>
+      </Dialog>
+      <DirectPayDialog
+        order={activeDirectOrder}
+        onClose={() => setActiveDirectOrder(null)}
+        onPaid={() => {
+          setActiveDirectOrder(null)
+          void props.onPurchaseSuccess?.()
+        }}
+      />
+    </>
   )
 }

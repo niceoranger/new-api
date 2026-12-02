@@ -152,6 +152,11 @@ export type SiteSettings = {
   'general_setting.docs_link': string
   'legal.user_agreement': string
   'legal.privacy_policy': string
+  'legal.refund_policy': string
+  'legal.operator_name': string
+  'legal.contact_email': string
+  'legal.icp_license': string
+  'legal.license_notice': string
   HeaderNavModules: string
   SidebarModulesAdmin: string
 }
@@ -421,6 +426,10 @@ export type OperationsSettings = {
   'perf_metrics_setting.flush_interval': number
   'perf_metrics_setting.bucket_time': 'hour' | 'minute' | '5min'
   'perf_metrics_setting.retention_days': number
+  'lottery_setting.enabled': boolean
+  'lottery_setting.timezone': string
+  'lottery_setting.daily_budget_quota': number
+  'lottery_setting.prizes': string
 }
 
 export type SecuritySettings = {

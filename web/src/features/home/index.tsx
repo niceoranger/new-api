@@ -83,10 +83,18 @@ export function Home() {
           ...(status?.privacy_policy_enabled
             ? [{ text: 'Privacy Policy', href: '/privacy-policy' }]
             : []),
+          ...(status?.refund_policy_enabled
+            ? [{ text: 'Refund Policy', href: '/refund-policy' }]
+            : []),
         ],
       },
     ],
-    [docsUrl, status?.user_agreement_enabled, status?.privacy_policy_enabled]
+    [
+      docsUrl,
+      status?.user_agreement_enabled,
+      status?.privacy_policy_enabled,
+      status?.refund_policy_enabled,
+    ]
   )
 
   const syncIframePreferences = useCallback(() => {
@@ -173,7 +181,7 @@ export function Home() {
   }
 
   return (
-    <PublicLayout showMainContainer={false}>
+    <PublicLayout showMainContainer={false} showFooter={false}>
       <HomeSections isAuthenticated={isAuthenticated} />
       <Footer columns={footerColumns} />
     </PublicLayout>

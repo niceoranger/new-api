@@ -326,6 +326,11 @@ func RequestDirectPayPay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Payment method does not exist"))
 		return
 	}
+	notifyURL := gateway.notifyURL()
+	if strings.TrimSpace(notifyURL) == "" {
+		paymentError(c, common.NewMessage("Payment callback address is not configured. Set the server address or the gateway notify URL first."))
+		return
+	}
 	quote, ok := quoteDirectPayTopUp(c, req.Amount)
 	if !ok {
 		return
@@ -341,6 +346,7 @@ func RequestDirectPayPay(c *gin.Context) {
 		UserId:          id,
 		Amount:          quote.storedAmount,
 		Money:           money,
+		Currency:        "CNY",
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
 		PaymentProvider: provider,
@@ -360,7 +366,7 @@ func RequestDirectPayPay(c *gin.Context) {
 		Subject:   directPaySubject(quote.billableAmount),
 		Money:     quote.money,
 		ExpiresAt: expiresAt,
-		NotifyURL: gateway.notifyURL(),
+		NotifyURL: notifyURL,
 		ReturnURL: gateway.returnURL(),
 		ClientIP:  c.ClientIP(),
 		Mobile:    req.IsMobile,
@@ -417,6 +423,10 @@ func GetDirectPayOrderStatus(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if strings.HasPrefix(tradeNo, "SUBUSR") {
+		GetSubscriptionDirectPayOrderStatus(c)
+		return
+	}
 	topUp := model.GetTopUpByTradeNo(tradeNo)
 	if topUp == nil || topUp.UserId != c.GetInt("id") {
 		common.ApiErrorT(c, "Order not found")
@@ -450,21 +460,25 @@ func GetDirectPayOrderStatus(c *gin.Context) {
 // settlePolledDirectPayOrder applies a gateway query result to its local order
 // and returns the local status to report.
 func settlePolledDirectPayOrder(c *gin.Context, gateway directPayGateway, topUp *model.TopUp, remote directPayRemoteOrder) string {
+	return settleDirectPayTopUp(c.Request.Context(), gateway, topUp, remote, c.ClientIP())
+}
+
+func settleDirectPayTopUp(ctx context.Context, gateway directPayGateway, topUp *model.TopUp, remote directPayRemoteOrder, callerIP string) string {
 	switch remote.Status {
 	case directPayRemotePaid:
 		if !directPayMoneyMatches(topUp.Money, remote.PaidMoney) {
-			logger.LogError(c.Request.Context(), common.LogText("Direct pay polling amount mismatch provider=%s trade_no=%s user_id=%d expected=%.2f got=%s", gateway.provider(), topUp.TradeNo, topUp.UserId, topUp.Money, remote.PaidMoney.String()))
+			logger.LogError(ctx, common.LogText("Direct pay polling amount mismatch provider=%s trade_no=%s user_id=%d expected=%.2f got=%s", gateway.provider(), topUp.TradeNo, topUp.UserId, topUp.Money, remote.PaidMoney.String()))
 			return topUp.Status
 		}
 		LockOrder(topUp.TradeNo)
-		alreadyDone, rechargeErr := model.RechargeDirectPay(topUp.TradeNo, gateway.provider(), c.ClientIP())
+		alreadyDone, rechargeErr := model.RechargeDirectPay(topUp.TradeNo, gateway.provider(), callerIP)
 		UnlockOrder(topUp.TradeNo)
 		if rechargeErr != nil {
-			logger.LogError(c.Request.Context(), common.LogText("Direct pay polling fulfillment failed provider=%s trade_no=%s user_id=%d error=%q", gateway.provider(), topUp.TradeNo, topUp.UserId, rechargeErr.Error()))
+			logger.LogError(ctx, common.LogText("Direct pay polling fulfillment failed provider=%s trade_no=%s user_id=%d error=%q", gateway.provider(), topUp.TradeNo, topUp.UserId, rechargeErr.Error()))
 			return directPayStoredStatus(topUp)
 		}
 		if !alreadyDone {
-			logger.LogInfo(c.Request.Context(), common.LogText("Direct pay top-up fulfilled via polling provider=%s trade_no=%s user_id=%d", gateway.provider(), topUp.TradeNo, topUp.UserId))
+			logger.LogInfo(ctx, common.LogText("Direct pay top-up fulfilled via polling provider=%s trade_no=%s user_id=%d", gateway.provider(), topUp.TradeNo, topUp.UserId))
 		}
 		return common.TopUpStatusSuccess
 	case directPayRemoteClosed:
@@ -478,14 +492,71 @@ func settlePolledDirectPayOrder(c *gin.Context, gateway directPayGateway, topUp 
 	}
 	// The order can no longer be paid. Release it at the gateway first so an
 	// order paid in its last seconds is found by the next poll, not discarded.
-	if err := gateway.closeOrder(c.Request.Context(), topUp.TradeNo); err != nil {
-		logger.LogWarn(c.Request.Context(), common.LogText("Direct pay failed to close expired order provider=%s trade_no=%s error=%q", gateway.provider(), topUp.TradeNo, err.Error()))
+	if err := gateway.closeOrder(ctx, topUp.TradeNo); err != nil {
+		logger.LogWarn(ctx, common.LogText("Direct pay failed to close expired order provider=%s trade_no=%s error=%q", gateway.provider(), topUp.TradeNo, err.Error()))
 		return topUp.Status
 	}
 	if err := expireDirectPayOrder(topUp.TradeNo, gateway.provider()); err != nil {
 		return directPayStoredStatus(topUp)
 	}
 	return common.TopUpStatusExpired
+}
+
+// settleDirectPaySubscriptionOrder is the subscription counterpart of
+// settleDirectPayTopUp. It shares the gateway query contract but settles a
+// SubscriptionOrder through CompleteSubscriptionOrder.
+func settleDirectPaySubscriptionOrder(ctx context.Context, gateway directPayGateway, order *model.SubscriptionOrder, remote directPayRemoteOrder, callerIP string) string {
+	switch remote.Status {
+	case directPayRemotePaid:
+		if !directPayMoneyMatches(order.Money, remote.PaidMoney) {
+			logger.LogError(ctx, common.LogText("Direct pay subscription amount mismatch provider=%s trade_no=%s user_id=%d expected=%.2f got=%s", gateway.provider(), order.TradeNo, order.UserId, order.Money, remote.PaidMoney.String()))
+			return order.Status
+		}
+		payload := common.GetJsonString(map[string]any{
+			"provider":       gateway.provider(),
+			"paid_money":     remote.PaidMoney.String(),
+			"transaction_id": remote.TransactionID,
+			"paid_at":        remote.PaidAt,
+		})
+		LockOrder(order.TradeNo)
+		err := model.CompleteSubscriptionOrder(order.TradeNo, payload, gateway.provider(), "")
+		UnlockOrder(order.TradeNo)
+		if err != nil {
+			logger.LogError(ctx, common.LogText("Direct pay subscription fulfillment failed provider=%s trade_no=%s user_id=%d error=%q", gateway.provider(), order.TradeNo, order.UserId, err.Error()))
+			return directPayStoredSubscriptionStatus(order)
+		}
+		logger.LogInfo(ctx, common.LogText("Direct pay subscription fulfilled via polling provider=%s trade_no=%s user_id=%d", gateway.provider(), order.TradeNo, order.UserId))
+		return common.TopUpStatusSuccess
+	case directPayRemoteClosed:
+		if err := expireDirectPaySubscriptionOrder(order.TradeNo, gateway.provider()); err != nil {
+			return directPayStoredSubscriptionStatus(order)
+		}
+		return common.TopUpStatusExpired
+	}
+	if !time.Now().After(time.Unix(order.CreateTime, 0).Add(directPayOrderTimeout)) {
+		return order.Status
+	}
+	if err := gateway.closeOrder(ctx, order.TradeNo); err != nil {
+		logger.LogWarn(ctx, common.LogText("Direct pay failed to close expired subscription provider=%s trade_no=%s error=%q", gateway.provider(), order.TradeNo, err.Error()))
+		return order.Status
+	}
+	if err := expireDirectPaySubscriptionOrder(order.TradeNo, gateway.provider()); err != nil {
+		return directPayStoredSubscriptionStatus(order)
+	}
+	return common.TopUpStatusExpired
+}
+
+func expireDirectPaySubscriptionOrder(tradeNo, provider string) error {
+	LockOrder(tradeNo)
+	defer UnlockOrder(tradeNo)
+	return model.ExpireSubscriptionOrder(tradeNo, provider)
+}
+
+func directPayStoredSubscriptionStatus(order *model.SubscriptionOrder) string {
+	if refreshed := model.GetSubscriptionOrderByTradeNo(order.TradeNo); refreshed != nil {
+		return refreshed.Status
+	}
+	return order.Status
 }
 
 // directPayStoredStatus re-reads an order whose settlement lost a race with
@@ -501,6 +572,10 @@ func directPayStoredStatus(topUp *model.TopUp) string {
 // returns false when the notification must be rejected, which leaves the
 // attempt visible in the logs and makes the gateway retry.
 func creditDirectPayOrder(c *gin.Context, provider, tradeNo string, paidMoney decimal.Decimal, transactionID string) bool {
+	if strings.HasPrefix(tradeNo, "SUBUSR") {
+		return creditDirectSubscriptionOrder(c, provider, tradeNo, paidMoney, transactionID)
+	}
+
 	LockOrder(tradeNo)
 	defer UnlockOrder(tradeNo)
 
@@ -528,5 +603,38 @@ func creditDirectPayOrder(c *gin.Context, provider, tradeNo string, paidMoney de
 	} else {
 		logger.LogInfo(c.Request.Context(), common.LogText("Direct pay webhook top-up succeeded provider=%s trade_no=%s transaction_id=%s client_ip=%s", provider, tradeNo, transactionID, c.ClientIP()))
 	}
+	return true
+}
+
+// creditDirectSubscriptionOrder settles a subscription order from the same
+// signed Alipay/WeChat notification used for wallet top-ups.
+func creditDirectSubscriptionOrder(c *gin.Context, provider, tradeNo string, paidMoney decimal.Decimal, transactionID string) bool {
+	LockOrder(tradeNo)
+	defer UnlockOrder(tradeNo)
+
+	order := model.GetSubscriptionOrderByTradeNo(tradeNo)
+	if order == nil {
+		logger.LogWarn(c.Request.Context(), common.LogText("Direct pay subscription webhook order not found provider=%s trade_no=%s client_ip=%s", provider, tradeNo, c.ClientIP()))
+		return false
+	}
+	if order.PaymentProvider != provider {
+		logger.LogWarn(c.Request.Context(), common.LogText("Direct pay subscription webhook provider mismatch provider=%s trade_no=%s order_provider=%s client_ip=%s", provider, tradeNo, order.PaymentProvider, c.ClientIP()))
+		return false
+	}
+	if order.Status != common.TopUpStatusSuccess && !directPayMoneyMatches(order.Money, paidMoney) {
+		logger.LogError(c.Request.Context(), common.LogText("Direct pay subscription webhook amount mismatch provider=%s trade_no=%s expected=%.2f got=%s client_ip=%s", provider, tradeNo, order.Money, paidMoney.String(), c.ClientIP()))
+		return false
+	}
+
+	payload := common.GetJsonString(map[string]any{
+		"provider":       provider,
+		"paid_money":     paidMoney.String(),
+		"transaction_id": transactionID,
+	})
+	if err := model.CompleteSubscriptionOrder(tradeNo, payload, provider, ""); err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Direct pay subscription webhook fulfillment failed provider=%s trade_no=%s client_ip=%s error=%q", provider, tradeNo, c.ClientIP(), err.Error()))
+		return false
+	}
+	logger.LogInfo(c.Request.Context(), common.LogText("Direct pay subscription webhook succeeded provider=%s trade_no=%s transaction_id=%s client_ip=%s", provider, tradeNo, transactionID, c.ClientIP()))
 	return true
 }

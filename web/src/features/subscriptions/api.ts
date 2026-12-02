@@ -201,6 +201,16 @@ export async function paySubscriptionEpay(
   }
 }
 
+export async function paySubscriptionDirectPay(
+  data: SubscriptionPayRequest & {
+    payment_method: string
+    is_mobile?: boolean
+  }
+): Promise<SubscriptionPayResponse> {
+  const res = await api.post('/api/subscription/direct-pay/pay', data)
+  return res.data
+}
+
 // ============================================================================
 // User Self Subscriptions
 // ============================================================================

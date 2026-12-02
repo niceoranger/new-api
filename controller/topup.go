@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -394,6 +395,7 @@ func RequestEpay(c *gin.Context) {
 		UserId:          id,
 		Amount:          amount,
 		Money:           payMoney,
+		Currency:        "CNY",
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
 		PaymentProvider: model.PaymentProviderEpay,
@@ -651,4 +653,47 @@ func AdminCompleteTopUp(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, nil)
+}
+
+type AdminRefundTopUpRequest struct {
+	TradeNo string `json:"trade_no"`
+	Reason  string `json:"reason"`
+}
+
+// AdminRefundTopUp records an offline refund and claws back the credited quota.
+// The actual refund is issued from the merchant dashboard; this endpoint keeps
+// the local wallet, invoice eligibility and audit trail in sync.
+func AdminRefundTopUp(c *gin.Context) {
+	var req AdminRefundTopUpRequest
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.TradeNo) == "" || strings.TrimSpace(req.Reason) == "" {
+		common.ApiErrorT(c, "Order number and refund reason are required")
+		return
+	}
+
+	LockOrder(req.TradeNo)
+	defer UnlockOrder(req.TradeNo)
+
+	userId, deducted, shortfall, err := model.RefundTopUp(req.TradeNo, strings.TrimSpace(req.Reason), c.GetInt("id"), c.ClientIP())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	if user, err := model.GetUserById(userId, false); err == nil && user != nil {
+		userSetting, _ := model.GetUserSetting(user.Id, false)
+		content := fmt.Sprintf("A top-up order was refunded. Deducted quota: %d, shortfall: %d. Reason: %s", deducted, shortfall, req.Reason)
+		if notifyErr := service.NotifyUser(user.Id, user.Email, userSetting, dto.NewNotify(dto.NotifyTypeTopUpRefunded, "Top-up refunded", content, nil)); notifyErr != nil {
+			logger.LogWarn(c.Request.Context(), common.LogText("failed to notify user %d about top-up refund: %s", user.Id, notifyErr.Error()))
+		}
+	}
+
+	common.ApiSuccess(c, gin.H{
+		"deducted_quota":  deducted,
+		"shortfall_quota": shortfall,
+	})
+	recordManageAuditFor(c, userId, "user.topup_refund", map[string]any{
+		"trade_no":  req.TradeNo,
+		"deducted":  deducted,
+		"shortfall": shortfall,
+	})
 }

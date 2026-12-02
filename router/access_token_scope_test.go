@@ -32,6 +32,8 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/notice",
 	"GET /api/user-agreement",
 	"GET /api/privacy-policy",
+	"GET /api/refund-policy",
+	"GET /api/legal-info",
 	"GET /api/about",
 	"GET /api/home_page_content",
 	"GET /api/ratio_config",
@@ -80,8 +82,13 @@ var accessTokenExemptRoutes = []string{
 // accessTokenHelperRoutes are declared through handlePermissionRoute outside
 // channelPermissionRoutes.
 var accessTokenHelperRoutes = map[string]authz.Permission{
-	"GET /api/task_plugin_options": authz.TaskPluginBind,
-	"GET /api/audit":               authz.AuditRead,
+	"GET /api/task_plugin_options":           authz.TaskPluginBind,
+	"GET /api/audit":                         authz.AuditRead,
+	"GET /api/user/ticket-admin":             authz.SupportTicketRead,
+	"POST /api/user/ticket-admin/:id/reply":  authz.SupportTicketWrite,
+	"PUT /api/user/ticket-admin/:id/status":  authz.SupportTicketWrite,
+	"GET /api/user/invoice-admin":            authz.InvoiceRead,
+	"PUT /api/user/invoice-admin/:id/status": authz.InvoiceWrite,
 }
 
 func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {

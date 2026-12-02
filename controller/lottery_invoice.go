@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 package controller
 
 import (
+	"fmt"
 	"math"
 	"net/mail"
 	"strconv"
@@ -28,6 +29,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 )
 
@@ -57,7 +60,7 @@ func GetLotteryStatus(c *gin.Context) {
 		"drawn_today": today != nil,
 		"today":       today,
 		"history":     history,
-		"prizes":      model.DefaultLotteryPrizes,
+		"prizes":      model.GetLotteryPrizes(),
 	})
 }
 
@@ -77,26 +80,31 @@ func DrawLottery(c *gin.Context) {
 }
 
 type createInvoiceRequest struct {
-	Amount float64 `json:"amount"`
-	Title  string  `json:"title"`
-	TaxNo  string  `json:"tax_no"`
-	Email  string  `json:"email"`
-	Remark string  `json:"remark"`
+	Amount      float64 `json:"amount"`
+	Currency    string  `json:"currency"`
+	InvoiceType string  `json:"invoice_type"`
+	Title       string  `json:"title"`
+	TaxNo       string  `json:"tax_no"`
+	Email       string  `json:"email"`
+	Remark      string  `json:"remark"`
 }
 
 type invoiceStatusRequest struct {
-	Status string `json:"status"`
+	Status       string `json:"status"`
+	InvoiceNo    string `json:"invoice_no"`
+	FileUrl      string `json:"file_url"`
+	RejectReason string `json:"reject_reason"`
 }
 
 // GetInvoiceSummary returns the caller's paid, already-claimed, and available
-// invoiceable amounts.
+// invoiceable amounts for each payment currency.
 func GetInvoiceSummary(c *gin.Context) {
-	summary, err := model.GetUserInvoiceSummary(c.GetInt("id"))
+	summaries, err := model.GetUserInvoiceSummary(c.GetInt("id"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, summary)
+	common.ApiSuccess(c, summaries)
 }
 
 // CreateInvoiceRequest records a user's invoice request.
@@ -131,18 +139,26 @@ func CreateInvoiceRequest(c *gin.Context) {
 	}
 
 	record := &model.InvoiceRequest{
-		UserId: c.GetInt("id"),
-		Amount: req.Amount,
-		Title:  title,
-		TaxNo:  taxNo,
-		Email:  email,
-		Remark: remark,
-		Status: model.InvoiceStatusPending,
+		UserId:      c.GetInt("id"),
+		Amount:      req.Amount,
+		Currency:    strings.ToUpper(strings.TrimSpace(req.Currency)),
+		InvoiceType: strings.TrimSpace(req.InvoiceType),
+		Title:       title,
+		TaxNo:       taxNo,
+		Email:       email,
+		Remark:      remark,
+		Status:      model.InvoiceStatusPending,
 	}
 	if err := model.CreateInvoiceRequest(record); err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	service.NotifyInvoiceAdmins(func(_ string) (string, string) {
+		return "New invoice request", fmt.Sprintf(
+			"User %d requested an invoice for %.2f %s (request #%d).",
+			record.UserId, record.Amount, record.Currency, record.Id,
+		)
+	})
 	common.ApiSuccess(c, record)
 }
 
@@ -198,9 +214,38 @@ func UpdateInvoiceRequestStatus(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if err := model.SetInvoiceRequestStatus(id, strings.TrimSpace(req.Status)); err != nil {
+	record, err := model.SetInvoiceRequestStatus(
+		id,
+		strings.TrimSpace(req.Status),
+		req.InvoiceNo,
+		req.FileUrl,
+		req.RejectReason,
+		c.GetInt("id"),
+	)
+	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, nil)
+
+	if user, err := model.GetUserById(record.UserId, false); err == nil && user != nil {
+		userSetting, _ := model.GetUserSetting(user.Id, false)
+		content := fmt.Sprintf("Your invoice request #%d has been %s.", record.Id, record.Status)
+		if record.Status == model.InvoiceStatusRejected && record.RejectReason != "" {
+			content += " Reason: " + record.RejectReason
+		}
+		if record.FileUrl != "" {
+			content += " File: " + record.FileUrl
+		}
+		if notifyErr := service.NotifyUser(user.Id, user.Email, userSetting, dto.NewNotify(dto.NotifyTypeInvoiceUpdate, "Invoice request updated", content, nil)); notifyErr != nil {
+			common.SysLog(common.LogText("failed to notify user %d about invoice update: %s", user.Id, notifyErr.Error()))
+		}
+	}
+
+	recordManageAuditFor(c, record.UserId, "invoice."+record.Status, map[string]any{
+		"invoice_id": record.Id,
+		"currency":   record.Currency,
+		"amount":     record.Amount,
+		"status":     record.Status,
+	})
+	common.ApiSuccess(c, record)
 }

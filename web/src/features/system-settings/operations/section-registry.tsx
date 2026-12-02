@@ -25,6 +25,7 @@ import { PerformanceSection } from '../maintenance/performance-section'
 import { UpdateCheckerSection } from '../maintenance/update-checker-section'
 import type { OperationsSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import { LotterySettingsSection } from './lottery-settings-section'
 
 const OPERATIONS_SECTIONS = [
   {
@@ -59,9 +60,25 @@ const OPERATIONS_SECTIONS = [
     ),
   },
   {
-    id: 'email',
-    titleKey: 'Email & Notifications',
+    id: 'lottery',
+    titleKey: 'Daily Lottery',
     build: (settings: OperationsSettings) => (
+      <LotterySettingsSection
+        defaultValues={{
+          'lottery_setting.enabled':
+            settings['lottery_setting.enabled'] ?? false,
+          'lottery_setting.timezone':
+            settings['lottery_setting.timezone'] ?? 'Asia/Shanghai',
+          'lottery_setting.daily_budget_quota':
+            settings['lottery_setting.daily_budget_quota'] ?? 0,
+          'lottery_setting.prizes': settings['lottery_setting.prizes'] ?? '[]',
+        }}
+      />
+    ),
+  },
+  {
+    id: 'email',
+    titleKey: 'Email & Notifications',    build: (settings: OperationsSettings) => (
       <EmailSettingsSection
         defaultValues={{
           QuotaRemindEnabled: settings.QuotaRemindEnabled,

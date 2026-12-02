@@ -1,0 +1,185 @@
+package controller
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
+
+	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
+)
+
+type SubscriptionDirectPayRequest struct {
+	PlanId        int    `json:"plan_id"`
+	PaymentMethod string `json:"payment_method"`
+	IsMobile      bool   `json:"is_mobile"`
+}
+
+// SubscriptionRequestDirectPay starts an Alipay/WeChat direct-pay checkout for a
+// subscription plan. The order row is inserted before the gateway call so a
+// fast callback always finds it.
+func SubscriptionRequestDirectPay(c *gin.Context) {
+	if !requirePaymentCompliance(c) {
+		return
+	}
+	if !isDirectPayTopUpEnabled() {
+		common.ApiErrorT(c, "Payment information has not been configured by administrator")
+		return
+	}
+
+	var req SubscriptionDirectPayRequest
+	if err := c.ShouldBindJSON(&req); err != nil || req.PlanId <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+
+	plan, err := model.GetSubscriptionPlanById(req.PlanId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if !plan.Enabled {
+		common.ApiErrorT(c, "Subscription plan is not enabled")
+		return
+	}
+	if plan.PriceAmount < 0.01 {
+		common.ApiErrorT(c, "Plan amount is too low")
+		return
+	}
+
+	userId := c.GetInt("id")
+	if plan.MaxPurchasePerUser > 0 {
+		count, err := model.CountUserSubscriptionsByPlan(userId, plan.Id)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if count >= int64(plan.MaxPurchasePerUser) {
+			common.ApiErrorT(c, "Purchase limit for this plan has been reached")
+			return
+		}
+	}
+
+	gateway, ok := resolveDirectPayGateway(req.PaymentMethod)
+	if !ok {
+		common.ApiErrorT(c, "Payment method does not exist")
+		return
+	}
+	notifyURL := gateway.notifyURL()
+	if strings.TrimSpace(notifyURL) == "" {
+		common.ApiErrorT(c, "Payment callback address is not configured. Set the server address or the gateway notify URL first.")
+		return
+	}
+
+	now := time.Now()
+	tradeNo := fmt.Sprintf("SUBUSR%dNO%s%d", userId, common.GetRandomString(6), now.Unix())
+	// CNY gateways charge the plan amount in CNY, matching the existing Epay
+	// subscription flow. Plan prices are displayed in USD elsewhere.
+	money := decimal.NewFromFloat(plan.PriceAmount).Round(2)
+	moneyFloat, _ := money.Float64()
+	provider := gateway.provider()
+
+	order := &model.SubscriptionOrder{
+		UserId:          userId,
+		PlanId:          plan.Id,
+		Money:           moneyFloat,
+		TradeNo:         tradeNo,
+		PaymentMethod:   req.PaymentMethod,
+		PaymentProvider: provider,
+		CreateTime:      now.Unix(),
+		Status:          common.TopUpStatusPending,
+	}
+	if err := order.Insert(); err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Subscription direct pay failed to persist order provider=%s user_id=%d trade_no=%s error=%q", provider, userId, tradeNo, err.Error()))
+		common.ApiErrorT(c, "Failed to create order")
+		return
+	}
+
+	checkout, err := gateway.createOrder(c.Request.Context(), directPayOrder{
+		TradeNo:   tradeNo,
+		Subject:   subscriptionDirectPaySubject(plan.Title),
+		Money:     money,
+		ExpiresAt: now.Add(directPayOrderTimeout),
+		NotifyURL: notifyURL,
+		ReturnURL: gateway.returnURL(),
+		ClientIP:  c.ClientIP(),
+		Mobile:    req.IsMobile,
+	})
+	if err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Subscription direct pay failed to start payment provider=%s user_id=%d trade_no=%s plan_id=%d error=%q", provider, userId, tradeNo, plan.Id, err.Error()))
+		if failed := model.ExpireSubscriptionOrder(tradeNo, provider); failed != nil {
+			logger.LogWarn(c.Request.Context(), common.LogText("Subscription direct pay failed to expire unpaid order trade_no=%s error=%q", tradeNo, failed.Error()))
+		}
+		common.ApiErrorT(c, "Failed to start payment")
+		return
+	}
+
+	logger.LogInfo(c.Request.Context(), common.LogText("Subscription direct pay order created provider=%s user_id=%d trade_no=%s plan_id=%d money=%s", provider, userId, tradeNo, plan.Id, money.StringFixed(2)))
+	c.JSON(http.StatusOK, gin.H{
+		"message": "success",
+		"data": gin.H{
+			"trade_no":       tradeNo,
+			"qr_code":        checkout.QRCode,
+			"pay_url":        checkout.PayURL,
+			"money":          moneyFloat,
+			"payment_method": req.PaymentMethod,
+			"status":         order.Status,
+			"expires_at":     now.Add(directPayOrderTimeout).Format(time.RFC3339),
+		},
+	})
+}
+
+func subscriptionDirectPaySubject(title string) string {
+	subject := fmt.Sprintf("SUB:%s", strings.TrimSpace(title))
+	if runes := []rune(subject); len(runes) > 100 {
+		subject = string(runes[:100])
+	}
+	return subject
+}
+
+// GetSubscriptionDirectPayOrderStatus reports a subscription order to its
+// owner. While pending it asks the gateway, so a lost callback is still settled
+// the next time the user opens the order.
+func GetSubscriptionDirectPayOrderStatus(c *gin.Context) {
+	if !requirePaymentCompliance(c) {
+		return
+	}
+	tradeNo := strings.TrimSpace(c.Param("trade_no"))
+	if tradeNo == "" {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	order := model.GetSubscriptionOrderByTradeNo(tradeNo)
+	if order == nil || order.UserId != c.GetInt("id") {
+		common.ApiErrorT(c, "Order not found")
+		return
+	}
+	gateway, ok := directPayGatewayByProvider(order.PaymentProvider)
+	if !ok {
+		common.ApiErrorT(c, "Order not found")
+		return
+	}
+
+	status := order.Status
+	remoteStatus := ""
+	if status == common.TopUpStatusPending && gateway.configured() && allowDirectPayUpstreamPoll(tradeNo, time.Now()) {
+		remote, err := gateway.queryOrder(c.Request.Context(), tradeNo)
+		if err != nil {
+			logger.LogWarn(c.Request.Context(), common.LogText("Subscription direct pay order query failed provider=%s trade_no=%s user_id=%d error=%q", gateway.provider(), tradeNo, order.UserId, err.Error()))
+		} else {
+			status = settleDirectPaySubscriptionOrder(c.Request.Context(), gateway, order, remote, c.ClientIP())
+			remoteStatus = remote.Status
+		}
+	}
+
+	common.ApiSuccess(c, gin.H{
+		"trade_no":      order.TradeNo,
+		"status":        status,
+		"remote_status": remoteStatus,
+	})
+}

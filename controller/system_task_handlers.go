@@ -23,6 +23,7 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
+	service.RegisterSystemTaskHandler(paymentReconcileHandler{})
 }
 
 // systemTaskCleanupHandler deletes, once a day, the finished system tasks
@@ -209,4 +210,101 @@ func finishSystemTaskHandler(task *model.SystemTask, runnerID string, status mod
 	if err := model.FinishSystemTask(task.TaskID, runnerID, status, result, errorMessage); err != nil {
 		common.SysLog(common.LogText("system task %s failed to persist result: %v", task.TaskID, err))
 	}
+}
+
+const (
+	paymentReconcileBatchSize     = 50
+	paymentReconcileMinAgeSeconds = 120
+)
+
+// paymentReconcileHandler settles direct-pay orders whose webhook was lost.
+// It queries Alipay/WeChat for pending orders and closes ones that can no
+// longer be paid, so an abandoned checkout does not stay pending forever.
+type paymentReconcileHandler struct{}
+
+func (paymentReconcileHandler) Type() string { return model.SystemTaskTypePaymentReconcile }
+
+func (paymentReconcileHandler) Enabled() bool {
+	return isAlipayDirectConfigured() || isWechatPayDirectConfigured()
+}
+
+func (paymentReconcileHandler) Interval() time.Duration { return 5 * time.Minute }
+
+func (paymentReconcileHandler) NewPayload() any { return nil }
+
+func (paymentReconcileHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	summary, err := runPaymentReconcile(ctx)
+	status := model.SystemTaskStatusSucceeded
+	if err != nil {
+		status = model.SystemTaskStatusFailed
+	}
+	finishSystemTaskHandler(task, runnerID, status, summary, err)
+}
+
+func runPaymentReconcile(ctx context.Context) (map[string]int64, error) {
+	summary := map[string]int64{
+		"topups_scanned":        0,
+		"topups_settled":        0,
+		"topups_expired":        0,
+		"subscriptions_scanned": 0,
+		"subscriptions_settled": 0,
+		"subscriptions_expired": 0,
+		"query_failed":          0,
+	}
+	createdBefore := common.GetTimestamp() - paymentReconcileMinAgeSeconds
+
+	topUps, err := model.ListPendingDirectPayTopUps(createdBefore, paymentReconcileBatchSize)
+	if err != nil {
+		return summary, err
+	}
+	for _, topUp := range topUps {
+		if err := ctx.Err(); err != nil {
+			return summary, err
+		}
+		summary["topups_scanned"]++
+		gateway, ok := directPayGatewayByProvider(topUp.PaymentProvider)
+		if !ok || !gateway.configured() {
+			continue
+		}
+		remote, err := gateway.queryOrder(ctx, topUp.TradeNo)
+		if err != nil {
+			summary["query_failed"]++
+			common.SysLog(common.LogText("payment reconcile query failed provider=%s trade_no=%s error=%q", topUp.PaymentProvider, topUp.TradeNo, err.Error()))
+			continue
+		}
+		switch settleDirectPayTopUp(ctx, gateway, topUp, remote, "") {
+		case common.TopUpStatusSuccess:
+			summary["topups_settled"]++
+		case common.TopUpStatusExpired:
+			summary["topups_expired"]++
+		}
+	}
+
+	orders, err := model.ListPendingDirectPaySubscriptionOrders(createdBefore, paymentReconcileBatchSize)
+	if err != nil {
+		return summary, err
+	}
+	for _, order := range orders {
+		if err := ctx.Err(); err != nil {
+			return summary, err
+		}
+		summary["subscriptions_scanned"]++
+		gateway, ok := directPayGatewayByProvider(order.PaymentProvider)
+		if !ok || !gateway.configured() {
+			continue
+		}
+		remote, err := gateway.queryOrder(ctx, order.TradeNo)
+		if err != nil {
+			summary["query_failed"]++
+			common.SysLog(common.LogText("payment reconcile subscription query failed provider=%s trade_no=%s error=%q", order.PaymentProvider, order.TradeNo, err.Error()))
+			continue
+		}
+		switch settleDirectPaySubscriptionOrder(ctx, gateway, order, remote, "") {
+		case common.TopUpStatusSuccess:
+			summary["subscriptions_settled"]++
+		case common.TopUpStatusExpired:
+			summary["subscriptions_expired"]++
+		}
+	}
+	return summary, nil
 }

@@ -51,9 +51,45 @@ var DefaultLotteryPrizes = []LotteryPrize{
 }
 
 var (
-	ErrLotteryDisabled     error = common.NewMessage("Daily lottery is currently disabled")
-	ErrLotteryAlreadyDrawn error = common.NewMessage("Already drawn today")
+	ErrLotteryDisabled       error = common.NewMessage("Daily lottery is currently disabled")
+	ErrLotteryAlreadyDrawn   error = common.NewMessage("Already drawn today")
+	ErrLotteryBudgetExceeded error = common.NewMessage("Today's lottery budget has been reached")
 )
+
+// GetLotteryPrizes returns the configured prize table, or the built-in table
+// when the administrator has not configured one.
+func GetLotteryPrizes() []LotteryPrize {
+	configured := operation_setting.GetLotterySetting().Prizes
+	if len(configured) == 0 {
+		return DefaultLotteryPrizes
+	}
+	prizes := make([]LotteryPrize, 0, len(configured))
+	for _, prize := range configured {
+		prizes = append(prizes, LotteryPrize{
+			Label:  strings.TrimSpace(prize.Label),
+			Quota:  prize.Quota,
+			Weight: prize.Weight,
+		})
+	}
+	return prizes
+}
+
+func lotteryLocation() *time.Location {
+	name := strings.TrimSpace(operation_setting.GetLotterySetting().Timezone)
+	if name == "" {
+		name = "Asia/Shanghai"
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		common.SysError(common.LogText("invalid lottery timezone %q, falling back to UTC: %s", name, err.Error()))
+		return time.UTC
+	}
+	return loc
+}
+
+func lotteryToday() string {
+	return time.Now().In(lotteryLocation()).Format("2006-01-02")
+}
 
 // LotteryRecord stores one draw per user per day.
 type LotteryRecord struct {
@@ -84,7 +120,7 @@ func DrawLottery(userId int) (*LotteryRecord, error) {
 		return nil, ErrLotteryDisabled
 	}
 
-	today := time.Now().Format("2006-01-02")
+	today := lotteryToday()
 	var existing int64
 	if err := DB.Model(&LotteryRecord{}).
 		Where("user_id = ? AND draw_date = ?", userId, today).
@@ -95,7 +131,26 @@ func DrawLottery(userId int) (*LotteryRecord, error) {
 		return nil, ErrLotteryAlreadyDrawn
 	}
 
-	prize := pickLotteryPrize()
+	prize := pickLotteryPrize(GetLotteryPrizes())
+	budget := operation_setting.GetLotterySetting().DailyBudgetQuota
+	if budget > 0 {
+		var spent int64
+		if err := DB.Model(&LotteryRecord{}).
+			Where("draw_date = ?", today).
+			Select("COALESCE(SUM(prize_quota), 0)").
+			Scan(&spent).Error; err != nil {
+			return nil, err
+		}
+		if spent >= int64(budget) {
+			return nil, ErrLotteryBudgetExceeded
+		}
+		if spent+int64(prize.Quota) > int64(budget) {
+			// The picked prize would overshoot the remaining budget; consume the
+			// attempt with the zero-quota outcome instead of exceeding the cap.
+			prize = LotteryPrize{Label: "lottery.prize.thanks", Quota: 0}
+		}
+	}
+
 	record := &LotteryRecord{
 		UserId:     userId,
 		DrawDate:   today,
@@ -146,24 +201,32 @@ func DrawLottery(userId int) (*LotteryRecord, error) {
 	return record, nil
 }
 
-func pickLotteryPrize() LotteryPrize {
+func pickLotteryPrize(prizes []LotteryPrize) LotteryPrize {
 	total := 0
-	for _, prize := range DefaultLotteryPrizes {
-		total += prize.Weight
+	for _, prize := range prizes {
+		if prize.Weight > 0 {
+			total += prize.Weight
+		}
+	}
+	if total <= 0 {
+		return LotteryPrize{Label: "lottery.prize.thanks", Quota: 0}
 	}
 	roll := rand.Intn(total)
-	for _, prize := range DefaultLotteryPrizes {
+	for _, prize := range prizes {
+		if prize.Weight <= 0 {
+			continue
+		}
 		if roll < prize.Weight {
 			return prize
 		}
 		roll -= prize.Weight
 	}
-	return DefaultLotteryPrizes[0]
+	return prizes[0]
 }
 
 // GetTodayLotteryRecord returns today's record for the user, if any.
 func GetTodayLotteryRecord(userId int) (*LotteryRecord, error) {
-	today := time.Now().Format("2006-01-02")
+	today := lotteryToday()
 	var record LotteryRecord
 	err := DB.Where("user_id = ? AND draw_date = ?", userId, today).First(&record).Error
 	if err != nil {

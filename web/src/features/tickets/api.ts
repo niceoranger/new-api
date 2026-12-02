@@ -27,6 +27,8 @@ export interface SupportTicket {
   category: string
   status: string
   last_reply_at: number
+  last_reply_by_admin?: boolean
+  unread?: boolean
   created_at: number
   updated_at: number
 }
@@ -48,13 +50,20 @@ interface PagedTickets {
 export async function getTickets(
   page: number,
   pageSize: number,
-  options: { all?: boolean; status?: string } = {}
+  options: {
+    all?: boolean
+    status?: string
+    keyword?: string
+    category?: string
+  } = {}
 ): Promise<PagedTickets> {
   const params = new URLSearchParams({
     p: String(page),
     page_size: String(pageSize),
   })
   if (options.status) params.set('status', options.status)
+  if (options.keyword) params.set('keyword', options.keyword)
+  if (options.category) params.set('category', options.category)
   const endpoint = options.all ? '/api/user/ticket-admin' : '/api/user/ticket'
   const res = await api.get<{
     success: boolean

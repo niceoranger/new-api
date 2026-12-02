@@ -44,8 +44,14 @@ func (w *auditResponseWriter) WriteString(s string) (int, error) {
 var auditRouteActions = map[string]string{
 	// 用户管理
 	"POST /api/user/topup/complete":                    "user.topup_complete",
+	"POST /api/user/topup/refund":                      "user.topup_refund",
 	"DELETE /api/user/:id/reset_passkey":               "user.reset_passkey",
 	"DELETE /api/user/:id/oauth/bindings/:provider_id": "user.oauth_unbind",
+
+	// 工单与开票
+	"POST /api/user/ticket-admin/:id/reply":  "support_ticket.admin_reply",
+	"PUT /api/user/ticket-admin/:id/status":  "support_ticket.admin_status",
+	"PUT /api/user/invoice-admin/:id/status": "invoice.review",
 
 	// 系统设置（root）
 	"POST /api/option/payment_compliance":       "option.payment_compliance",

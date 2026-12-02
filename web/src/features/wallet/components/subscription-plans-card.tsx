@@ -72,7 +72,20 @@ interface SubscriptionPlansCardProps {
 
 function getEpayMethods(payMethods: PaymentMethod[] = []): PaymentMethod[] {
   return payMethods.filter(
-    (m) => m?.type && m.type !== 'stripe' && m.type !== 'creem'
+    (m) =>
+      m?.type &&
+      m.type !== 'stripe' &&
+      m.type !== 'creem' &&
+      m.type !== 'alipay_direct' &&
+      m.type !== 'wxpay_direct'
+  )
+}
+
+function getDirectPayMethods(
+  payMethods: PaymentMethod[] = []
+): PaymentMethod[] {
+  return payMethods.filter(
+    (m) => m?.type === 'alipay_direct' || m?.type === 'wxpay_direct'
   )
 }
 
@@ -121,8 +134,13 @@ export function SubscriptionPlansCard({
   const enableCreem = !!topupInfo?.enable_creem_topup
   const enableWaffoPancake = !!topupInfo?.enable_waffo_pancake_topup
   const enableOnlineTopUp = !!topupInfo?.enable_online_topup
+  const enableDirectPay = !!topupInfo?.enable_direct_pay_topup
   const epayMethods = useMemo(
     () => getEpayMethods(topupInfo?.pay_methods),
+    [topupInfo?.pay_methods]
+  )
+  const directPayMethods = useMemo(
+    () => getDirectPayMethods(topupInfo?.pay_methods),
     [topupInfo?.pay_methods]
   )
 
@@ -647,7 +665,9 @@ export function SubscriptionPlansCard({
         enableCreem={enableCreem}
         enableWaffoPancake={enableWaffoPancake}
         enableOnlineTopUp={enableOnlineTopUp}
+        enableDirectPay={enableDirectPay}
         epayMethods={epayMethods}
+        directPayMethods={directPayMethods}
         userQuota={userQuota}
         onPurchaseSuccess={onPurchaseSuccess}
         purchaseLimit={

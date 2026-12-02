@@ -13,6 +13,9 @@ const (
 	NotifyTypeQuotaExceed   = "quota_exceed"
 	NotifyTypeChannelUpdate = "channel_update"
 	NotifyTypeChannelTest   = "channel_test"
+	NotifyTypeTopUpRefunded = "topup_refunded"
+	NotifyTypeTicketUpdate  = "ticket_update"
+	NotifyTypeInvoiceUpdate = "invoice_update"
 )
 
 func NewNotify(t string, title string, content string, values []any) Notify {

@@ -384,6 +384,12 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	if err := migrateTopUpCurrency(); err != nil {
+		return err
+	}
+	if err := migrateInvoiceCurrency(); err != nil {
+		return err
+	}
 	if err := InitializeUserAuthVersions(); err != nil {
 		return err
 	}
@@ -419,6 +425,15 @@ func migrateClickHouseLogDB() error {
 	ttlDays := clickHouseLogTTLDays()
 	if err := LOG_DB.Exec(clickHouseLogCreateTableSQL(ttlDays)).Error; err != nil {
 		return err
+	}
+	// CREATE TABLE IF NOT EXISTS does not add indexes to an existing table.
+	for _, stmt := range []string{
+		"ALTER TABLE logs ADD INDEX IF NOT EXISTS idx_logs_channel_id channel_id TYPE minmax GRANULARITY 4",
+		"ALTER TABLE logs ADD INDEX IF NOT EXISTS idx_logs_user_id user_id TYPE minmax GRANULARITY 4",
+	} {
+		if err := LOG_DB.Exec(stmt).Error; err != nil {
+			common.SysError(common.LogText("failed to add ClickHouse log index: %s", err.Error()))
+		}
 	}
 	return syncClickHouseLogTTL(ttlDays)
 }
@@ -468,7 +483,9 @@ CREATE TABLE IF NOT EXISTS logs (
 	ip String DEFAULT '',
 	request_id String DEFAULT '',
 	upstream_request_id String DEFAULT '',
-	other String DEFAULT ''
+	other String DEFAULT '',
+	INDEX idx_logs_channel_id channel_id TYPE minmax GRANULARITY 4,
+	INDEX idx_logs_user_id user_id TYPE minmax GRANULARITY 4
 )
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(toDateTime(created_at))

@@ -93,7 +93,7 @@ test('the hero plan count follows the published groups', async () => {
 
   const planMetric = screen.getByText('no-downgrade plans')
   expect(planMetric.previousElementSibling).toHaveTextContent('3')
-  expect(screen.getByText('99.9%')).toBeVisible()
+  expect(screen.getByText('Multi-channel')).toBeVisible()
 })
 
 test('uses the configured site logo for the hero art, launch rider and closing banner', async () => {

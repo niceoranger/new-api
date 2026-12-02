@@ -56,6 +56,14 @@ var reservedRouteNamespaces = []string{
 	"/usage-logs",
 	"/users",
 	"/wallet",
+	"/affiliate",
+	"/channel-status",
+	"/invoices",
+	"/lottery",
+	"/model-monitor",
+	"/orders",
+	"/tickets",
+	"/refund-policy",
 }
 
 // The settings are read on every use, so values loaded from the environment

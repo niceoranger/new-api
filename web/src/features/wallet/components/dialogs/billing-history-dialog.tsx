@@ -44,9 +44,9 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Textarea } from '@/components/ui/textarea'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { formatCurrencyFromUSD } from '@/lib/currency'
-import { formatNumber } from '@/lib/format'
+import { formatQuota, formatNumber } from '@/lib/format'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
 import {
@@ -73,14 +73,18 @@ export function BillingHistoryDialog({
     keyword,
     loading,
     completing,
+    refunding,
     isAdmin,
     handlePageChange,
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
+    handleRefundOrder,
   } = useBillingHistory()
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
+  const [refundTradeNo, setRefundTradeNo] = useState<string | null>(null)
+  const [refundReason, setRefundReason] = useState('')
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
 
   const totalPages = Math.ceil(total / pageSize)
@@ -91,6 +95,15 @@ export function BillingHistoryDialog({
       if (success) {
         setConfirmTradeNo(null)
       }
+    }
+  }
+
+  const handleConfirmRefund = async () => {
+    if (!refundTradeNo || !refundReason.trim()) return
+    const success = await handleRefundOrder(refundTradeNo, refundReason.trim())
+    if (success) {
+      setRefundTradeNo(null)
+      setRefundReason('')
     }
   }
 
@@ -248,11 +261,7 @@ export function BillingHistoryDialog({
                             {t('Amount')}
                           </Label>
                           <div className='text-sm font-semibold'>
-                            {formatCurrencyFromUSD(record.amount, {
-                              digitsLarge: 2,
-                              digitsSmall: 2,
-                              abbreviate: false,
-                            })}
+                            {formatQuota(record.credited_quota ?? 0)}
                           </div>
                         </div>
                         <div className='space-y-1'>
@@ -260,7 +269,9 @@ export function BillingHistoryDialog({
                             {t('Payment')}
                           </Label>
                           <div className='text-sm font-semibold text-red-600'>
-                            {formatNumber(record.money)}
+                            {record.currency
+                              ? `${record.currency} ${record.money.toFixed(2)}`
+                              : formatNumber(record.money)}
                           </div>
                         </div>
                       </div>
@@ -275,6 +286,18 @@ export function BillingHistoryDialog({
                             disabled={completing}
                           >
                             {t('Complete Order')}
+                          </Button>
+                        </div>
+                      )}
+                      {isAdmin && record.status === 'success' && (
+                        <div className='mt-4 flex justify-end'>
+                          <Button
+                            size='sm'
+                            variant='outline'
+                            onClick={() => setRefundTradeNo(record.trade_no)}
+                            disabled={refunding}
+                          >
+                            {t('Mark as Refunded')}
                           </Button>
                         </div>
                       )}
@@ -345,6 +368,49 @@ export function BillingHistoryDialog({
               disabled={completing}
             >
               {completing ? t('Processing...') : t('Confirm')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Refund Order Dialog */}
+      <AlertDialog
+        open={!!refundTradeNo}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRefundTradeNo(null)
+            setRefundReason('')
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('Mark as Refunded')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t(
+                'This marks the order as refunded and deducts the credited quota from the user balance. The actual refund must be issued from the payment provider dashboard.'
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className='space-y-2'>
+            <Label htmlFor='refund-reason'>{t('Refund Reason')}</Label>
+            <Textarea
+              id='refund-reason'
+              rows={3}
+              value={refundReason}
+              onChange={(event) => setRefundReason(event.target.value)}
+              placeholder={t('Enter the reason for this refund')}
+            />
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={refunding}>
+              {t('Cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleConfirmRefund}
+              disabled={refunding || !refundReason.trim()}
+            >
+              {refunding ? t('Processing...') : t('Confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

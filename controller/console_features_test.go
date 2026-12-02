@@ -171,6 +171,7 @@ func TestConsoleFeaturesInvoice(t *testing.T) {
 		UserId:     user.Id,
 		Amount:     10,
 		Money:      100.0,
+		Currency:   "CNY",
 		TradeNo:    "inv_paid_1",
 		Status:     common.TopUpStatusSuccess,
 		CreateTime: time.Now().Unix(),
@@ -179,6 +180,7 @@ func TestConsoleFeaturesInvoice(t *testing.T) {
 		UserId:     user.Id,
 		Amount:     5,
 		Money:      50.0,
+		Currency:   "CNY",
 		TradeNo:    "inv_pending_1",
 		Status:     common.TopUpStatusPending,
 		CreateTime: time.Now().Unix(),
@@ -187,20 +189,23 @@ func TestConsoleFeaturesInvoice(t *testing.T) {
 	// Summary reflects only paid top-ups.
 	wSum := doJSONRequest(t, GetInvoiceSummary, http.MethodGet, "/api/user/invoice/summary", user, nil, nil)
 	var sumResp struct {
-		Success bool                 `json:"success"`
-		Data    model.InvoiceSummary `json:"data"`
+		Success bool                   `json:"success"`
+		Data    []model.InvoiceSummary `json:"data"`
 	}
 	require.NoError(t, common.Unmarshal(wSum.Body.Bytes(), &sumResp))
 	require.True(t, sumResp.Success)
-	assert.Equal(t, 100.0, sumResp.Data.TotalPaid)
-	assert.Equal(t, 0.0, sumResp.Data.UsedAmount)
-	assert.Equal(t, 100.0, sumResp.Data.AvailableAmount)
+	require.Len(t, sumResp.Data, 1)
+	assert.Equal(t, "CNY", sumResp.Data[0].Currency)
+	assert.Equal(t, 100.0, sumResp.Data[0].TotalPaid)
+	assert.Equal(t, 0.0, sumResp.Data[0].UsedAmount)
+	assert.Equal(t, 100.0, sumResp.Data[0].AvailableAmount)
 
 	// Exceeding available amount is rejected.
 	wOver := doJSONRequest(t, CreateInvoiceRequest, http.MethodPost, "/api/user/invoice", user, nil, map[string]any{
-		"amount": 100.01,
-		"title":  "Acme Corp",
-		"email":  "billing@acme.example",
+		"amount":   100.01,
+		"currency": "CNY",
+		"title":    "Acme Corp",
+		"email":    "billing@acme.example",
 	})
 	var overResp map[string]any
 	require.NoError(t, common.Unmarshal(wOver.Body.Bytes(), &overResp))
@@ -209,9 +214,10 @@ func TestConsoleFeaturesInvoice(t *testing.T) {
 
 	// Invalid email is rejected.
 	wBadEmail := doJSONRequest(t, CreateInvoiceRequest, http.MethodPost, "/api/user/invoice", user, nil, map[string]any{
-		"amount": 20,
-		"title":  "Acme Corp",
-		"email":  "not-an-email",
+		"amount":   20,
+		"currency": "CNY",
+		"title":    "Acme Corp",
+		"email":    "not-an-email",
 	})
 	var badEmailResp map[string]any
 	require.NoError(t, common.Unmarshal(wBadEmail.Body.Bytes(), &badEmailResp))
@@ -220,9 +226,10 @@ func TestConsoleFeaturesInvoice(t *testing.T) {
 
 	// Create 60.00 invoice -> succeeds, available drops to 40.00.
 	wCreate := doJSONRequest(t, CreateInvoiceRequest, http.MethodPost, "/api/user/invoice", user, nil, map[string]any{
-		"amount": 60,
-		"title":  "Acme Corp",
-		"email":  "billing@acme.example",
+		"amount":   60,
+		"currency": "CNY",
+		"title":    "Acme Corp",
+		"email":    "billing@acme.example",
 	})
 	var created struct {
 		Success bool                 `json:"success"`
@@ -259,12 +266,14 @@ func TestConsoleFeaturesInvoice(t *testing.T) {
 
 	summary, err := model.GetUserInvoiceSummary(user.Id)
 	require.NoError(t, err)
-	assert.Equal(t, 100.0, summary.AvailableAmount)
+	require.Len(t, summary, 1)
+	assert.Equal(t, 100.0, summary[0].AvailableAmount)
 
 	// Create again, admin marks issued; second transition to rejected must fail.
 	wCreate2 := doJSONRequest(t, CreateInvoiceRequest, http.MethodPost, "/api/user/invoice", user, nil, map[string]any{
-		"amount": 40,
-		"title":  "Acme Corp",
+		"amount":   40,
+		"currency": "CNY",
+		"title":    "Acme Corp",
 	})
 	var created2 struct {
 		Success bool                 `json:"success"`
@@ -274,7 +283,10 @@ func TestConsoleFeaturesInvoice(t *testing.T) {
 	require.True(t, created2.Success)
 
 	idParam := gin.Params{{Key: "id", Value: strconv.Itoa(created2.Data.Id)}}
-	wIssue := doJSONRequest(t, UpdateInvoiceRequestStatus, http.MethodPut, "/api/user/invoice-admin/"+strconv.Itoa(created2.Data.Id)+"/status", admin, idParam, map[string]any{"status": model.InvoiceStatusIssued})
+	wIssue := doJSONRequest(t, UpdateInvoiceRequestStatus, http.MethodPut, "/api/user/invoice-admin/"+strconv.Itoa(created2.Data.Id)+"/status", admin, idParam, map[string]any{
+		"status":     model.InvoiceStatusIssued,
+		"invoice_no": "INV-2026-0001",
+	})
 	var issueResp map[string]any
 	require.NoError(t, common.Unmarshal(wIssue.Body.Bytes(), &issueResp))
 	assert.Equal(t, true, issueResp["success"])

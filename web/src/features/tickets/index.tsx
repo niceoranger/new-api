@@ -35,6 +35,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { useDebounce } from '@/hooks/use-debounce'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -81,6 +82,9 @@ export function Tickets() {
   const isAdmin = (user?.role ?? 0) >= ROLE.ADMIN
   const [scope, setScope] = useState<'mine' | 'all'>('mine')
   const [statusFilter, setStatusFilter] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('')
+  const [keyword, setKeyword] = useState('')
+  const debouncedKeyword = useDebounce(keyword)
   const [page, setPage] = useState(1)
   const [openTicketId, setOpenTicketId] = useState<number | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
@@ -91,11 +95,20 @@ export function Tickets() {
 
   const showAll = scope === 'all' && isAdmin
   const listQuery = useQuery({
-    queryKey: ['tickets', scope, statusFilter, page],
+    queryKey: [
+      'tickets',
+      scope,
+      statusFilter,
+      categoryFilter,
+      debouncedKeyword,
+      page,
+    ],
     queryFn: () =>
       getTickets(page, PAGE_SIZE, {
         all: showAll,
         status: showAll && statusFilter ? statusFilter : undefined,
+        category: categoryFilter || undefined,
+        keyword: debouncedKeyword || undefined,
       }),
   })
   const detailQuery = useQuery({
@@ -131,9 +144,9 @@ export function Tickets() {
   const sendReply = () => {
     if (openTicketId === null) return Promise.resolve()
     if (isAdmin && !isOwner) {
-      return adminReplyTicket(openTicketId, reply)
+      return adminReplyTicket(openTicketId, reply).then(() => undefined)
     }
-    return replyTicket(openTicketId, reply)
+    return replyTicket(openTicketId, reply).then(() => undefined)
   }
 
   const replyMutation = useMutation({
@@ -149,9 +162,9 @@ export function Tickets() {
     mutationFn: (status: string) => {
       if (openTicketId === null) return Promise.resolve()
       if (!isAdmin && status === 'closed') {
-        return closeTicket(openTicketId)
+        return closeTicket(openTicketId).then(() => undefined)
       }
-      return updateTicketStatus(openTicketId, status)
+      return updateTicketStatus(openTicketId, status).then(() => undefined)
     },
     onSuccess: () => invalidate(),
     onError: (error) => handleServerError(error),
@@ -192,6 +205,9 @@ export function Tickets() {
               )}
               <th className='px-4 py-2.5 font-medium'>{t('Status')}</th>
               <th className='px-4 py-2.5 font-medium'>
+                {t('tickets.category')}
+              </th>
+              <th className='px-4 py-2.5 font-medium'>
                 {t('tickets.lastReply')}
               </th>
               <th className='px-4 py-2.5 font-medium'>
@@ -207,7 +223,15 @@ export function Tickets() {
                 onClick={() => handleOpenTicket(row.id)}
               >
                 <td className='text-foreground px-4 py-2.5 font-medium'>
-                  {row.title}
+                  <span className='flex items-center gap-2'>
+                    {row.unread && (
+                      <span
+                        className='bg-primary size-2 shrink-0 rounded-full'
+                        aria-label={t('tickets.unread')}
+                      />
+                    )}
+                    {row.title}
+                  </span>
                 </td>
                 {showAll && (
                   <td className='text-muted-foreground px-4 py-2.5 text-xs'>
@@ -216,6 +240,14 @@ export function Tickets() {
                 )}
                 <td className='px-4 py-2.5'>
                   <TicketStatusBadge status={row.status} />
+                </td>
+                <td className='text-muted-foreground px-4 py-2.5 text-xs'>
+                  {(() => {
+                    const labelKey = TICKET_CATEGORIES.find(
+                      (item) => item.value === row.category
+                    )?.labelKey
+                    return labelKey ? t(labelKey) : row.category
+                  })()}
                 </td>
                 <td className='text-muted-foreground px-4 py-2.5 text-xs'>
                   {row.last_reply_at ? formatTimestamp(row.last_reply_at) : '-'}
@@ -273,6 +305,34 @@ export function Tickets() {
       <SectionPageLayout.Title>{t('Support Tickets')}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         <div className='flex flex-wrap items-center gap-2'>
+          <Input
+            value={keyword}
+            onChange={(event) => {
+              setKeyword(event.target.value)
+              setPage(1)
+            }}
+            placeholder={t('tickets.searchPlaceholder')}
+            aria-label={t('tickets.searchPlaceholder')}
+            className='h-8 w-44 text-xs'
+          />
+          <NativeSelect
+            value={categoryFilter}
+            onChange={(event) => {
+              setCategoryFilter(event.target.value)
+              setPage(1)
+            }}
+            aria-label={t('tickets.category')}
+            className='h-8 w-32 text-xs'
+          >
+            <NativeSelectOption value=''>
+              {t('tickets.category.all')}
+            </NativeSelectOption>
+            {TICKET_CATEGORIES.map((item) => (
+              <NativeSelectOption key={item.value} value={item.value}>
+                {t(item.labelKey)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
           {isAdmin && (
             <>
               <Tabs

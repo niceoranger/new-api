@@ -288,3 +288,15 @@ export async function completeOrder(
   const res = await api.post('/api/user/topup/complete', request)
   return res.data
 }
+
+/**
+ * Mark a successful order as refunded and claw back the credited quota
+ * (admin only).
+ */
+export async function refundOrder(request: {
+  trade_no: string
+  reason: string
+}): Promise<ApiResponse> {
+  const res = await api.post('/api/user/topup/refund', request)
+  return res.data
+}

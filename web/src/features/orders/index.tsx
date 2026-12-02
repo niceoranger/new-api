@@ -45,11 +45,8 @@ import { isDirectPayPayment } from '@/features/wallet/lib'
 import { getPaymentMethodName } from '@/features/wallet/lib/billing'
 import type { TopupRecord } from '@/features/wallet/types'
 import { toIntlLocale } from '@/i18n/languages'
-import {
-  formatCurrencyFromUSD,
-  formatLocalCurrencyAmount,
-} from '@/lib/currency'
-import { formatTimestamp } from '@/lib/format'
+import { formatLocalCurrencyAmount } from '@/lib/currency'
+import { formatQuota, formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
@@ -61,6 +58,7 @@ const STATUS_LABEL_KEYS: Record<string, string> = {
   pending: 'orders.status.pending',
   failed: 'orders.status.failed',
   expired: 'orders.status.expired',
+  refunded: 'orders.status.refunded',
 }
 
 function StatusBadge(props: { status: string }) {
@@ -82,7 +80,7 @@ function StatusBadge(props: { status: string }) {
 
 function OrderTable(props: {
   rows: TopupRecord[]
-  locale: string
+  locale?: string
   syncingTradeNo: string | null
   onSyncOrder: (tradeNo: string) => void
 }) {
@@ -120,6 +118,17 @@ function OrderTable(props: {
             const canSync =
               row.status === 'pending' && isDirectPayPayment(row.payment_method)
             const syncing = props.syncingTradeNo === row.trade_no
+            let paidAmount = '-'
+            if (typeof row.money === 'number' && !Number.isNaN(row.money)) {
+              paidAmount = row.currency
+                ? `${row.currency} ${row.money.toFixed(2)}`
+                : formatLocalCurrencyAmount(row.money, {
+                    digitsLarge: 2,
+                    digitsSmall: 2,
+                    abbreviate: false,
+                    locale: props.locale,
+                  })
+            }
             return (
               <tr
                 key={row.id}
@@ -139,22 +148,10 @@ function OrderTable(props: {
                   </div>
                 </td>
                 <td className='text-foreground px-4 py-2.5 font-medium tabular-nums'>
-                  {typeof row.money === 'number' && !Number.isNaN(row.money)
-                    ? formatLocalCurrencyAmount(row.money, {
-                        digitsLarge: 2,
-                        digitsSmall: 2,
-                        abbreviate: false,
-                        locale: props.locale,
-                      })
-                    : '-'}
+                  {paidAmount}
                 </td>
                 <td className='text-muted-foreground px-4 py-2.5 tabular-nums'>
-                  {formatCurrencyFromUSD(row.amount, {
-                    digitsLarge: 2,
-                    digitsSmall: 2,
-                    abbreviate: false,
-                    locale: props.locale,
-                  })}
+                  {formatQuota(row.credited_quota ?? 0)}
                 </td>
                 <td className='text-muted-foreground px-4 py-2.5 text-xs'>
                   {row.payment_method

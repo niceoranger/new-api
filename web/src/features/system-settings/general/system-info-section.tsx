@@ -60,6 +60,11 @@ const _systemInfoSchema = z.object({
   legal: z.object({
     user_agreement: z.string().optional(),
     privacy_policy: z.string().optional(),
+    refund_policy: z.string().optional(),
+    operator_name: z.string().optional(),
+    contact_email: z.string().optional(),
+    icp_license: z.string().optional(),
+    license_notice: z.string().optional(),
   }),
 })
 
@@ -92,6 +97,11 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
     legal: {
       user_agreement: normalizeValue(defaultValues.legal?.user_agreement),
       privacy_policy: normalizeValue(defaultValues.legal?.privacy_policy),
+      refund_policy: normalizeValue(defaultValues.legal?.refund_policy),
+      operator_name: normalizeValue(defaultValues.legal?.operator_name),
+      contact_email: normalizeValue(defaultValues.legal?.contact_email),
+      icp_license: normalizeValue(defaultValues.legal?.icp_license),
+      license_notice: normalizeValue(defaultValues.legal?.license_notice),
     },
   }
 
@@ -116,6 +126,11 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
     legal: z.object({
       user_agreement: z.string().optional(),
       privacy_policy: z.string().optional(),
+      refund_policy: z.string().optional(),
+      operator_name: z.string().optional(),
+      contact_email: z.string().optional(),
+      icp_license: z.string().optional(),
+      license_notice: z.string().optional(),
     }),
   })
 
@@ -376,6 +391,117 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
                   </FormItem>
                 )}
               />
+              <FormField
+                control={form.control}
+                name='legal.refund_policy'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Refund Policy')}</FormLabel>
+                    <FormControl>
+                      <Textarea
+                        placeholder={t(
+                          'Provide Markdown, HTML, or an external URL for the refund policy'
+                        )}
+                        rows={6}
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Leave empty to hide the refund policy link. Supports Markdown, HTML, or a full URL.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='legal.operator_name'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Operator')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        placeholder={t('Your company or operator name')}
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t('Shown on the about and legal pages')}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='legal.contact_email'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Contact Email')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        placeholder={t('support@example.com')}
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t('Public contact address for users')}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='legal.icp_license'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('ICP License')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        placeholder={t('ICP filing number')}
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t('Displayed in the about page footer')}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <SettingsFormGridItem span='full'>
+                <FormField
+                  control={form.control}
+                  name='legal.license_notice'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('License Notice')}</FormLabel>
+                      <FormControl>
+                        <Textarea
+                          placeholder={t(
+                            'Describe the commercial license or other licensing terms for this deployment'
+                          )}
+                          rows={4}
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Leave empty to omit the commercial license notice from the about page.'
+                        )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </SettingsFormGridItem>
             </SettingsFormGrid>
           </SettingsForm>
         </Form>

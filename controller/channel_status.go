@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 package controller
 
 import (
+	"net/http"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting"
 )
 
 // GetChannelStatus returns the health of the channels serving the caller's
@@ -38,9 +40,24 @@ func GetChannelStatus(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	group := strings.TrimSpace(user.Group)
+	ownGroup := strings.TrimSpace(user.Group)
+	group := strings.TrimSpace(c.Query("group"))
+	if group == "" {
+		group = ownGroup
+	}
 	if group == "" {
 		group = "default"
+	}
+	if ownGroup == "" {
+		if group != "default" {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Permission denied"))
+			return
+		}
+	} else if group != ownGroup {
+		if _, ok := setting.GetUserUsableGroupsCopy()[group]; !ok {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Permission denied"))
+			return
+		}
 	}
 
 	health, err := model.GetChannelHealthForGroup(group, 24*time.Hour)

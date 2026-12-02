@@ -30,13 +30,12 @@ export const HOME_WIDE_CONTAINER =
 
 export const DEFAULT_DOCS_URL = '/docs'
 
-/** Figures shown in the hero metric strip. `stability` and `routingLatency` are
- * marketing claims the site owner asked to carry over from the reference
- * landing page — confirm them against this deployment before going live. */
+/** Figures shown in the hero metric strip. Keep these factual: do not claim an
+ * SLA or latency number that this deployment does not measure. */
 export const HERO_CLAIMS = {
-  stability: '99.9%',
-  routingLatency: '<200ms',
-  models: 'Codex / Claude / ChatGPT',
+  stability: 'Multi-channel',
+  routingLatency: 'Weighted',
+  models: 'OpenAI-compatible',
 } as const
 
 export type EcosystemProvider = {

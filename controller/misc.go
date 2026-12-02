@@ -123,6 +123,8 @@ func GetStatus(c *gin.Context) {
 		"setup":                       constant.Setup,
 		"user_agreement_enabled":      legalSetting.UserAgreement != "",
 		"privacy_policy_enabled":      legalSetting.PrivacyPolicy != "",
+		"refund_policy_enabled":       legalSetting.RefundPolicy != "",
+		"license_notice":              legalSetting.LicenseNotice,
 		"checkin_enabled":             operation_setting.GetCheckinSetting().Enabled,
 		"lottery_enabled":             operation_setting.IsLotteryEnabled(),
 		"log_export_enabled":          operation_setting.GetLogSetting().UserExportEnabled,
@@ -198,6 +200,23 @@ func GetUserAgreement(c *gin.Context) {
 
 func GetPrivacyPolicy(c *gin.Context) {
 	serveRevalidatedJSON(c, system_setting.GetLegalSettings().PrivacyPolicy)
+}
+
+func GetRefundPolicy(c *gin.Context) {
+	serveRevalidatedJSON(c, system_setting.GetLegalSettings().RefundPolicy)
+}
+
+// GetLegalInfo exposes the operator identity and license notice used by the
+// about page. It intentionally returns only fields that are safe to publish.
+func GetLegalInfo(c *gin.Context) {
+	legal := system_setting.GetLegalSettings()
+	common.ApiSuccess(c, gin.H{
+		"operator_name":         legal.OperatorName,
+		"contact_email":         legal.ContactEmail,
+		"icp_license":           legal.ICPLicense,
+		"license_notice":        legal.LicenseNotice,
+		"refund_policy_enabled": legal.RefundPolicy != "",
+	})
 }
 
 func GetMidjourney(c *gin.Context) {

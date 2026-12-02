@@ -17,35 +17,74 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { Construction } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
 import { RichContent } from '@/components/rich-content'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { isHttpUrl, isLikelyHtml } from '@/lib/content-format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import { getLegalInfo } from '../legal/api'
+import type { LegalInfo } from '../legal/types'
 import { getAboutContent } from './api'
 
-function EmptyAboutState() {
+function OperatorInfoCard(props: { info?: LegalInfo }) {
+  const { t } = useTranslation()
+  const operator = props.info?.operator_name?.trim() ?? ''
+  const contact = props.info?.contact_email?.trim() ?? ''
+  const icp = props.info?.icp_license?.trim() ?? ''
+  const licenseNotice = props.info?.license_notice?.trim() ?? ''
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t('Operator Information')}</CardTitle>
+      </CardHeader>
+      <CardContent className='space-y-3 text-sm'>
+        <div className='grid gap-2 sm:grid-cols-[8rem_1fr]'>
+          <span className='text-muted-foreground'>{t('Operator')}</span>
+          <span>{operator || t('Not configured')}</span>
+          <span className='text-muted-foreground'>{t('Contact')}</span>
+          <span>{contact || t('Not configured')}</span>
+          <span className='text-muted-foreground'>{t('ICP License')}</span>
+          <span>{icp || t('Not configured')}</span>
+        </div>
+        {licenseNotice && (
+          <div className='border-border/60 space-y-1 border-t pt-3'>
+            <p className='font-medium'>{t('License Notice')}</p>
+            <p className='text-muted-foreground whitespace-pre-wrap'>
+              {licenseNotice}
+            </p>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function EmptyAboutState(props: { info?: LegalInfo }) {
   const { t } = useTranslation()
   const currentYear = new Date().getFullYear()
 
   return (
-    <div className='flex min-h-[60vh] items-center justify-center p-8'>
-      <div className='max-w-2xl space-y-6 text-center'>
-        <div className='flex justify-center'>
-          <Construction className='text-muted-foreground h-24 w-24' />
-        </div>
+    <div className='mx-auto max-w-3xl px-4 py-12'>
+      <div className='space-y-6'>
         <div className='space-y-2'>
-          <h2 className='text-2xl font-bold'>{t('No About Content Set')}</h2>
+          <h1 className='text-3xl font-semibold tracking-tight'>
+            {t('About This Site')}
+          </h1>
           <p className='text-muted-foreground'>
             {t(
-              'The administrator has not configured any about content yet. You can set it in the settings page, supporting HTML or URL.'
+              'The administrator has not configured an about page yet. Operator information is shown below.'
             )}
           </p>
         </div>
+
+        <OperatorInfoCard info={props.info} />
+
         <div className='space-y-4 text-sm'>
           <p>
             {t('New API Project Repository:')}{' '}
@@ -107,6 +146,22 @@ function EmptyAboutState() {
             </a>
             .
           </p>
+          <div className='flex flex-wrap gap-x-4 gap-y-2'>
+            <Link to='/user-agreement' className='text-primary hover:underline'>
+              {t('User Agreement')}
+            </Link>
+            <Link to='/privacy-policy' className='text-primary hover:underline'>
+              {t('Privacy Policy')}
+            </Link>
+            {props.info?.refund_policy_enabled && (
+              <Link
+                to='/refund-policy'
+                className='text-primary hover:underline'
+              >
+                {t('Refund Policy')}
+              </Link>
+            )}
+          </div>
         </div>
       </div>
     </div>
@@ -118,6 +173,10 @@ export function About() {
   const { data, isLoading } = useQuery({
     queryKey: ['about-content'],
     queryFn: async () => requireServerSuccess(await getAboutContent()),
+  })
+  const { data: legalInfo } = useQuery({
+    queryKey: ['legal-info'],
+    queryFn: async () => requireServerSuccess(await getLegalInfo()),
   })
 
   const rawContent = data?.data?.trim() ?? ''
@@ -140,8 +199,8 @@ export function About() {
 
   if (!hasContent) {
     return (
-      <PublicLayout>
-        <EmptyAboutState />
+      <PublicLayout showMainContainer={false}>
+        <EmptyAboutState info={legalInfo?.data} />
       </PublicLayout>
     )
   }

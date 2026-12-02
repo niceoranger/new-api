@@ -261,6 +261,18 @@ func GetSubscriptionOrderByTradeNo(tradeNo string) *SubscriptionOrder {
 	return &order
 }
 
+// ListPendingDirectPaySubscriptionOrders returns pending Alipay/WeChat direct-pay
+// subscription orders older than createdBefore, oldest first.
+func ListPendingDirectPaySubscriptionOrders(createdBefore int64, limit int) ([]*SubscriptionOrder, error) {
+	var orders []*SubscriptionOrder
+	err := DB.Where("status = ? AND payment_provider IN ? AND create_time <= ?",
+		common.TopUpStatusPending,
+		[]string{PaymentProviderAlipay, PaymentProviderWechatPay},
+		createdBefore,
+	).Order("id asc").Limit(limit).Find(&orders).Error
+	return orders, err
+}
+
 // User subscription instance
 type UserSubscription struct {
 	Id     int `json:"id"`
@@ -673,6 +685,7 @@ func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
 				UserId:        order.UserId,
 				Amount:        0,
 				Money:         order.Money,
+				Currency:      "USD",
 				TradeNo:       order.TradeNo,
 				PaymentMethod: order.PaymentMethod,
 				CreateTime:    order.CreateTime,

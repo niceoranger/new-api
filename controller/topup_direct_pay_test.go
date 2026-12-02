@@ -34,6 +34,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/go-pay/gopay/alipay"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1252,4 +1253,65 @@ func TestUpdateOptionValidatesDirectPaySettings(t *testing.T) {
 	context.Request = httptest.NewRequest(http.MethodPut, "/api/option/", strings.NewReader(`{"key":"payment_setting.alipay_private_key_configured","value":"false"}`))
 	UpdateOption(context)
 	assert.Contains(t, recorder.Body.String(), `"success":false`)
+}
+
+func TestDirectPaySubscriptionOrderWebhookIsIdempotent(t *testing.T) {
+	env := setupDirectPayTest(t)
+	require.NoError(t, model.DB.AutoMigrate(
+		&model.SubscriptionPlan{},
+		&model.SubscriptionOrder{},
+		&model.UserSubscription{},
+	))
+
+	plan := &model.SubscriptionPlan{
+		Title:         "Direct Pay Plan",
+		PriceAmount:   10,
+		Currency:      "USD",
+		DurationUnit:  model.SubscriptionDurationMonth,
+		DurationValue: 1,
+		TotalAmount:   1000,
+		Enabled:       true,
+	}
+	plan.NormalizeDefaults()
+	require.NoError(t, model.DB.Create(plan).Error)
+
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = httptest.NewRequest(http.MethodPost, "/api/subscription/direct-pay/pay",
+		strings.NewReader(`{"plan_id":`+strconv.Itoa(plan.Id)+`,"payment_method":"alipay_direct"}`))
+	context.Request.Header.Set("Content-Type", "application/json")
+	context.Set("id", env.user.Id)
+	SubscriptionRequestDirectPay(context)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response struct {
+		Message string             `json:"message"`
+		Data    directPayTestOrder `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	require.Equal(t, "success", response.Message)
+	require.NotEmpty(t, response.Data.TradeNo)
+
+	order := model.GetSubscriptionOrderByTradeNo(response.Data.TradeNo)
+	require.NotNil(t, order)
+	require.Equal(t, model.PaymentProviderAlipay, order.PaymentProvider)
+	require.Equal(t, common.TopUpStatusPending, order.Status)
+
+	notifyContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+	notifyContext.Request = httptest.NewRequest(http.MethodPost, "/api/user/direct-pay/notify/alipay", nil)
+	paid := decimal.NewFromFloat(order.Money)
+	require.True(t, creditDirectPayOrder(notifyContext, model.PaymentProviderAlipay, order.TradeNo, paid, "txn-sub-1"))
+
+	completed := model.GetSubscriptionOrderByTradeNo(order.TradeNo)
+	require.NotNil(t, completed)
+	require.Equal(t, common.TopUpStatusSuccess, completed.Status)
+	subscriptions, err := model.GetAllActiveUserSubscriptions(env.user.Id)
+	require.NoError(t, err)
+	require.NotEmpty(t, subscriptions)
+
+	// A repeated callback must not create a second subscription.
+	require.True(t, creditDirectPayOrder(notifyContext, model.PaymentProviderAlipay, order.TradeNo, paid, "txn-sub-1"))
+	repeated, err := model.GetAllActiveUserSubscriptions(env.user.Id)
+	require.NoError(t, err)
+	require.Len(t, repeated, len(subscriptions))
 }
