@@ -53,6 +53,7 @@ const ROUTE_PATHS = [
 class IntersectionObserverStub implements IntersectionObserver {
   readonly root = null
   readonly rootMargin = ''
+  readonly scrollMargin = ''
   readonly thresholds: readonly number[] = []
 
   constructor(private callback: IntersectionObserverCallback) {}

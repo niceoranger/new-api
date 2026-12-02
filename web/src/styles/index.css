@@ -702,78 +702,146 @@ For commercial licensing, please contact support@quantumnous.com
   }
 }
 
-/* ── Console shell (reference console palette) ──────────────────────────
- * Scoped to the authenticated layout so every console page shares the
- * reference console's dark green-grey surfaces; the public site keeps the
- * theme preset chosen in settings.
+/* ── Console shell (warm reference palette) ─────────────────────────────
+ * Scoped to the authenticated layout so every console page shares one
+ * look: a soft aurora wash behind a transparent sidebar and header, with
+ * the page on a near-white inset panel and a near-black primary action.
+ * The public site keeps the theme preset chosen in settings.
+ *
+ * The base block is the dark palette and `html.light` swaps in the light
+ * one, mirroring the class the theme provider toggles on <html>.
  */
 .console-shell {
-  --radius: 0.625rem;
-  --background: #121513;
-  --foreground: #f0f1ec;
-  --card: #202c27;
-  --card-foreground: #f0f1ec;
-  --popover: #1c201e;
-  --popover-foreground: #f0f1ec;
-  --primary: #32866e;
-  --primary-foreground: #ffffff;
-  --secondary: #242c26;
-  --secondary-foreground: #f0f1ec;
-  --muted: #242c26;
-  --muted-foreground: #a4aba6;
-  --accent: #253330;
-  --accent-foreground: #abd9ba;
-  --border: #343935;
-  --input: #343935;
-  --ring: #32866e;
-  --sidebar: #1c201e;
-  --sidebar-foreground: #c1cbc3;
-  --sidebar-primary: #32866e;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #253330;
-  --sidebar-accent-foreground: #abd9ba;
-  --sidebar-border: #343935;
-  --sidebar-ring: #32866e;
+  --radius: 0.75rem;
+  --background: #17171a;
+  --foreground: #ecebe7;
+  --card: #1e1e22;
+  --card-foreground: #ecebe7;
+  --popover: #202024;
+  --popover-foreground: #ecebe7;
+  --primary: #ecebe7;
+  --primary-foreground: #17171a;
+  --secondary: #26262b;
+  --secondary-foreground: #ecebe7;
+  --muted: #26262b;
+  --muted-foreground: #9a9890;
+  --accent: #26262b;
+  --accent-foreground: #f3f2ee;
+  --border: #2c2c31;
+  --input: #34343a;
+  --ring: #ecebe7;
+  --chart-1: #4fbf9a;
+  --chart-2: #f0ad58;
+  --chart-3: #6aa9ee;
+  --chart-4: #ef8073;
+  --chart-5: #a393e6;
+  --overview-accent-1: var(--chart-1);
+  --overview-accent-2: var(--chart-2);
+  --overview-accent-3: var(--chart-3);
+  /* Transparent so the aurora wash shows through the sidebar and header. */
+  --sidebar: transparent;
+  --sidebar-foreground: #b9b7b0;
+  --sidebar-primary: #ecebe7;
+  --sidebar-primary-foreground: #17171a;
+  --sidebar-accent: #2a2a2f;
+  --sidebar-accent-foreground: #f3f2ee;
+  --sidebar-border: transparent;
+  --sidebar-ring: #ecebe7;
+  /* Bare text must inherit the console ink, not the public preset's. */
+  color: var(--foreground);
+  /* The wash carries its own opaque base layer because the wrapper's
+   * `bg-sidebar` utility resolves to a transparent colour. */
+  background-color: transparent;
+  background-image:
+    radial-gradient(
+      900px 520px at 18% -6%,
+      rgb(255 168 110 / 0.16) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      760px 420px at 96% -4%,
+      rgb(120 150 255 / 0.1) 0%,
+      transparent 60%
+    ),
+    radial-gradient(
+      640px 560px at -6% 104%,
+      rgb(80 200 160 / 0.13) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      520px 480px at 104% 106%,
+      rgb(90 190 170 / 0.1) 0%,
+      transparent 60%
+    ),
+    linear-gradient(#131316, #131316);
+  background-repeat: no-repeat;
 }
 
 html.light .console-shell {
-  --background: #f8faf9;
-  --foreground: #1b2420;
+  --background: #fcfbfa;
+  --foreground: #1f1e1c;
   --card: #ffffff;
-  --card-foreground: #1b2420;
+  --card-foreground: #1f1e1c;
   --popover: #ffffff;
-  --popover-foreground: #1b2420;
-  --primary: #2f7d66;
+  --popover-foreground: #1f1e1c;
+  --primary: #1f1e1c;
   --primary-foreground: #ffffff;
-  --secondary: #eef3f0;
-  --secondary-foreground: #1b2420;
-  --muted: #eef3f0;
-  --muted-foreground: #6b7671;
-  --accent: #e4efe9;
-  --accent-foreground: #1f5d4a;
-  --border: #dbe4df;
-  --input: #dbe4df;
-  --ring: #2f7d66;
-  --sidebar: #1c201e;
-  --sidebar-foreground: #c1cbc3;
-  --sidebar-primary: #32866e;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #253330;
-  --sidebar-accent-foreground: #abd9ba;
-  --sidebar-border: #343935;
-  --sidebar-ring: #32866e;
+  --secondary: #f5f3ef;
+  --secondary-foreground: #2a2926;
+  --muted: #f5f3ef;
+  --muted-foreground: #85827b;
+  --accent: #f1eee9;
+  --accent-foreground: #1f1e1c;
+  --border: #ebe9e4;
+  --input: #e3e1dc;
+  --ring: #1f1e1c;
+  --chart-1: #2f9c7d;
+  --chart-2: #e0953f;
+  --chart-3: #4a8fd9;
+  --chart-4: #d9675a;
+  --chart-5: #8a76cf;
+  --sidebar-foreground: #5b5852;
+  --sidebar-accent: #ffffff;
+  --sidebar-accent-foreground: #1f1e1c;
+  background-image:
+    radial-gradient(
+      900px 520px at 18% -6%,
+      #fbe0c6 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      760px 420px at 96% -4%,
+      #e6ebf6 0%,
+      transparent 60%
+    ),
+    radial-gradient(
+      640px 560px at -6% 104%,
+      #c9e8d8 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      520px 480px at 104% 106%,
+      #d4ecdf 0%,
+      transparent 60%
+    ),
+    linear-gradient(#fbf8f4, #fbf8f4);
 }
 
-/* Glass header, like the reference console */
+/* The header sits directly on the wash: no glass, no divider. */
 .console-shell > header {
-  background: color-mix(in srgb, var(--sidebar) 94%, transparent);
-  border-bottom: 1px solid var(--sidebar-border);
-  backdrop-filter: blur(10px);
+  background: transparent;
+  border-bottom: 0;
 }
 
-.console-shell > header,
-.console-shell > header * {
-  color: var(--sidebar-foreground);
+/* Inset variant: the page is one near-white panel floating on the wash. */
+@media (min-width: 48rem) {
+  .console-shell:has([data-slot='sidebar'][data-variant='inset'])
+    [data-slot='sidebar-inset'] {
+    border-radius: 16px;
+    box-shadow:
+      0 1px 2px rgb(31 30 28 / 0.04),
+      0 12px 32px -16px rgb(31 30 28 / 0.14);
+  }
 }
 
 /* Sidebar typography: section titles stay sentence-case at 12px */
@@ -789,7 +857,7 @@ html.light .console-shell {
 
 .console-shell [data-slot='sidebar-menu-button'] {
   height: 2.5rem;
-  border-radius: 7px;
+  border-radius: 8px;
   font-size: 14px;
   font-weight: 400;
   color: var(--sidebar-foreground);
@@ -801,9 +869,36 @@ html.light .console-shell {
   font-weight: 500;
 }
 
-.console-shell [data-slot='sidebar-menu-button']:hover {
-  background: color-mix(in srgb, var(--sidebar-accent) 60%, transparent);
+.console-shell [data-slot='sidebar-menu-button'][data-active='true']:hover {
+  background: color-mix(in srgb, var(--sidebar-accent) 92%, var(--foreground));
   color: var(--sidebar-accent-foreground);
+}
+
+html.light .console-shell [data-slot='sidebar-menu-button'][data-active='true'] {
+  box-shadow:
+    0 1px 2px rgb(31 30 28 / 0.06),
+    0 4px 12px -4px rgb(31 30 28 / 0.1);
+}
+
+.console-shell [data-slot='sidebar-menu-button']:not([data-active='true']):hover {
+  background: color-mix(in srgb, var(--sidebar-accent) 55%, transparent);
+  color: var(--foreground);
+}
+
+/* Floating variant and the mobile sheet need a surface of their own,
+ * because `--sidebar` is transparent over the wash. */
+.console-shell
+  [data-slot='sidebar'][data-variant='floating']
+  [data-slot='sidebar-inner'] {
+  --sidebar-border: var(--border);
+
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+.console-shell [data-slot='sidebar'][data-mobile='true'] {
+  --sidebar: var(--card);
+  --sidebar-foreground: var(--foreground);
 }
 
 /* ── Home landing surfaces ─────────────────────────────────────────────
