@@ -86,6 +86,10 @@ import {
   type WaffoPancakeSettingsValues,
 } from './waffo-pancake-settings-section'
 import {
+  Sub2ApiMerchantSettingsSection,
+  type Sub2ApiMerchantSettingsValues,
+} from './sub2api-merchant-settings-section'
+import {
   type PayMethod,
   WaffoSettingsSection,
   type WaffoSettingsValues,
@@ -190,13 +194,24 @@ const paymentSchema = z.object({
   WaffoPancakeMerchantID: z.string(),
   WaffoPancakePrivateKey: z.string(),
   WaffoPancakeReturnURL: z.string(),
+  Sub2ApiMerchantEnabled: z.boolean(),
+  Sub2ApiMerchantBaseURL: z.string(),
+  Sub2ApiMerchantID: z.string(),
+  Sub2ApiMerchantSecret: z.string(),
+  Sub2ApiMerchantAlipay: z.boolean(),
+  Sub2ApiMerchantWxpay: z.boolean(),
+  Sub2ApiMerchantMinTopUp: z.coerce.number().min(1),
+  Sub2ApiMerchantNotifyURL: z.string(),
+  Sub2ApiMerchantReturnURL: z.string(),
 })
 
 type PaymentFormValues = z.infer<typeof paymentSchema>
 type WaffoFormFieldValues = Omit<WaffoSettingsValues, 'WaffoPayMethods'>
 type PaymentBaseFormValues = Omit<
   PaymentFormValues,
-  keyof WaffoFormFieldValues | keyof WaffoPancakeSettingsValues
+  | keyof WaffoFormFieldValues
+  | keyof WaffoPancakeSettingsValues
+  | keyof Sub2ApiMerchantSettingsValues
 >
 
 const CURRENT_COMPLIANCE_TERMS_VERSION = 'v1'
@@ -209,10 +224,24 @@ type PaymentComplianceDefaults = {
   confirmedBy: number
 }
 
+const DEFAULT_SUB2API_MERCHANT_VALUES: Sub2ApiMerchantSettingsValues = {
+  Sub2ApiMerchantEnabled: false,
+  Sub2ApiMerchantBaseURL: 'https://wende-ai.cn',
+  Sub2ApiMerchantID: '',
+  Sub2ApiMerchantSecret: '',
+  Sub2ApiMerchantAlipay: true,
+  Sub2ApiMerchantWxpay: true,
+  Sub2ApiMerchantMinTopUp: 1,
+  Sub2ApiMerchantNotifyURL: '',
+  Sub2ApiMerchantReturnURL: '',
+}
+
 type PaymentSettingsSectionProps = {
   defaultValues: PaymentBaseFormValues
   waffoDefaultValues: WaffoSettingsValues
   waffoPancakeDefaultValues: WaffoPancakeSettingsValues
+  sub2apiMerchantDefaultValues?: Sub2ApiMerchantSettingsValues
+  sub2apiMerchantSecretConfigured?: boolean
   waffoPancakeProvisionedStoreID?: string
   waffoPancakeProvisionedProductID?: string
   complianceDefaults: PaymentComplianceDefaults
@@ -231,6 +260,8 @@ export function PaymentSettingsSection({
   defaultValues,
   waffoDefaultValues,
   waffoPancakeDefaultValues,
+  sub2apiMerchantDefaultValues,
+  sub2apiMerchantSecretConfigured,
   waffoPancakeProvisionedStoreID,
   waffoPancakeProvisionedProductID,
   complianceDefaults,
@@ -243,8 +274,14 @@ export function PaymentSettingsSection({
       ...defaultValues,
       ...waffoDefaultValues,
       ...waffoPancakeDefaultValues,
+      ...(sub2apiMerchantDefaultValues ?? DEFAULT_SUB2API_MERCHANT_VALUES),
     }),
-    [defaultValues, waffoDefaultValues, waffoPancakeDefaultValues]
+    [
+      defaultValues,
+      waffoDefaultValues,
+      waffoPancakeDefaultValues,
+      sub2apiMerchantDefaultValues,
+    ]
   )
   const initialRef = React.useRef(initialFormValues)
   const defaultsSignature = React.useMemo(
@@ -418,6 +455,19 @@ export function PaymentSettingsSection({
     [setPaymentValue]
   )
 
+  const setSub2ApiMerchantValue = React.useCallback(
+    <K extends keyof Sub2ApiMerchantSettingsValues>(
+      key: K,
+      value: Sub2ApiMerchantSettingsValues[K]
+    ) => {
+      setPaymentValue(
+        key as keyof PaymentFormValues,
+        value as PaymentFormValues[keyof PaymentFormValues]
+      )
+    },
+    [setPaymentValue]
+  )
+
   React.useEffect(() => {
     const parsedDefaults = JSON.parse(defaultsSignature) as PaymentFormValues
     initialRef.current = parsedDefaults
@@ -474,6 +524,17 @@ export function PaymentSettingsSection({
       WaffoPancakeReturnURL: removeTrailingSlash(
         values.WaffoPancakeReturnURL.trim()
       ),
+      Sub2ApiMerchantEnabled: values.Sub2ApiMerchantEnabled,
+      Sub2ApiMerchantBaseURL: removeTrailingSlash(
+        values.Sub2ApiMerchantBaseURL.trim()
+      ),
+      Sub2ApiMerchantID: values.Sub2ApiMerchantID.trim(),
+      Sub2ApiMerchantSecret: values.Sub2ApiMerchantSecret.trim(),
+      Sub2ApiMerchantAlipay: values.Sub2ApiMerchantAlipay,
+      Sub2ApiMerchantWxpay: values.Sub2ApiMerchantWxpay,
+      Sub2ApiMerchantMinTopUp: values.Sub2ApiMerchantMinTopUp,
+      Sub2ApiMerchantNotifyURL: values.Sub2ApiMerchantNotifyURL.trim(),
+      Sub2ApiMerchantReturnURL: values.Sub2ApiMerchantReturnURL.trim(),
     }
 
     const initial = {
@@ -524,6 +585,19 @@ export function PaymentSettingsSection({
       WaffoPancakeReturnURL: removeTrailingSlash(
         initialRef.current.WaffoPancakeReturnURL.trim()
       ),
+      Sub2ApiMerchantEnabled: initialRef.current.Sub2ApiMerchantEnabled,
+      Sub2ApiMerchantBaseURL: removeTrailingSlash(
+        initialRef.current.Sub2ApiMerchantBaseURL.trim()
+      ),
+      Sub2ApiMerchantID: initialRef.current.Sub2ApiMerchantID.trim(),
+      Sub2ApiMerchantSecret: initialRef.current.Sub2ApiMerchantSecret.trim(),
+      Sub2ApiMerchantAlipay: initialRef.current.Sub2ApiMerchantAlipay,
+      Sub2ApiMerchantWxpay: initialRef.current.Sub2ApiMerchantWxpay,
+      Sub2ApiMerchantMinTopUp: initialRef.current.Sub2ApiMerchantMinTopUp,
+      Sub2ApiMerchantNotifyURL:
+        initialRef.current.Sub2ApiMerchantNotifyURL.trim(),
+      Sub2ApiMerchantReturnURL:
+        initialRef.current.Sub2ApiMerchantReturnURL.trim(),
     }
 
     const updates: Array<{ key: string; value: string | number | boolean }> = []
@@ -746,6 +820,76 @@ export function PaymentSettingsSection({
       updates.push({ key: 'WaffoPayMethods', value: sanitized.WaffoPayMethods })
     }
 
+    if (sanitized.Sub2ApiMerchantEnabled !== initial.Sub2ApiMerchantEnabled) {
+      updates.push({
+        key: 'payment_setting.sub2api_merchant_enabled',
+        value: sanitized.Sub2ApiMerchantEnabled,
+      })
+    }
+
+    if (sanitized.Sub2ApiMerchantBaseURL !== initial.Sub2ApiMerchantBaseURL) {
+      updates.push({
+        key: 'payment_setting.sub2api_merchant_base_url',
+        value: sanitized.Sub2ApiMerchantBaseURL,
+      })
+    }
+
+    if (sanitized.Sub2ApiMerchantID !== initial.Sub2ApiMerchantID) {
+      updates.push({
+        key: 'payment_setting.sub2api_merchant_id',
+        value: sanitized.Sub2ApiMerchantID,
+      })
+    }
+
+    if (
+      sanitized.Sub2ApiMerchantSecret &&
+      sanitized.Sub2ApiMerchantSecret !== initial.Sub2ApiMerchantSecret
+    ) {
+      updates.push({
+        key: 'payment_setting.sub2api_merchant_secret',
+        value: sanitized.Sub2ApiMerchantSecret,
+      })
+    }
+
+    if (sanitized.Sub2ApiMerchantAlipay !== initial.Sub2ApiMerchantAlipay) {
+      updates.push({
+        key: 'payment_setting.sub2api_merchant_alipay_enabled',
+        value: sanitized.Sub2ApiMerchantAlipay,
+      })
+    }
+
+    if (sanitized.Sub2ApiMerchantWxpay !== initial.Sub2ApiMerchantWxpay) {
+      updates.push({
+        key: 'payment_setting.sub2api_merchant_wxpay_enabled',
+        value: sanitized.Sub2ApiMerchantWxpay,
+      })
+    }
+
+    if (sanitized.Sub2ApiMerchantMinTopUp !== initial.Sub2ApiMerchantMinTopUp) {
+      updates.push({
+        key: 'payment_setting.sub2api_merchant_min_topup',
+        value: sanitized.Sub2ApiMerchantMinTopUp,
+      })
+    }
+
+    if (
+      sanitized.Sub2ApiMerchantNotifyURL !== initial.Sub2ApiMerchantNotifyURL
+    ) {
+      updates.push({
+        key: 'payment_setting.sub2api_merchant_notify_url',
+        value: sanitized.Sub2ApiMerchantNotifyURL,
+      })
+    }
+
+    if (
+      sanitized.Sub2ApiMerchantReturnURL !== initial.Sub2ApiMerchantReturnURL
+    ) {
+      updates.push({
+        key: 'payment_setting.sub2api_merchant_return_url',
+        value: sanitized.Sub2ApiMerchantReturnURL,
+      })
+    }
+
     const hasWaffoPancakeChanges =
       sanitized.WaffoPancakeMerchantID !== initial.WaffoPancakeMerchantID ||
       sanitized.WaffoPancakePrivateKey.length > 0 ||
@@ -843,6 +987,17 @@ export function PaymentSettingsSection({
     WaffoPancakePrivateKey: currentFormValues.WaffoPancakePrivateKey,
     WaffoPancakeReturnURL: currentFormValues.WaffoPancakeReturnURL,
   }
+  const sub2apiMerchantValues: Sub2ApiMerchantSettingsValues = {
+    Sub2ApiMerchantEnabled: currentFormValues.Sub2ApiMerchantEnabled,
+    Sub2ApiMerchantBaseURL: currentFormValues.Sub2ApiMerchantBaseURL,
+    Sub2ApiMerchantID: currentFormValues.Sub2ApiMerchantID,
+    Sub2ApiMerchantSecret: currentFormValues.Sub2ApiMerchantSecret,
+    Sub2ApiMerchantAlipay: currentFormValues.Sub2ApiMerchantAlipay,
+    Sub2ApiMerchantWxpay: currentFormValues.Sub2ApiMerchantWxpay,
+    Sub2ApiMerchantMinTopUp: currentFormValues.Sub2ApiMerchantMinTopUp,
+    Sub2ApiMerchantNotifyURL: currentFormValues.Sub2ApiMerchantNotifyURL,
+    Sub2ApiMerchantReturnURL: currentFormValues.Sub2ApiMerchantReturnURL,
+  }
 
   return (
     <SettingsSection title={t('Payment Gateway')}>
@@ -925,8 +1080,11 @@ export function PaymentSettingsSection({
           />
           <Tabs defaultValue='general' className='min-w-0'>
             <div className='overflow-x-auto pb-1'>
-              <TabsList className='grid min-w-[44rem] grid-cols-6'>
+              <TabsList className='grid min-w-[52rem] grid-cols-7'>
                 <TabsTrigger value='general'>{t('General')}</TabsTrigger>
+                <TabsTrigger value='sub2api-merchant'>
+                  {t('payment.sub2api.tabTitle')}
+                </TabsTrigger>
                 <TabsTrigger value='epay'>Epay</TabsTrigger>
                 <TabsTrigger value='stripe'>{t('Stripe')}</TabsTrigger>
                 <TabsTrigger value='creem'>Creem</TabsTrigger>
@@ -1759,6 +1917,17 @@ export function PaymentSettingsSection({
                 onValueChange={setWaffoValue}
                 payMethods={waffoPayMethods}
                 onPayMethodsChange={setWaffoPayMethods}
+              />
+            </TabsContent>
+
+            <TabsContent
+              value='sub2api-merchant'
+              className={paymentTabContentClassName}
+            >
+              <Sub2ApiMerchantSettingsSection
+                values={sub2apiMerchantValues}
+                secretConfigured={sub2apiMerchantSecretConfigured}
+                onValueChange={setSub2ApiMerchantValue}
               />
             </TabsContent>
           </Tabs>

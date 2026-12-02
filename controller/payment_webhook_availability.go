@@ -113,3 +113,28 @@ func isEpayWebhookConfigured() bool {
 func isEpayWebhookEnabled() bool {
 	return isEpayTopUpEnabled()
 }
+
+func isSub2ApiMerchantConfigured() bool {
+	ps := operation_setting.GetPaymentSetting()
+	return strings.TrimSpace(ps.Sub2ApiMerchantBaseURL) != "" &&
+		strings.TrimSpace(ps.Sub2ApiMerchantID) != "" &&
+		strings.TrimSpace(ps.Sub2ApiMerchantSecret) != ""
+}
+
+func isSub2ApiMerchantTopUpEnabled() bool {
+	if !isPaymentComplianceConfirmed() {
+		return false
+	}
+	ps := operation_setting.GetPaymentSetting()
+	if !ps.Sub2ApiMerchantEnabled {
+		return false
+	}
+	if !ps.Sub2ApiMerchantAlipay && !ps.Sub2ApiMerchantWxpay {
+		return false
+	}
+	return isSub2ApiMerchantConfigured()
+}
+
+func isSub2ApiMerchantWebhookEnabled() bool {
+	return isSub2ApiMerchantTopUpEnabled()
+}

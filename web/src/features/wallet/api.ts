@@ -39,6 +39,9 @@ import type {
   WaffoPaymentResponse,
   WaffoPancakePaymentRequest,
   WaffoPancakePaymentResponse,
+  Sub2ApiMerchantPayRequest,
+  Sub2ApiMerchantPayResponse,
+  Sub2ApiMerchantOrderStatusResponse,
 } from './types'
 
 // ============================================================================
@@ -178,6 +181,45 @@ export async function requestWaffoPancakePayment(
   const res = await api.post('/api/user/waffo-pancake/pay', request, {
     skipBusinessError: true,
   } as Record<string, unknown>)
+  return res.data
+}
+
+/**
+ * Calculate payment amount for Sub2API Merchant payment
+ */
+export async function calculateSub2ApiMerchantAmount(
+  request: AmountRequest
+): Promise<AmountResponse> {
+  const res = await api.post('/api/user/sub2api-merchant/amount', request, {
+    skipBusinessError: true,
+  } as Record<string, unknown>)
+  return res.data
+}
+
+/**
+ * Request Sub2API Merchant payment (returns QR code / mobile pay URL)
+ */
+export async function requestSub2ApiMerchantPayment(
+  request: Sub2ApiMerchantPayRequest
+): Promise<Sub2ApiMerchantPayResponse> {
+  const res = await api.post('/api/user/sub2api-merchant/pay', request, {
+    skipBusinessError: true,
+  } as Record<string, unknown>)
+  return res.data
+}
+
+/**
+ * Poll Sub2API Merchant order status (triggers fulfillment on backend when completed)
+ */
+export async function getSub2ApiMerchantOrderStatus(
+  tradeNo: string
+): Promise<Sub2ApiMerchantOrderStatusResponse> {
+  const res = await api.get(
+    `/api/user/sub2api-merchant/order/${encodeURIComponent(tradeNo)}`,
+    {
+      skipBusinessError: true,
+    } as Record<string, unknown>
+  )
   return res.data
 }
 

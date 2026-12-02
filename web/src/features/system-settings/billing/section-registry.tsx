@@ -181,6 +181,31 @@ const BILLING_SECTIONS = [
           WaffoPancakePrivateKey: settings.WaffoPancakePrivateKey ?? '',
           WaffoPancakeReturnURL: settings.WaffoPancakeReturnURL ?? '',
         }}
+        sub2apiMerchantDefaultValues={{
+          Sub2ApiMerchantEnabled:
+            settings['payment_setting.sub2api_merchant_enabled'] ?? false,
+          Sub2ApiMerchantBaseURL:
+            settings['payment_setting.sub2api_merchant_base_url'] ??
+            'https://wende-ai.cn',
+          Sub2ApiMerchantID:
+            settings['payment_setting.sub2api_merchant_id'] ?? '',
+          Sub2ApiMerchantSecret:
+            settings['payment_setting.sub2api_merchant_secret'] ?? '',
+          Sub2ApiMerchantAlipay:
+            settings['payment_setting.sub2api_merchant_alipay_enabled'] ?? true,
+          Sub2ApiMerchantWxpay:
+            settings['payment_setting.sub2api_merchant_wxpay_enabled'] ?? true,
+          Sub2ApiMerchantMinTopUp:
+            settings['payment_setting.sub2api_merchant_min_topup'] ?? 1,
+          Sub2ApiMerchantNotifyURL:
+            settings['payment_setting.sub2api_merchant_notify_url'] ?? '',
+          Sub2ApiMerchantReturnURL:
+            settings['payment_setting.sub2api_merchant_return_url'] ?? '',
+        }}
+        sub2apiMerchantSecretConfigured={
+          settings['payment_setting.sub2api_merchant_secret_configured'] ??
+          false
+        }
         waffoPancakeProvisionedStoreID={settings.WaffoPancakeStoreID ?? ''}
         waffoPancakeProvisionedProductID={settings.WaffoPancakeProductID ?? ''}
         complianceDefaults={{

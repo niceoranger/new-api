@@ -111,10 +111,24 @@ export function isWaffoPancakePayment(paymentType: string): boolean {
   return paymentType === PAYMENT_TYPES.WAFFO_PANCAKE
 }
 
+/**
+ * Check if payment method routes through Sub2API Merchant API (Alipay / WeChat)
+ */
+export function isSub2ApiMerchantPayment(paymentType: string): boolean {
+  return (
+    paymentType === PAYMENT_TYPES.SUB2API_ALIPAY ||
+    paymentType === PAYMENT_TYPES.SUB2API_WXPAY
+  )
+}
+
 export interface PaymentProcessors {
   regular: (topupAmount: number, paymentType: string) => Promise<boolean>
   waffo: (topupAmount: number, payMethodIndex: number) => Promise<boolean>
   waffoPancake: (topupAmount: number) => Promise<boolean>
+  sub2apiMerchant?: (
+    topupAmount: number,
+    paymentType: string
+  ) => Promise<boolean>
 }
 
 export async function dispatchSelectedPayment(
@@ -132,6 +146,13 @@ export async function dispatchSelectedPayment(
 
   if (isWaffoPancakePayment(paymentMethod.type)) {
     return processors.waffoPancake(topupAmount)
+  }
+
+  if (isSub2ApiMerchantPayment(paymentMethod.type)) {
+    if (!processors.sub2apiMerchant) {
+      return false
+    }
+    return processors.sub2apiMerchant(topupAmount, paymentMethod.type)
   }
 
   return processors.regular(topupAmount, paymentMethod.type)
@@ -175,6 +196,10 @@ export function getMinTopupAmount(topupInfo: TopupInfo | null): number {
 
   if (topupInfo.enable_online_topup) {
     return topupInfo.min_topup
+  }
+
+  if (topupInfo.enable_sub2api_merchant_topup) {
+    return topupInfo.sub2api_merchant_min_topup || DEFAULT_MIN_TOPUP
   }
 
   if (topupInfo.enable_stripe_topup) {

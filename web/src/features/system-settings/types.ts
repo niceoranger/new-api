@@ -323,6 +323,16 @@ export type BillingSettings = {
   'payment_setting.compliance_confirmed_at': number
   'payment_setting.compliance_confirmed_by': number
   'payment_setting.compliance_confirmed_ip': string
+  'payment_setting.sub2api_merchant_enabled': boolean
+  'payment_setting.sub2api_merchant_base_url': string
+  'payment_setting.sub2api_merchant_id': string
+  'payment_setting.sub2api_merchant_secret': string
+  'payment_setting.sub2api_merchant_secret_configured': boolean
+  'payment_setting.sub2api_merchant_alipay_enabled': boolean
+  'payment_setting.sub2api_merchant_wxpay_enabled': boolean
+  'payment_setting.sub2api_merchant_min_topup': number
+  'payment_setting.sub2api_merchant_notify_url': string
+  'payment_setting.sub2api_merchant_return_url': string
   StripeApiSecret: string
   StripeWebhookSecret: string
   StripePriceId: string

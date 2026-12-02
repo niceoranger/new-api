@@ -60,6 +60,37 @@ export type WaffoPancakePaymentResponse = ApiResponse<
   | string
 >
 
+export interface Sub2ApiMerchantOrder {
+  trade_no: string
+  out_order_id?: string
+  qr_code?: string
+  pay_url?: string
+  amount: number
+  money: number
+  payment_method: string
+  status: string
+  expires_at?: string
+}
+
+export type Sub2ApiMerchantPayResponse = ApiResponse<Sub2ApiMerchantOrder>
+
+export interface Sub2ApiMerchantOrderStatus {
+  trade_no: string
+  status: 'pending' | 'success' | 'expired' | string
+  remote_status?: string
+  paid_at?: string | null
+  completed_at?: string | null
+}
+
+export type Sub2ApiMerchantOrderStatusResponse =
+  ApiResponse<Sub2ApiMerchantOrderStatus>
+
+export interface Sub2ApiMerchantPayRequest {
+  amount: number
+  payment_method: string
+  is_mobile: boolean
+}
+
 /**
  * Creem product configuration
  */
@@ -122,6 +153,10 @@ export interface WaffoPayMethod {
 export interface TopupInfo {
   /** Whether online topup is enabled */
   enable_online_topup: boolean
+  /** Whether Sub2API Merchant topup is enabled */
+  enable_sub2api_merchant_topup?: boolean
+  /** Minimum topup amount for Sub2API Merchant */
+  sub2api_merchant_min_topup?: number
   /** Whether Stripe topup is enabled */
   enable_stripe_topup: boolean
   /** Available payment methods */

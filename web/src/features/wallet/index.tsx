@@ -28,6 +28,7 @@ import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
 import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
+import { Sub2ApiMerchantPayDialog } from './components/dialogs/sub2api-merchant-pay-dialog'
 import { TransferDialog } from './components/dialogs/transfer-dialog'
 import { RechargeFormCard } from './components/recharge-form-card'
 import { SubscriptionPlansCard } from './components/subscription-plans-card'
@@ -41,6 +42,7 @@ import {
   useCreemPayment,
   useWaffoPayment,
   useWaffoPancakePayment,
+  useSub2ApiMerchantPayment,
 } from './hooks'
 import {
   getDefaultPaymentType,
@@ -108,6 +110,12 @@ export function Wallet(props: WalletProps) {
   const { processing: waffoProcessing, processWaffoPayment } = useWaffoPayment()
   const { processing: pancakeProcessing, processWaffoPancakePayment } =
     useWaffoPancakePayment()
+  const {
+    processing: sub2apiMerchantProcessing,
+    activeOrder: sub2apiMerchantOrder,
+    processSub2ApiMerchantPayment,
+    clearActiveOrder: clearSub2ApiMerchantOrder,
+  } = useSub2ApiMerchantPayment()
 
   // Fetch and refresh user data
   const fetchUser = useCallback(async () => {
@@ -202,6 +210,7 @@ export function Wallet(props: WalletProps) {
         regular: processPayment,
         waffo: processWaffoPayment,
         waffoPancake: processWaffoPancakePayment,
+        sub2apiMerchant: processSub2ApiMerchantPayment,
       }
     )
 
@@ -360,9 +369,22 @@ export function Wallet(props: WalletProps) {
         paymentAmount={paymentAmount}
         paymentMethod={selectedPaymentMethod}
         calculating={calculating}
-        processing={processing || waffoProcessing || pancakeProcessing}
+        processing={
+          processing ||
+          waffoProcessing ||
+          pancakeProcessing ||
+          sub2apiMerchantProcessing
+        }
         discountRate={getDiscountRate()}
         usdExchangeRate={effectiveUsdExchangeRate}
+      />
+
+      <Sub2ApiMerchantPayDialog
+        order={sub2apiMerchantOrder}
+        onClose={clearSub2ApiMerchantOrder}
+        onPaid={() => {
+          void fetchUser()
+        }}
       />
 
       <TransferDialog

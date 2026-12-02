@@ -22,6 +22,7 @@ import { PAYMENT_TYPES } from '../constants'
 import {
   dispatchSelectedPayment,
   isStripePayment,
+  isSub2ApiMerchantPayment,
   isWaffoPayment,
   isWaffoPancakePayment,
 } from './payment'
@@ -33,6 +34,9 @@ describe('payment type classification', () => {
     expect(isWaffoPancakePayment(PAYMENT_TYPES.WAFFO_PANCAKE)).toBe(true)
     expect(isWaffoPancakePayment(PAYMENT_TYPES.WAFFO)).toBe(false)
     expect(isStripePayment(PAYMENT_TYPES.STRIPE)).toBe(true)
+    expect(isSub2ApiMerchantPayment(PAYMENT_TYPES.SUB2API_ALIPAY)).toBe(true)
+    expect(isSub2ApiMerchantPayment(PAYMENT_TYPES.SUB2API_WXPAY)).toBe(true)
+    expect(isSub2ApiMerchantPayment(PAYMENT_TYPES.ALIPAY)).toBe(false)
   })
 })
 
@@ -81,5 +85,29 @@ describe('payment dispatch', () => {
 
     expect(success).toBe(false)
     expect(called).toBe(false)
+  })
+
+  test('dispatches Sub2API merchant payment methods to dedicated processor', async () => {
+    const calls: string[] = []
+    const success = await dispatchSelectedPayment(
+      { name: '支付宝', type: PAYMENT_TYPES.SUB2API_ALIPAY },
+      50,
+      null,
+      {
+        regular: async () => {
+          calls.push('regular')
+          return false
+        },
+        waffo: async () => false,
+        waffoPancake: async () => false,
+        sub2apiMerchant: async (amount, paymentType) => {
+          calls.push(`sub2api:${amount}:${paymentType}`)
+          return true
+        },
+      }
+    )
+
+    expect(success).toBe(true)
+    expect(calls).toEqual(['sub2api:50:sub2api_alipay'])
   })
 })

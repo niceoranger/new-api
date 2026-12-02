@@ -22,6 +22,17 @@ type PaymentSetting struct {
 	EpaySignType           string `json:"epay_sign_type"`
 	EpayMerchantPrivateKey string `json:"epay_merchant_private_key"`
 	EpayPlatformPublicKey  string `json:"epay_platform_public_key"`
+
+	// Sub2API（A 站商户支付 API）通道配置，对接 POST {base_url}/api/v1/merchant/payment/orders
+	Sub2ApiMerchantEnabled   bool   `json:"sub2api_merchant_enabled"`
+	Sub2ApiMerchantBaseURL   string `json:"sub2api_merchant_base_url"`
+	Sub2ApiMerchantID        string `json:"sub2api_merchant_id"`
+	Sub2ApiMerchantSecret    string `json:"sub2api_merchant_secret"`
+	Sub2ApiMerchantAlipay    bool   `json:"sub2api_merchant_alipay_enabled"`
+	Sub2ApiMerchantWxpay     bool   `json:"sub2api_merchant_wxpay_enabled"`
+	Sub2ApiMerchantMinTopUp  int    `json:"sub2api_merchant_min_topup"`
+	Sub2ApiMerchantNotifyURL string `json:"sub2api_merchant_notify_url"`
+	Sub2ApiMerchantReturnURL string `json:"sub2api_merchant_return_url"`
 }
 
 const CurrentComplianceTermsVersion = "v1"
@@ -40,7 +51,11 @@ var paymentSetting = PaymentSetting{
 	AmountOptions:  []int{10, 20, 50, 100, 200, 500},
 	AmountDiscount: map[int]float64{},
 	// 没有保存过签名方式的站点按 MD5 运行，升级后行为不变。
-	EpaySignType: EpaySignTypeMD5,
+	EpaySignType:            EpaySignTypeMD5,
+	Sub2ApiMerchantBaseURL:  "https://wende-ai.cn",
+	Sub2ApiMerchantAlipay:   true,
+	Sub2ApiMerchantWxpay:    true,
+	Sub2ApiMerchantMinTopUp: 1,
 }
 
 func init() {
