@@ -35,6 +35,22 @@ var completionRatioMetaOptionKeys = []string{
 	"AudioCompletionRatio",
 }
 
+// directPaySecretConfiguredOptionKeys report whether a write-only direct-pay
+// secret is set. GetOptions computes them instead of reading the option map,
+// so the secrets themselves are never echoed back to the console.
+var directPaySecretConfiguredOptionKeys = []string{
+	"payment_setting.alipay_private_key_configured",
+	"payment_setting.wechat_pay_private_key_configured",
+	"payment_setting.wechat_pay_api_v3_key_configured",
+}
+
+// directPaySecretOptionKeys are the option keys behind the flags above.
+var directPaySecretOptionKeys = []string{
+	operation_setting.AlipayPrivateKeyOptionKey,
+	operation_setting.WechatPayPrivateKeyOptionKey,
+	operation_setting.WechatPayAPIV3KeyOptionKey,
+}
+
 func isPaymentComplianceOptionKey(key string) bool {
 	return strings.HasPrefix(key, "payment_setting.compliance_")
 }
@@ -86,7 +102,7 @@ func GetOptions(c *gin.Context) {
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
 	for k, v := range common.OptionMap {
-		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == "payment_setting.sub2api_merchant_secret_configured" {
+		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || slices.Contains(directPaySecretConfiguredOptionKeys, k) {
 			continue
 		}
 		value := common.Interface2String(v)
@@ -96,7 +112,7 @@ func GetOptions(c *gin.Context) {
 			strings.HasSuffix(k, "secret") ||
 			strings.HasSuffix(k, "api_key") ||
 			strings.HasSuffix(k, "private_key")
-		if isSensitiveKey {
+		if isSensitiveKey || slices.Contains(directPaySecretOptionKeys, k) {
 			continue
 		}
 		options = append(options, &model.Option{
@@ -110,10 +126,14 @@ func GetOptions(c *gin.Context) {
 	options = append(options, &model.Option{
 		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["ResendApiKey"]) != ""),
 	})
-	options = append(options, &model.Option{
-		Key:   "payment_setting.sub2api_merchant_secret_configured",
-		Value: strconv.FormatBool(strings.TrimSpace(operation_setting.GetPaymentSetting().Sub2ApiMerchantSecret) != ""),
-	})
+	// The option map is read under the lock already held, so these flags match
+	// the saved values even while another request is updating them.
+	for i, secretKey := range directPaySecretOptionKeys {
+		options = append(options, &model.Option{
+			Key:   directPaySecretConfiguredOptionKeys[i],
+			Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap[secretKey]) != ""),
+		})
+	}
 	common.OptionMapRWMutex.Unlock()
 	// Display the same effective expressions used by pricing and settlement,
 	// including built-in defaults absent from persisted administrator options.
@@ -221,25 +241,8 @@ func UpdateOption(c *gin.Context) {
 			common.ApiErrorT(c, "Request plugin instances cannot be changed through the general settings API")
 			return
 		}
-		if option.Key == "payment_setting.sub2api_merchant_secret_configured" {
+		if slices.Contains(directPaySecretConfiguredOptionKeys, option.Key) {
 			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-	}
-	switch option.Key {
-	case "payment_setting.sub2api_merchant_base_url":
-		if _, err := validateSub2ApiMerchantHTTPURL(option.Value.(string), false); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-	case "payment_setting.sub2api_merchant_notify_url", "payment_setting.sub2api_merchant_return_url":
-		if _, err := validateSub2ApiMerchantHTTPURL(option.Value.(string), true); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-	case "payment_setting.sub2api_merchant_min_topup":
-		if !isPositiveOptionValue(option.Value.(string)) {
-			common.ApiErrorT(c, "Minimum top-up amount must be greater than 0")
 			return
 		}
 	}

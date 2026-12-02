@@ -144,6 +144,8 @@ const BILLING_SECTIONS = [
             settings['payment_setting.epay_platform_public_key'],
           Price: settings.Price,
           MinTopUp: settings.MinTopUp,
+          DirectPayMinTopUp:
+            settings['payment_setting.direct_pay_min_topup'] ?? 1,
           CustomCallbackAddress: settings.CustomCallbackAddress,
           PayMethods: settings.PayMethods,
           AmountOptions: settings['payment_setting.amount_options'],
@@ -181,31 +183,51 @@ const BILLING_SECTIONS = [
           WaffoPancakePrivateKey: settings.WaffoPancakePrivateKey ?? '',
           WaffoPancakeReturnURL: settings.WaffoPancakeReturnURL ?? '',
         }}
-        sub2apiMerchantDefaultValues={{
-          Sub2ApiMerchantEnabled:
-            settings['payment_setting.sub2api_merchant_enabled'] ?? false,
-          Sub2ApiMerchantBaseURL:
-            settings['payment_setting.sub2api_merchant_base_url'] ??
-            'https://wende-ai.cn',
-          Sub2ApiMerchantID:
-            settings['payment_setting.sub2api_merchant_id'] ?? '',
-          Sub2ApiMerchantSecret:
-            settings['payment_setting.sub2api_merchant_secret'] ?? '',
-          Sub2ApiMerchantAlipay:
-            settings['payment_setting.sub2api_merchant_alipay_enabled'] ?? true,
-          Sub2ApiMerchantWxpay:
-            settings['payment_setting.sub2api_merchant_wxpay_enabled'] ?? true,
-          Sub2ApiMerchantMinTopUp:
-            settings['payment_setting.sub2api_merchant_min_topup'] ?? 1,
-          Sub2ApiMerchantNotifyURL:
-            settings['payment_setting.sub2api_merchant_notify_url'] ?? '',
-          Sub2ApiMerchantReturnURL:
-            settings['payment_setting.sub2api_merchant_return_url'] ?? '',
+        alipayDefaultValues={{
+          AlipayEnabled: settings['payment_setting.alipay_enabled'] ?? false,
+          AlipayAppId: settings['payment_setting.alipay_app_id'] ?? '',
+          // Secrets are write-only: the option list only reports whether they are set.
+          AlipayPrivateKey: '',
+          AlipayPublicKey: settings['payment_setting.alipay_public_key'] ?? '',
+          AlipayAppCert: settings['payment_setting.alipay_app_cert'] ?? '',
+          AlipayPublicCert:
+            settings['payment_setting.alipay_public_cert'] ?? '',
+          AlipayRootCert: settings['payment_setting.alipay_root_cert'] ?? '',
+          AlipaySandbox: settings['payment_setting.alipay_sandbox'] ?? false,
+          AlipayWapEnabled:
+            settings['payment_setting.alipay_wap_enabled'] ?? true,
+          AlipayNotifyUrl: settings['payment_setting.alipay_notify_url'] ?? '',
+          AlipayReturnUrl: settings['payment_setting.alipay_return_url'] ?? '',
         }}
-        sub2apiMerchantSecretConfigured={
-          settings['payment_setting.sub2api_merchant_secret_configured'] ??
-          false
+        alipayPrivateKeyConfigured={
+          settings['payment_setting.alipay_private_key_configured'] ?? false
         }
+        wechatPayDefaultValues={{
+          WechatPayEnabled:
+            settings['payment_setting.wechat_pay_enabled'] ?? false,
+          WechatPayAppId: settings['payment_setting.wechat_pay_app_id'] ?? '',
+          WechatPayMchId: settings['payment_setting.wechat_pay_mch_id'] ?? '',
+          WechatPaySerialNo:
+            settings['payment_setting.wechat_pay_serial_no'] ?? '',
+          WechatPayPrivateKey: '',
+          WechatPayApiV3Key: '',
+          WechatPayPublicKey:
+            settings['payment_setting.wechat_pay_public_key'] ?? '',
+          WechatPayPublicKeyId:
+            settings['payment_setting.wechat_pay_public_key_id'] ?? '',
+          WechatPayH5Enabled:
+            settings['payment_setting.wechat_pay_h5_enabled'] ?? false,
+          WechatPayNotifyUrl:
+            settings['payment_setting.wechat_pay_notify_url'] ?? '',
+        }}
+        wechatPaySecretConfigured={{
+          privateKey:
+            settings['payment_setting.wechat_pay_private_key_configured'] ??
+            false,
+          apiV3Key:
+            settings['payment_setting.wechat_pay_api_v3_key_configured'] ??
+            false,
+        }}
         waffoPancakeProvisionedStoreID={settings.WaffoPancakeStoreID ?? ''}
         waffoPancakeProvisionedProductID={settings.WaffoPancakeProductID ?? ''}
         complianceDefaults={{

@@ -39,6 +39,7 @@ const defaults: PaymentValues = {
   EpayPlatformPublicKey: '',
   Price: 7.3,
   MinTopUp: 1,
+  DirectPayMinTopUp: 1,
   CustomCallbackAddress: '',
   PayMethods: '[]',
   AmountOptions: '[]',

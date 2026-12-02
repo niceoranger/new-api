@@ -39,9 +39,9 @@ import type {
   WaffoPaymentResponse,
   WaffoPancakePaymentRequest,
   WaffoPancakePaymentResponse,
-  Sub2ApiMerchantPayRequest,
-  Sub2ApiMerchantPayResponse,
-  Sub2ApiMerchantOrderStatusResponse,
+  DirectPayPayRequest,
+  DirectPayPayResponse,
+  DirectPayOrderStatusResponse,
 } from './types'
 
 // ============================================================================
@@ -185,37 +185,37 @@ export async function requestWaffoPancakePayment(
 }
 
 /**
- * Calculate payment amount for Sub2API Merchant payment
+ * Calculate payment amount for an Alipay / WeChat Pay official gateway order
  */
-export async function calculateSub2ApiMerchantAmount(
+export async function calculateDirectPayAmount(
   request: AmountRequest
 ): Promise<AmountResponse> {
-  const res = await api.post('/api/user/sub2api-merchant/amount', request, {
+  const res = await api.post('/api/user/direct-pay/amount', request, {
     skipBusinessError: true,
   } as Record<string, unknown>)
   return res.data
 }
 
 /**
- * Request Sub2API Merchant payment (returns QR code / mobile pay URL)
+ * Request an official gateway payment (returns QR code / mobile pay URL)
  */
-export async function requestSub2ApiMerchantPayment(
-  request: Sub2ApiMerchantPayRequest
-): Promise<Sub2ApiMerchantPayResponse> {
-  const res = await api.post('/api/user/sub2api-merchant/pay', request, {
+export async function requestDirectPayPayment(
+  request: DirectPayPayRequest
+): Promise<DirectPayPayResponse> {
+  const res = await api.post('/api/user/direct-pay/pay', request, {
     skipBusinessError: true,
   } as Record<string, unknown>)
   return res.data
 }
 
 /**
- * Poll Sub2API Merchant order status (triggers fulfillment on backend when completed)
+ * Poll an official gateway order (triggers fulfillment on backend when completed)
  */
-export async function getSub2ApiMerchantOrderStatus(
+export async function getDirectPayOrderStatus(
   tradeNo: string
-): Promise<Sub2ApiMerchantOrderStatusResponse> {
+): Promise<DirectPayOrderStatusResponse> {
   const res = await api.get(
-    `/api/user/sub2api-merchant/order/${encodeURIComponent(tradeNo)}`,
+    `/api/user/direct-pay/order/${encodeURIComponent(tradeNo)}`,
     {
       skipBusinessError: true,
     } as Record<string, unknown>

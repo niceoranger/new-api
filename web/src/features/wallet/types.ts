@@ -60,32 +60,34 @@ export type WaffoPancakePaymentResponse = ApiResponse<
   | string
 >
 
-export interface Sub2ApiMerchantOrder {
+/**
+ * Checkout of an Alipay / WeChat Pay official gateway order
+ */
+export interface DirectPayOrder {
   trade_no: string
-  out_order_id?: string
+  /** Scan-to-pay payload, empty when a pay_url is offered instead */
   qr_code?: string
+  /** Payment page for mobile browsers */
   pay_url?: string
   amount: number
   money: number
   payment_method: string
   status: string
+  /** ISO time after which the gateway no longer accepts the payment */
   expires_at?: string
 }
 
-export type Sub2ApiMerchantPayResponse = ApiResponse<Sub2ApiMerchantOrder>
+export type DirectPayPayResponse = ApiResponse<DirectPayOrder>
 
-export interface Sub2ApiMerchantOrderStatus {
+export interface DirectPayOrderStatus {
   trade_no: string
   status: 'pending' | 'success' | 'expired' | string
   remote_status?: string
-  paid_at?: string | null
-  completed_at?: string | null
 }
 
-export type Sub2ApiMerchantOrderStatusResponse =
-  ApiResponse<Sub2ApiMerchantOrderStatus>
+export type DirectPayOrderStatusResponse = ApiResponse<DirectPayOrderStatus>
 
-export interface Sub2ApiMerchantPayRequest {
+export interface DirectPayPayRequest {
   amount: number
   payment_method: string
   is_mobile: boolean
@@ -153,10 +155,10 @@ export interface WaffoPayMethod {
 export interface TopupInfo {
   /** Whether online topup is enabled */
   enable_online_topup: boolean
-  /** Whether Sub2API Merchant topup is enabled */
-  enable_sub2api_merchant_topup?: boolean
-  /** Minimum topup amount for Sub2API Merchant */
-  sub2api_merchant_min_topup?: number
+  /** Whether the Alipay / WeChat Pay official gateways are enabled */
+  enable_direct_pay_topup?: boolean
+  /** Minimum topup amount for the official gateways */
+  direct_pay_min_topup?: number
   /** Whether Stripe topup is enabled */
   enable_stripe_topup: boolean
   /** Available payment methods */

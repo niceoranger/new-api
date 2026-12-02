@@ -1,0 +1,297 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+
+	"github.com/gin-gonic/gin"
+	"github.com/go-pay/gopay"
+	"github.com/go-pay/gopay/alipay"
+	"github.com/shopspring/decimal"
+)
+
+const (
+	alipayDirectNotifyPath = "/api/user/direct-pay/notify/alipay"
+
+	// Trade states of alipay.trade.query and the asynchronous notification.
+	alipayTradeSuccess  = "TRADE_SUCCESS"
+	alipayTradeFinished = "TRADE_FINISHED"
+	alipayTradeClosed   = "TRADE_CLOSED"
+
+	// Business sub codes that mean the trade no longer accepts payment.
+	alipayBizTradeNotExist = "ACQ.TRADE_NOT_EXIST"
+	alipayBizTradeClosed   = "ACQ.TRADE_HAS_CLOSED"
+
+	// Alipay formats absolute order times in Beijing time.
+	alipayTimeLayout = "2006-01-02 15:04:05"
+)
+
+var alipayDirectLocation = time.FixedZone("CST", 8*60*60)
+
+type alipayDirectGateway struct{}
+
+// getAlipayDirectClient returns the SDK client for the saved credentials.
+func getAlipayDirectClient() *alipay.Client {
+	ps := operation_setting.GetPaymentSetting()
+	if !isAlipayDirectConfigured() {
+		return nil
+	}
+	key := strings.Join([]string{
+		ps.AlipayAppID, ps.AlipayPrivateKey, ps.AlipayPublicKey,
+		ps.AlipayAppCert, ps.AlipayPublicCert, ps.AlipayRootCert,
+		strconv.FormatBool(ps.AlipaySandbox),
+	}, "\x00")
+	directPayClientMu.Lock()
+	defer directPayClientMu.Unlock()
+	if alipayDirectClient != nil && alipayDirectClientKey == key {
+		return alipayDirectClient
+	}
+	client, err := newAlipayDirectClient(ps)
+	if err != nil {
+		common.SysError(common.LogText("Alipay client initialization failed: %s", err.Error()))
+		return nil
+	}
+	alipayDirectClient, alipayDirectClientKey = client, key
+	return client
+}
+
+// newAlipayDirectClient builds a client for either key mode. Certificate mode
+// makes the SDK verify every synchronous response itself; public-key mode
+// relies on verifyAlipayDirectSyncSign. The SDK's parse errors quote the
+// submitted key material, so they are replaced by fixed messages.
+func newAlipayDirectClient(ps *operation_setting.PaymentSetting) (*alipay.Client, error) {
+	client, err := alipay.NewClient(strings.TrimSpace(ps.AlipayAppID), operation_setting.AlipayKeyBody(ps.AlipayPrivateKey), !ps.AlipaySandbox)
+	if err != nil {
+		return nil, errors.New("application private key is invalid")
+	}
+	client.SetHttpClient(newDirectPayHTTPClient())
+	if !alipayDirectCertMode(ps) {
+		return client, nil
+	}
+	if err := client.SetCertSnByContent([]byte(ps.AlipayAppCert), []byte(ps.AlipayRootCert), []byte(ps.AlipayPublicCert)); err != nil {
+		return nil, errors.New("application or Alipay certificate is invalid")
+	}
+	client.AutoVerifySign([]byte(ps.AlipayPublicCert))
+	return client, nil
+}
+
+// verifyAlipayDirectSyncSign verifies the signature of a synchronous response
+// in public-key mode. Certificate mode is verified inside the SDK.
+func verifyAlipayDirectSyncSign(signData, sign string) error {
+	ps := operation_setting.GetPaymentSetting()
+	if alipayDirectCertMode(ps) {
+		return nil
+	}
+	ok, err := alipay.VerifySyncSign(operation_setting.AlipayKeyBody(ps.AlipayPublicKey), signData, sign)
+	if err != nil || !ok {
+		return errors.New("response signature verification failed")
+	}
+	return nil
+}
+
+// verifyAlipayDirectNotify checks a notification signature with the material of
+// the configured key mode. Certificate mode also requires the certificate
+// serial numbers in the notification to be the configured ones, so a payload
+// signed under another certificate cannot pose as this app's Alipay certificate.
+func verifyAlipayDirectNotify(notify gopay.BodyMap) bool {
+	ps := operation_setting.GetPaymentSetting()
+	var (
+		ok  bool
+		err error
+	)
+	if alipayDirectCertMode(ps) {
+		client := getAlipayDirectClient()
+		if client == nil || notify.GetString("app_cert_sn") != client.AppCertSN || notify.GetString("alipay_cert_sn") != client.AliPayPublicCertSN {
+			return false
+		}
+		ok, err = alipay.VerifySignWithCert([]byte(ps.AlipayPublicCert), notify)
+	} else {
+		ok, err = alipay.VerifySign(operation_setting.AlipayKeyBody(ps.AlipayPublicKey), notify)
+	}
+	return err == nil && ok
+}
+
+func (alipayDirectGateway) provider() string {
+	return model.PaymentProviderAlipay
+}
+
+func (alipayDirectGateway) configured() bool {
+	return isAlipayDirectConfigured()
+}
+
+func (alipayDirectGateway) notifyURL() string {
+	return directPayEndpointURL(operation_setting.GetPaymentSetting().AlipayNotifyURL, directPayCallbackURL(alipayDirectNotifyPath))
+}
+
+func (alipayDirectGateway) returnURL() string {
+	return directPayEndpointURL(operation_setting.GetPaymentSetting().AlipayReturnURL, directPayWalletURL())
+}
+
+// newAlipayDirectOrderBody carries the fields every Alipay order needs,
+// whichever product creates it.
+func newAlipayDirectOrderBody(order directPayOrder) gopay.BodyMap {
+	bm := make(gopay.BodyMap)
+	bm.Set("out_trade_no", order.TradeNo).
+		Set("total_amount", order.Money.StringFixed(2)).
+		Set("subject", order.Subject).
+		Set("time_expire", order.ExpiresAt.In(alipayDirectLocation).Format(alipayTimeLayout))
+	if order.NotifyURL != "" {
+		bm.Set("notify_url", order.NotifyURL)
+	}
+	return bm
+}
+
+// createOrder leads the user to Alipay: a desktop order becomes a 当面付 QR
+// code, a mobile order a 手机网站支付 page when that product is enabled.
+func (alipayDirectGateway) createOrder(ctx context.Context, order directPayOrder) (directPayCheckout, error) {
+	client := getAlipayDirectClient()
+	if client == nil {
+		return directPayCheckout{}, errDirectPayGatewayUnavailable
+	}
+	if order.Mobile && operation_setting.GetPaymentSetting().AlipayWapEnabled && order.ReturnURL != "" {
+		bm := newAlipayDirectOrderBody(order)
+		// return_url lands the user back on the wallet after paying, quit_url
+		// does the same when they leave the cashier without paying.
+		bm.Set("return_url", order.ReturnURL).Set("quit_url", order.ReturnURL)
+		payURL, err := client.TradeWapPay(ctx, bm)
+		if err != nil {
+			return directPayCheckout{}, err
+		}
+		if !strings.HasPrefix(payURL, "https://") {
+			return directPayCheckout{}, errors.New("missing pay url")
+		}
+		return directPayCheckout{PayURL: payURL}, nil
+	}
+
+	rsp, err := client.TradePrecreate(ctx, newAlipayDirectOrderBody(order))
+	if err != nil {
+		return directPayCheckout{}, err
+	}
+	if err := verifyAlipayDirectSyncSign(rsp.SignData, rsp.Sign); err != nil {
+		return directPayCheckout{}, err
+	}
+	if rsp.Response == nil || strings.TrimSpace(rsp.Response.QrCode) == "" {
+		return directPayCheckout{}, errors.New("missing qr_code")
+	}
+	return directPayCheckout{QRCode: rsp.Response.QrCode}, nil
+}
+
+func (alipayDirectGateway) queryOrder(ctx context.Context, tradeNo string) (directPayRemoteOrder, error) {
+	client := getAlipayDirectClient()
+	if client == nil {
+		return directPayRemoteOrder{}, errDirectPayGatewayUnavailable
+	}
+	bm := make(gopay.BodyMap)
+	bm.Set("out_trade_no", tradeNo)
+	rsp, err := client.TradeQuery(ctx, bm)
+	if err != nil {
+		if bizErr, ok := alipay.IsBizError(err); ok && bizErr.SubCode == alipayBizTradeNotExist {
+			return directPayRemoteOrder{Status: directPayRemoteClosed}, nil
+		}
+		return directPayRemoteOrder{}, err
+	}
+	if err := verifyAlipayDirectSyncSign(rsp.SignData, rsp.Sign); err != nil {
+		return directPayRemoteOrder{}, err
+	}
+	remote := directPayRemoteOrder{Status: directPayRemotePending}
+	switch rsp.Response.TradeStatus {
+	case alipayTradeSuccess, alipayTradeFinished:
+		paidMoney, err := decimal.NewFromString(rsp.Response.TotalAmount)
+		if err != nil {
+			return directPayRemoteOrder{}, errors.New("invalid total_amount")
+		}
+		remote.Status = directPayRemotePaid
+		remote.PaidMoney = paidMoney
+		remote.TransactionID = rsp.Response.TradeNo
+		remote.PaidAt = rsp.Response.SendPayDate
+	case alipayTradeClosed:
+		remote.Status = directPayRemoteClosed
+	}
+	return remote, nil
+}
+
+func (alipayDirectGateway) closeOrder(ctx context.Context, tradeNo string) error {
+	client := getAlipayDirectClient()
+	if client == nil {
+		return errDirectPayGatewayUnavailable
+	}
+	bm := make(gopay.BodyMap)
+	bm.Set("out_trade_no", tradeNo)
+	_, err := client.TradeClose(ctx, bm)
+	if err == nil {
+		return nil
+	}
+	if bizErr, ok := alipay.IsBizError(err); ok && (bizErr.SubCode == alipayBizTradeClosed || bizErr.SubCode == alipayBizTradeNotExist) {
+		return nil
+	}
+	return err
+}
+
+// AlipayDirectNotify settles orders from Alipay's asynchronous notification.
+// Alipay only stops retrying once the plain-text "success" is returned.
+func AlipayDirectNotify(c *gin.Context) {
+	if !handleAlipayDirectNotify(c) {
+		c.String(http.StatusOK, "fail")
+		return
+	}
+	c.String(http.StatusOK, "success")
+}
+
+// handleAlipayDirectNotify verifies an Alipay notification and settles the order
+// it belongs to. It reports false when Alipay must retry the notification.
+func handleAlipayDirectNotify(c *gin.Context) bool {
+	if !isAlipayDirectWebhookEnabled() {
+		logger.LogWarn(c.Request.Context(), common.LogText("Alipay webhook rejected reason=gateway_unavailable client_ip=%s", c.ClientIP()))
+		return false
+	}
+	// Only the POST form is read: merging the query string in would let extra
+	// unsigned parameters ride along on a signed notification.
+	if err := c.Request.ParseForm(); err != nil || len(c.Request.PostForm) == 0 {
+		logger.LogWarn(c.Request.Context(), common.LogText("Alipay webhook rejected reason=invalid_form client_ip=%s", c.ClientIP()))
+		return false
+	}
+	notify, err := alipay.ParseNotifyByURLValues(c.Request.PostForm)
+	if err != nil {
+		logger.LogWarn(c.Request.Context(), common.LogText("Alipay webhook rejected reason=invalid_form client_ip=%s", c.ClientIP()))
+		return false
+	}
+	// RSA2 is the only accepted signature type, so a weaker hash cannot pass.
+	if notify.GetString("sign_type") != alipay.RSA2 || !verifyAlipayDirectNotify(notify) {
+		logger.LogWarn(c.Request.Context(), common.LogText("Alipay webhook signature verification failed client_ip=%s", c.ClientIP()))
+		return false
+	}
+	if notify.GetString("app_id") != strings.TrimSpace(operation_setting.GetPaymentSetting().AlipayAppID) {
+		logger.LogWarn(c.Request.Context(), common.LogText("Alipay webhook app_id mismatch client_ip=%s", c.ClientIP()))
+		return false
+	}
+
+	tradeNo := notify.GetString("out_trade_no")
+	switch notify.GetString("trade_status") {
+	case alipayTradeSuccess, alipayTradeFinished:
+	case alipayTradeClosed:
+		// The trade timed out or was closed; there is nothing left to collect.
+		if err := expireDirectPayOrder(tradeNo, model.PaymentProviderAlipay); err != nil && !errors.Is(err, model.ErrTopUpNotFound) && !errors.Is(err, model.ErrTopUpStatusInvalid) && !errors.Is(err, model.ErrPaymentMethodMismatch) {
+			logger.LogWarn(c.Request.Context(), common.LogText("Alipay webhook expire update skipped trade_no=%s client_ip=%s error=%q", tradeNo, c.ClientIP(), err.Error()))
+		}
+		return true
+	default:
+		// WAIT_BUYER_PAY and anything unknown: nothing to settle yet.
+		return true
+	}
+
+	paidMoney, err := decimal.NewFromString(notify.GetString("total_amount"))
+	if err != nil || !paidMoney.IsPositive() {
+		logger.LogWarn(c.Request.Context(), common.LogText("Alipay webhook rejected reason=invalid_amount trade_no=%s client_ip=%s", tradeNo, c.ClientIP()))
+		return false
+	}
+	return creditDirectPayOrder(c, model.PaymentProviderAlipay, tradeNo, paidMoney, notify.GetString("trade_no"))
+}

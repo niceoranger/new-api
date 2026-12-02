@@ -1,0 +1,532 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
+
+	"github.com/gin-gonic/gin"
+	"github.com/go-pay/gopay/alipay"
+	"github.com/go-pay/gopay/pkg/xhttp"
+	"github.com/go-pay/gopay/wechat/v3"
+	"github.com/shopspring/decimal"
+)
+
+// The direct channel talks to the Alipay Open Platform and WeChat Pay APIv3
+// gateways itself: this site owns the out_trade_no, polls the gateway while
+// the user pays, and credits the wallet from the gateway's signed callback or
+// a signature-verified query result.
+const (
+	directPayMinMoney            = 1.0
+	directPayMaxMoney            = 100000.0
+	directPayOrderTimeout        = 2 * time.Hour
+	directPayPollCooldown        = 2 * time.Second
+	directPayHTTPTimeout         = 15 * time.Second
+	directPayMaxResponseBodySize = 1 << 20
+)
+
+// States a gateway reports for an order, normalized for the shared handlers.
+const (
+	directPayRemotePending = "pending"
+	directPayRemotePaid    = "paid"
+	directPayRemoteClosed  = "closed"
+)
+
+var errDirectPayGatewayUnavailable = errors.New("payment gateway credentials are not configured")
+
+var (
+	directPayClientMu      sync.Mutex
+	directPayHTTPTransport http.RoundTripper
+	// The per-gateway clients (declared next to their gateway) are cached under
+	// a key made of their credentials, because each owns a connection pool.
+	alipayDirectClientKey    string
+	alipayDirectClient       *alipay.Client
+	wechatPayDirectClientKey string
+	wechatPayDirectClient    *wechat.ClientV3
+
+	directPayPollMu     sync.Mutex
+	directPayLastPolled = map[string]time.Time{}
+)
+
+type DirectPayRequest struct {
+	Amount        int64  `json:"amount"`
+	PaymentMethod string `json:"payment_method"`
+	IsMobile      bool   `json:"is_mobile"`
+}
+
+// directPayOrder is the local order handed to a gateway for creation.
+type directPayOrder struct {
+	TradeNo   string
+	Subject   string
+	Money     decimal.Decimal
+	ExpiresAt time.Time
+	NotifyURL string
+	ReturnURL string
+	ClientIP  string
+	Mobile    bool
+}
+
+// directPayCheckout leads the user to the payment page or QR code of a created order.
+type directPayCheckout struct {
+	QRCode string
+	PayURL string
+}
+
+// directPayRemoteOrder is the gateway-side state of an order.
+type directPayRemoteOrder struct {
+	Status        string
+	PaidMoney     decimal.Decimal
+	TransactionID string
+	PaidAt        string
+}
+
+// directPayGateway is what both official gateways provide to the direct channel.
+type directPayGateway interface {
+	// provider is the model.PaymentProvider* value its orders are stored under.
+	provider() string
+	// configured reports whether the saved credentials can sign and verify.
+	configured() bool
+	// notifyURL and returnURL are the callback addresses sent with each order.
+	notifyURL() string
+	returnURL() string
+	createOrder(ctx context.Context, order directPayOrder) (directPayCheckout, error)
+	queryOrder(ctx context.Context, tradeNo string) (directPayRemoteOrder, error)
+	// closeOrder releases an unpaid order at the gateway. It also succeeds when
+	// the order is already closed, so an expired order converges to "expired".
+	closeOrder(ctx context.Context, tradeNo string) error
+}
+
+// newDirectPayHTTPClient builds the transport the SDK clients share settings
+// from; tests replace directPayHTTPTransport to stub the gateways.
+func newDirectPayHTTPClient() *xhttp.Client {
+	client := xhttp.NewClient().SetTimeout(directPayHTTPTimeout)
+	if directPayHTTPTransport != nil {
+		client.SetTransport(directPayHTTPTransport)
+	}
+	return client
+}
+
+// resetDirectPayClients drops the cached gateway clients; tests call it after
+// changing credentials or the HTTP transport.
+func resetDirectPayClients() {
+	directPayClientMu.Lock()
+	alipayDirectClientKey, alipayDirectClient = "", nil
+	wechatPayDirectClientKey, wechatPayDirectClient = "", nil
+	directPayClientMu.Unlock()
+}
+
+func resolveDirectPayGateway(paymentMethod string) (directPayGateway, bool) {
+	switch strings.TrimSpace(paymentMethod) {
+	case model.PaymentMethodAlipayDirect:
+		if isAlipayDirectTopUpEnabled() {
+			return alipayDirectGateway{}, true
+		}
+	case model.PaymentMethodWxpayDirect:
+		if isWechatPayDirectTopUpEnabled() {
+			return wechatDirectGateway{}, true
+		}
+	}
+	return nil, false
+}
+
+func directPayGatewayByProvider(provider string) (directPayGateway, bool) {
+	switch provider {
+	case model.PaymentProviderAlipay:
+		return alipayDirectGateway{}, true
+	case model.PaymentProviderWechatPay:
+		return wechatDirectGateway{}, true
+	}
+	return nil, false
+}
+
+// directPayQuote is the validated charge for a top-up request. billableAmount
+// is what the user pays for, storedAmount the units recorded on the order.
+type directPayQuote struct {
+	billableAmount int64
+	storedAmount   int64
+	money          decimal.Decimal
+}
+
+// quoteDirectPayTopUp validates the requested amount and prices it. It answers
+// the request itself and reports false when the amount is rejected.
+func quoteDirectPayTopUp(c *gin.Context, amount int64) (directPayQuote, bool) {
+	minTopup := getDirectPayMinTopup()
+	billableAmount, storedAmount := normalizeDirectPayTopUpAmount(amount)
+	if amount < minTopup || storedAmount <= 0 || billableAmount < minTopup {
+		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minTopup}))
+		return directPayQuote{}, false
+	}
+	if rejectInvalidTopUpQuota(c, c.GetInt("id"), billableAmount) {
+		return directPayQuote{}, false
+	}
+	group, err := model.GetUserGroup(c.GetInt("id"), true)
+	if err != nil {
+		paymentError(c, common.NewMessage("Failed to get the user group"))
+		return directPayQuote{}, false
+	}
+	payMoney := getPayMoney(billableAmount, group)
+	if payMoney < directPayMinMoney {
+		paymentError(c, common.NewMessage("Payment amount is too low"))
+		return directPayQuote{}, false
+	}
+	if payMoney > directPayMaxMoney {
+		paymentError(c, common.NewMessage("Payment amount cannot exceed {{max}}", map[string]any{"max": int(directPayMaxMoney)}))
+		return directPayQuote{}, false
+	}
+	// The gateway charge is rounded once here, so the quoted amount, the order
+	// row and the amount checked on the callback are the same value.
+	money := decimal.NewFromFloat(payMoney).Round(2)
+	return directPayQuote{billableAmount: billableAmount, storedAmount: storedAmount, money: money}, true
+}
+
+func getDirectPayMinTopup() int64 {
+	minTopup := max(operation_setting.GetPaymentSetting().DirectPayMinTopUp, 1)
+	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
+		dMinTopup := decimal.NewFromInt(int64(minTopup))
+		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
+		quota, err := common.WalletQuotaFromDecimalStrict(dMinTopup.Mul(dQuotaPerUnit))
+		if err != nil {
+			return common.MaxWalletQuota
+		}
+		minTopup = quota
+	}
+	return int64(minTopup)
+}
+
+// normalizeDirectPayTopUpAmount aligns a token-denominated amount to whole
+// units, because the gateway charges per whole unit. Display modes that price
+// in currency units are already whole units.
+func normalizeDirectPayTopUpAmount(rawAmount int64) (billableAmount int64, storedAmount int64) {
+	if operation_setting.GetQuotaDisplayType() != operation_setting.QuotaDisplayTypeTokens {
+		return rawAmount, rawAmount
+	}
+	quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
+	if !quotaPerUnit.IsPositive() {
+		return rawAmount, rawAmount
+	}
+	units := decimal.NewFromInt(rawAmount).Div(quotaPerUnit).IntPart()
+	billable := decimal.NewFromInt(units).Mul(quotaPerUnit).IntPart()
+	return billable, units
+}
+
+// directPayMoneyMatches compares the amount a gateway reports as paid with the
+// amount the local order was created for.
+func directPayMoneyMatches(expectedMoney float64, reportedMoney decimal.Decimal) bool {
+	if !reportedMoney.IsPositive() {
+		return false
+	}
+	return reportedMoney.Round(2).Equal(decimal.NewFromFloat(expectedMoney).Round(2))
+}
+
+func allowDirectPayUpstreamPoll(tradeNo string, now time.Time) bool {
+	directPayPollMu.Lock()
+	defer directPayPollMu.Unlock()
+	if last, ok := directPayLastPolled[tradeNo]; ok && now.Sub(last) < directPayPollCooldown {
+		return false
+	}
+	if len(directPayLastPolled) > 4096 {
+		for k, v := range directPayLastPolled {
+			if now.Sub(v) >= time.Minute {
+				delete(directPayLastPolled, k)
+			}
+		}
+	}
+	directPayLastPolled[tradeNo] = now
+	return true
+}
+
+func resetDirectPayPollThrottle() {
+	directPayPollMu.Lock()
+	clear(directPayLastPolled)
+	directPayPollMu.Unlock()
+}
+
+func directPayCallbackURL(path string) string {
+	callback := strings.TrimRight(strings.TrimSpace(service.GetCallbackAddress()), "/")
+	if callback == "" {
+		return ""
+	}
+	return callback + path
+}
+
+// directPayEndpointURL prefers the administrator's override over the address
+// derived from the server address.
+func directPayEndpointURL(customURL, fallback string) string {
+	if custom := strings.TrimSpace(customURL); custom != "" {
+		return custom
+	}
+	return fallback
+}
+
+func directPayWalletURL() string {
+	if strings.TrimSpace(system_setting.ServerAddress) == "" {
+		return ""
+	}
+	return paymentReturnPath("/wallet")
+}
+
+func directPayOrderExpiry(topUp *model.TopUp) time.Time {
+	return time.Unix(topUp.CreateTime, 0).Add(directPayOrderTimeout)
+}
+
+// expireDirectPayOrder moves a still-pending order to expired; an order that
+// was already fulfilled or expired concurrently keeps its state.
+func expireDirectPayOrder(tradeNo, provider string) error {
+	LockOrder(tradeNo)
+	defer UnlockOrder(tradeNo)
+	return model.UpdatePendingTopUpStatus(tradeNo, provider, common.TopUpStatusExpired)
+}
+
+func RequestDirectPayAmount(c *gin.Context) {
+	if !requirePaymentCompliance(c) {
+		return
+	}
+	if !isDirectPayTopUpEnabled() {
+		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
+		return
+	}
+	var req AmountRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		paymentError(c, common.NewMessage("Invalid parameters"))
+		return
+	}
+	quote, ok := quoteDirectPayTopUp(c, req.Amount)
+	if !ok {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "success", "data": quote.money.StringFixed(2)})
+}
+
+func RequestDirectPayPay(c *gin.Context) {
+	if !requirePaymentCompliance(c) {
+		return
+	}
+	if !isDirectPayTopUpEnabled() {
+		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
+		return
+	}
+	var req DirectPayRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		paymentError(c, common.NewMessage("Invalid parameters"))
+		return
+	}
+	gateway, ok := resolveDirectPayGateway(req.PaymentMethod)
+	if !ok {
+		paymentError(c, common.NewMessage("Payment method does not exist"))
+		return
+	}
+	quote, ok := quoteDirectPayTopUp(c, req.Amount)
+	if !ok {
+		return
+	}
+
+	id := c.GetInt("id")
+	now := time.Now()
+	expiresAt := now.Add(directPayOrderTimeout)
+	tradeNo := fmt.Sprintf("USR%dNO%s%d", id, common.GetRandomString(6), now.Unix())
+	money, _ := quote.money.Float64()
+	provider := gateway.provider()
+	topUp := &model.TopUp{
+		UserId:          id,
+		Amount:          quote.storedAmount,
+		Money:           money,
+		TradeNo:         tradeNo,
+		PaymentMethod:   req.PaymentMethod,
+		PaymentProvider: provider,
+		CreateTime:      now.Unix(),
+		Status:          common.TopUpStatusPending,
+	}
+	// The order row exists before the gateway is called, so a fast callback
+	// always finds the order it belongs to.
+	if err := topUp.Insert(); err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Direct pay failed to persist top-up order provider=%s user_id=%d trade_no=%s error=%q", provider, id, tradeNo, err.Error()))
+		paymentError(c, common.NewMessage("Failed to create order"))
+		return
+	}
+
+	checkout, err := gateway.createOrder(c.Request.Context(), directPayOrder{
+		TradeNo:   tradeNo,
+		Subject:   directPaySubject(quote.billableAmount),
+		Money:     quote.money,
+		ExpiresAt: expiresAt,
+		NotifyURL: gateway.notifyURL(),
+		ReturnURL: gateway.returnURL(),
+		ClientIP:  c.ClientIP(),
+		Mobile:    req.IsMobile,
+	})
+	if err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Direct pay failed to start payment provider=%s user_id=%d trade_no=%s payment_method=%s amount=%d money=%s error=%q", provider, id, tradeNo, req.PaymentMethod, quote.storedAmount, quote.money.StringFixed(2), err.Error()))
+		LockOrder(tradeNo)
+		failed := model.UpdatePendingTopUpStatus(tradeNo, provider, common.TopUpStatusFailed)
+		UnlockOrder(tradeNo)
+		if failed != nil {
+			logger.LogWarn(c.Request.Context(), common.LogText("Direct pay failed to mark unpaid order as failed trade_no=%s error=%q", tradeNo, failed.Error()))
+		}
+		paymentError(c, common.NewMessage("Failed to start payment"))
+		return
+	}
+
+	logger.LogInfo(c.Request.Context(), common.LogText("Direct pay top-up order created provider=%s user_id=%d trade_no=%s payment_method=%s amount=%d money=%s", provider, id, tradeNo, req.PaymentMethod, quote.storedAmount, quote.money.StringFixed(2)))
+	c.JSON(http.StatusOK, gin.H{
+		"message": "success",
+		"data": gin.H{
+			"trade_no":       tradeNo,
+			"qr_code":        checkout.QRCode,
+			"pay_url":        checkout.PayURL,
+			"amount":         quote.billableAmount,
+			"money":          money,
+			"payment_method": req.PaymentMethod,
+			"status":         topUp.Status,
+			"expires_at":     expiresAt.Format(time.RFC3339),
+		},
+	})
+}
+
+func directPaySubject(billableAmount int64) string {
+	siteName := strings.TrimSpace(common.SystemName)
+	if siteName == "" {
+		siteName = "API"
+	}
+	subject := fmt.Sprintf("%s 余额充值 (%d)", siteName, billableAmount)
+	if subjectRunes := []rune(subject); len(subjectRunes) > 100 {
+		subject = string(subjectRunes[:100])
+	}
+	return subject
+}
+
+// GetDirectPayOrderStatus reports an order to its owner. While the order is
+// pending it also asks the gateway, so a missed callback still gets credited
+// the next time the user looks at the order.
+func GetDirectPayOrderStatus(c *gin.Context) {
+	if !requirePaymentCompliance(c) {
+		return
+	}
+	tradeNo := strings.TrimSpace(c.Param("trade_no"))
+	if tradeNo == "" {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	topUp := model.GetTopUpByTradeNo(tradeNo)
+	if topUp == nil || topUp.UserId != c.GetInt("id") {
+		common.ApiErrorT(c, "Order not found")
+		return
+	}
+	gateway, ok := directPayGatewayByProvider(topUp.PaymentProvider)
+	if !ok {
+		common.ApiErrorT(c, "Order not found")
+		return
+	}
+
+	status := topUp.Status
+	remoteStatus := ""
+	if status == common.TopUpStatusPending && gateway.configured() && allowDirectPayUpstreamPoll(tradeNo, time.Now()) {
+		remote, err := gateway.queryOrder(c.Request.Context(), tradeNo)
+		if err != nil {
+			logger.LogWarn(c.Request.Context(), common.LogText("Direct pay order query failed provider=%s trade_no=%s user_id=%d error=%q", gateway.provider(), tradeNo, topUp.UserId, err.Error()))
+		} else {
+			status = settlePolledDirectPayOrder(c, gateway, topUp, remote)
+			remoteStatus = remote.Status
+		}
+	}
+
+	common.ApiSuccess(c, gin.H{
+		"trade_no":      topUp.TradeNo,
+		"status":        status,
+		"remote_status": remoteStatus,
+	})
+}
+
+// settlePolledDirectPayOrder applies a gateway query result to its local order
+// and returns the local status to report.
+func settlePolledDirectPayOrder(c *gin.Context, gateway directPayGateway, topUp *model.TopUp, remote directPayRemoteOrder) string {
+	switch remote.Status {
+	case directPayRemotePaid:
+		if !directPayMoneyMatches(topUp.Money, remote.PaidMoney) {
+			logger.LogError(c.Request.Context(), common.LogText("Direct pay polling amount mismatch provider=%s trade_no=%s user_id=%d expected=%.2f got=%s", gateway.provider(), topUp.TradeNo, topUp.UserId, topUp.Money, remote.PaidMoney.String()))
+			return topUp.Status
+		}
+		LockOrder(topUp.TradeNo)
+		alreadyDone, rechargeErr := model.RechargeDirectPay(topUp.TradeNo, gateway.provider(), c.ClientIP())
+		UnlockOrder(topUp.TradeNo)
+		if rechargeErr != nil {
+			logger.LogError(c.Request.Context(), common.LogText("Direct pay polling fulfillment failed provider=%s trade_no=%s user_id=%d error=%q", gateway.provider(), topUp.TradeNo, topUp.UserId, rechargeErr.Error()))
+			return directPayStoredStatus(topUp)
+		}
+		if !alreadyDone {
+			logger.LogInfo(c.Request.Context(), common.LogText("Direct pay top-up fulfilled via polling provider=%s trade_no=%s user_id=%d", gateway.provider(), topUp.TradeNo, topUp.UserId))
+		}
+		return common.TopUpStatusSuccess
+	case directPayRemoteClosed:
+		if err := expireDirectPayOrder(topUp.TradeNo, gateway.provider()); err != nil {
+			return directPayStoredStatus(topUp)
+		}
+		return common.TopUpStatusExpired
+	}
+	if !time.Now().After(directPayOrderExpiry(topUp)) {
+		return topUp.Status
+	}
+	// The order can no longer be paid. Release it at the gateway first so an
+	// order paid in its last seconds is found by the next poll, not discarded.
+	if err := gateway.closeOrder(c.Request.Context(), topUp.TradeNo); err != nil {
+		logger.LogWarn(c.Request.Context(), common.LogText("Direct pay failed to close expired order provider=%s trade_no=%s error=%q", gateway.provider(), topUp.TradeNo, err.Error()))
+		return topUp.Status
+	}
+	if err := expireDirectPayOrder(topUp.TradeNo, gateway.provider()); err != nil {
+		return directPayStoredStatus(topUp)
+	}
+	return common.TopUpStatusExpired
+}
+
+// directPayStoredStatus re-reads an order whose settlement lost a race with
+// another callback.
+func directPayStoredStatus(topUp *model.TopUp) string {
+	if refreshed := model.GetTopUpByTradeNo(topUp.TradeNo); refreshed != nil {
+		return refreshed.Status
+	}
+	return topUp.Status
+}
+
+// creditDirectPayOrder fulfills a signature-verified payment notification. It
+// returns false when the notification must be rejected, which leaves the
+// attempt visible in the logs and makes the gateway retry.
+func creditDirectPayOrder(c *gin.Context, provider, tradeNo string, paidMoney decimal.Decimal, transactionID string) bool {
+	LockOrder(tradeNo)
+	defer UnlockOrder(tradeNo)
+
+	topUp := model.GetTopUpByTradeNo(tradeNo)
+	if topUp == nil {
+		logger.LogWarn(c.Request.Context(), common.LogText("Direct pay webhook order not found provider=%s trade_no=%s client_ip=%s", provider, tradeNo, c.ClientIP()))
+		return false
+	}
+	if topUp.PaymentProvider != provider {
+		logger.LogWarn(c.Request.Context(), common.LogText("Direct pay webhook provider mismatch provider=%s trade_no=%s order_provider=%s client_ip=%s", provider, tradeNo, topUp.PaymentProvider, c.ClientIP()))
+		return false
+	}
+	if topUp.Status != common.TopUpStatusSuccess && !directPayMoneyMatches(topUp.Money, paidMoney) {
+		logger.LogError(c.Request.Context(), common.LogText("Direct pay webhook amount mismatch provider=%s trade_no=%s expected=%.2f got=%s client_ip=%s", provider, tradeNo, topUp.Money, paidMoney.String(), c.ClientIP()))
+		return false
+	}
+
+	alreadyDone, err := model.RechargeDirectPay(tradeNo, provider, c.ClientIP())
+	if err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Direct pay webhook fulfillment failed provider=%s trade_no=%s client_ip=%s error=%q", provider, tradeNo, c.ClientIP(), err.Error()))
+		return false
+	}
+	if alreadyDone {
+		logger.LogInfo(c.Request.Context(), common.LogText("Direct pay duplicate webhook ignored provider=%s trade_no=%s client_ip=%s", provider, tradeNo, c.ClientIP()))
+	} else {
+		logger.LogInfo(c.Request.Context(), common.LogText("Direct pay webhook top-up succeeded provider=%s trade_no=%s transaction_id=%s client_ip=%s", provider, tradeNo, transactionID, c.ClientIP()))
+	}
+	return true
+}

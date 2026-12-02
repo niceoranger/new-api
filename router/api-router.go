@@ -88,7 +88,8 @@ func SetApiRouter(router *gin.Engine) {
 			//userRoute.POST("/tokenlog", middleware.CriticalRateLimit(), controller.TokenLog)
 			userRoute.POST("/epay/notify", anonymousRequestBodyLimit, controller.EpayNotify)
 			userRoute.GET("/epay/notify", controller.EpayNotify)
-			userRoute.POST("/sub2api-merchant/notify", anonymousRequestBodyLimit, controller.Sub2ApiMerchantNotify)
+			userRoute.POST("/direct-pay/notify/alipay", anonymousRequestBodyLimit, controller.AlipayDirectNotify)
+			userRoute.POST("/direct-pay/notify/wechat", anonymousRequestBodyLimit, controller.WechatPayDirectNotify)
 			userRoute.GET("/groups", controller.GetUserGroups)
 
 			selfRoute := userRoute.Group("/")
@@ -143,9 +144,9 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.POST("/waffo/pay", middleware.CriticalRateLimit(), controller.RequestWaffoPay)
 				selfRoute.POST("/waffo-pancake/amount", controller.RequestWaffoPancakeAmount)
 				selfRoute.POST("/waffo-pancake/pay", middleware.CriticalRateLimit(), controller.RequestWaffoPancakePay)
-				selfRoute.POST("/sub2api-merchant/amount", controller.RequestSub2ApiMerchantAmount)
-				selfRoute.POST("/sub2api-merchant/pay", middleware.CriticalRateLimit(), controller.RequestSub2ApiMerchantPay)
-				selfRoute.GET("/sub2api-merchant/order/:trade_no", controller.GetSub2ApiMerchantOrderStatus)
+				selfRoute.POST("/direct-pay/amount", controller.RequestDirectPayAmount)
+				selfRoute.POST("/direct-pay/pay", middleware.CriticalRateLimit(), controller.RequestDirectPayPay)
+				selfRoute.GET("/direct-pay/order/:trade_no", controller.GetDirectPayOrderStatus)
 				selfRoute.POST("/aff_transfer", middleware.UserCriticalRateLimit("aff-transfer"), controller.TransferAffQuota)
 				selfRoute.PUT("/setting", controller.UpdateUserSetting)
 

@@ -114,27 +114,62 @@ func isEpayWebhookEnabled() bool {
 	return isEpayTopUpEnabled()
 }
 
-func isSub2ApiMerchantConfigured() bool {
-	ps := operation_setting.GetPaymentSetting()
-	return strings.TrimSpace(ps.Sub2ApiMerchantBaseURL) != "" &&
-		strings.TrimSpace(ps.Sub2ApiMerchantID) != "" &&
-		strings.TrimSpace(ps.Sub2ApiMerchantSecret) != ""
+// alipayDirectCertMode reports whether all three certificates of the Alipay
+// public-certificate mode are present. Without them the public-key mode is used.
+func alipayDirectCertMode(ps *operation_setting.PaymentSetting) bool {
+	return strings.TrimSpace(ps.AlipayAppCert) != "" &&
+		strings.TrimSpace(ps.AlipayPublicCert) != "" &&
+		strings.TrimSpace(ps.AlipayRootCert) != ""
 }
 
-func isSub2ApiMerchantTopUpEnabled() bool {
+func isAlipayDirectConfigured() bool {
+	ps := operation_setting.GetPaymentSetting()
+	if strings.TrimSpace(ps.AlipayAppID) == "" || strings.TrimSpace(ps.AlipayPrivateKey) == "" {
+		return false
+	}
+	return strings.TrimSpace(ps.AlipayPublicKey) != "" || alipayDirectCertMode(ps)
+}
+
+func isAlipayDirectTopUpEnabled() bool {
 	if !isPaymentComplianceConfirmed() {
 		return false
 	}
 	ps := operation_setting.GetPaymentSetting()
-	if !ps.Sub2ApiMerchantEnabled {
-		return false
-	}
-	if !ps.Sub2ApiMerchantAlipay && !ps.Sub2ApiMerchantWxpay {
-		return false
-	}
-	return isSub2ApiMerchantConfigured()
+	return ps.AlipayEnabled && isAlipayDirectConfigured()
 }
 
-func isSub2ApiMerchantWebhookEnabled() bool {
-	return isSub2ApiMerchantTopUpEnabled()
+// The official gateways stay open to callbacks and order queries as long as
+// their credentials verify signatures: orders created before the channel was
+// switched off must still be credited once the user has paid.
+func isAlipayDirectWebhookEnabled() bool {
+	return isPaymentComplianceConfirmed() && isAlipayDirectConfigured()
+}
+
+func isWechatPayDirectConfigured() bool {
+	ps := operation_setting.GetPaymentSetting()
+	publicKey := strings.TrimSpace(ps.WechatPayPublicKey)
+	return strings.TrimSpace(ps.WechatPayAppID) != "" &&
+		strings.TrimSpace(ps.WechatPayMchID) != "" &&
+		strings.TrimSpace(ps.WechatPaySerialNo) != "" &&
+		strings.TrimSpace(ps.WechatPayPrivateKey) != "" &&
+		strings.TrimSpace(ps.WechatPayAPIV3Key) != "" &&
+		// Public-key mode identifies its key by ID; without one the platform
+		// certificates are used instead.
+		(publicKey == "" || strings.TrimSpace(ps.WechatPayPublicKeyID) != "")
+}
+
+func isWechatPayDirectTopUpEnabled() bool {
+	if !isPaymentComplianceConfirmed() {
+		return false
+	}
+	ps := operation_setting.GetPaymentSetting()
+	return ps.WechatPayEnabled && isWechatPayDirectConfigured()
+}
+
+func isWechatPayDirectWebhookEnabled() bool {
+	return isPaymentComplianceConfirmed() && isWechatPayDirectConfigured()
+}
+
+func isDirectPayTopUpEnabled() bool {
+	return isAlipayDirectTopUpEnabled() || isWechatPayDirectTopUpEnabled()
 }

@@ -69,14 +69,14 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
+import {
+  AlipaySettingsSection,
+  type AlipaySettingsValues,
+} from './alipay-settings-section'
 import { AmountDiscountVisualEditor } from './amount-discount-visual-editor'
 import { AmountOptionsVisualEditor } from './amount-options-visual-editor'
 import { CreemProductsVisualEditor } from './creem-products-visual-editor'
 import { PaymentMethodsVisualEditor } from './payment-methods-visual-editor'
-import {
-  Sub2ApiMerchantSettingsSection,
-  type Sub2ApiMerchantSettingsValues,
-} from './sub2api-merchant-settings-section'
 import {
   formatJsonForEditor,
   getJsonError,
@@ -94,6 +94,11 @@ import {
   WaffoSettingsSection,
   type WaffoSettingsValues,
 } from './waffo-settings-section'
+import {
+  type WechatPaySecretConfigured,
+  WechatPaySettingsSection,
+  type WechatPaySettingsValues,
+} from './wechat-pay-settings-section'
 
 function isHttpOriginUrl(value: string) {
   const trimmed = value.trim()
@@ -194,15 +199,28 @@ const paymentSchema = z.object({
   WaffoPancakeMerchantID: z.string(),
   WaffoPancakePrivateKey: z.string(),
   WaffoPancakeReturnURL: z.string(),
-  Sub2ApiMerchantEnabled: z.boolean(),
-  Sub2ApiMerchantBaseURL: z.string(),
-  Sub2ApiMerchantID: z.string(),
-  Sub2ApiMerchantSecret: z.string(),
-  Sub2ApiMerchantAlipay: z.boolean(),
-  Sub2ApiMerchantWxpay: z.boolean(),
-  Sub2ApiMerchantMinTopUp: z.coerce.number().min(1),
-  Sub2ApiMerchantNotifyURL: z.string(),
-  Sub2ApiMerchantReturnURL: z.string(),
+  DirectPayMinTopUp: z.coerce.number().min(1),
+  AlipayEnabled: z.boolean(),
+  AlipayAppId: z.string(),
+  AlipayPrivateKey: z.string(),
+  AlipayPublicKey: z.string(),
+  AlipayAppCert: z.string(),
+  AlipayPublicCert: z.string(),
+  AlipayRootCert: z.string(),
+  AlipaySandbox: z.boolean(),
+  AlipayWapEnabled: z.boolean(),
+  AlipayNotifyUrl: z.string(),
+  AlipayReturnUrl: z.string(),
+  WechatPayEnabled: z.boolean(),
+  WechatPayAppId: z.string(),
+  WechatPayMchId: z.string(),
+  WechatPaySerialNo: z.string(),
+  WechatPayPrivateKey: z.string(),
+  WechatPayApiV3Key: z.string(),
+  WechatPayPublicKey: z.string(),
+  WechatPayPublicKeyId: z.string(),
+  WechatPayH5Enabled: z.boolean(),
+  WechatPayNotifyUrl: z.string(),
 })
 
 type PaymentFormValues = z.infer<typeof paymentSchema>
@@ -211,7 +229,8 @@ type PaymentBaseFormValues = Omit<
   PaymentFormValues,
   | keyof WaffoFormFieldValues
   | keyof WaffoPancakeSettingsValues
-  | keyof Sub2ApiMerchantSettingsValues
+  | keyof AlipaySettingsValues
+  | keyof WechatPaySettingsValues
 >
 
 const CURRENT_COMPLIANCE_TERMS_VERSION = 'v1'
@@ -224,24 +243,100 @@ type PaymentComplianceDefaults = {
   confirmedBy: number
 }
 
-const DEFAULT_SUB2API_MERCHANT_VALUES: Sub2ApiMerchantSettingsValues = {
-  Sub2ApiMerchantEnabled: false,
-  Sub2ApiMerchantBaseURL: 'https://wende-ai.cn',
-  Sub2ApiMerchantID: '',
-  Sub2ApiMerchantSecret: '',
-  Sub2ApiMerchantAlipay: true,
-  Sub2ApiMerchantWxpay: true,
-  Sub2ApiMerchantMinTopUp: 1,
-  Sub2ApiMerchantNotifyURL: '',
-  Sub2ApiMerchantReturnURL: '',
+const DEFAULT_ALIPAY_VALUES: AlipaySettingsValues = {
+  AlipayEnabled: false,
+  AlipayAppId: '',
+  AlipayPrivateKey: '',
+  AlipayPublicKey: '',
+  AlipayAppCert: '',
+  AlipayPublicCert: '',
+  AlipayRootCert: '',
+  AlipaySandbox: false,
+  AlipayWapEnabled: true,
+  AlipayNotifyUrl: '',
+  AlipayReturnUrl: '',
 }
+
+const DEFAULT_WECHAT_PAY_VALUES: WechatPaySettingsValues = {
+  WechatPayEnabled: false,
+  WechatPayAppId: '',
+  WechatPayMchId: '',
+  WechatPaySerialNo: '',
+  WechatPayPrivateKey: '',
+  WechatPayApiV3Key: '',
+  WechatPayPublicKey: '',
+  WechatPayPublicKeyId: '',
+  WechatPayH5Enabled: false,
+  WechatPayNotifyUrl: '',
+}
+
+// Official gateway fields and the option each one is saved under. Credentials
+// come before their enabled switch so a gateway is never turned on with
+// missing credentials.
+const DIRECT_PAY_OPTION_FIELDS: ReadonlyArray<{
+  form:
+    | keyof AlipaySettingsValues
+    | keyof WechatPaySettingsValues
+    | 'DirectPayMinTopUp'
+  option: string
+  secret?: boolean
+}> = [
+  { form: 'DirectPayMinTopUp', option: 'payment_setting.direct_pay_min_topup' },
+  {
+    form: 'AlipayPrivateKey',
+    option: 'payment_setting.alipay_private_key',
+    secret: true,
+  },
+  { form: 'AlipayAppId', option: 'payment_setting.alipay_app_id' },
+  { form: 'AlipayPublicKey', option: 'payment_setting.alipay_public_key' },
+  { form: 'AlipayAppCert', option: 'payment_setting.alipay_app_cert' },
+  { form: 'AlipayPublicCert', option: 'payment_setting.alipay_public_cert' },
+  { form: 'AlipayRootCert', option: 'payment_setting.alipay_root_cert' },
+  { form: 'AlipaySandbox', option: 'payment_setting.alipay_sandbox' },
+  { form: 'AlipayWapEnabled', option: 'payment_setting.alipay_wap_enabled' },
+  { form: 'AlipayNotifyUrl', option: 'payment_setting.alipay_notify_url' },
+  { form: 'AlipayReturnUrl', option: 'payment_setting.alipay_return_url' },
+  { form: 'AlipayEnabled', option: 'payment_setting.alipay_enabled' },
+  {
+    form: 'WechatPayPrivateKey',
+    option: 'payment_setting.wechat_pay_private_key',
+    secret: true,
+  },
+  {
+    form: 'WechatPayApiV3Key',
+    option: 'payment_setting.wechat_pay_api_v3_key',
+    secret: true,
+  },
+  { form: 'WechatPayAppId', option: 'payment_setting.wechat_pay_app_id' },
+  { form: 'WechatPayMchId', option: 'payment_setting.wechat_pay_mch_id' },
+  { form: 'WechatPaySerialNo', option: 'payment_setting.wechat_pay_serial_no' },
+  {
+    form: 'WechatPayPublicKey',
+    option: 'payment_setting.wechat_pay_public_key',
+  },
+  {
+    form: 'WechatPayPublicKeyId',
+    option: 'payment_setting.wechat_pay_public_key_id',
+  },
+  {
+    form: 'WechatPayH5Enabled',
+    option: 'payment_setting.wechat_pay_h5_enabled',
+  },
+  {
+    form: 'WechatPayNotifyUrl',
+    option: 'payment_setting.wechat_pay_notify_url',
+  },
+  { form: 'WechatPayEnabled', option: 'payment_setting.wechat_pay_enabled' },
+]
 
 type PaymentSettingsSectionProps = {
   defaultValues: PaymentBaseFormValues
   waffoDefaultValues: WaffoSettingsValues
   waffoPancakeDefaultValues: WaffoPancakeSettingsValues
-  sub2apiMerchantDefaultValues?: Sub2ApiMerchantSettingsValues
-  sub2apiMerchantSecretConfigured?: boolean
+  alipayDefaultValues?: AlipaySettingsValues
+  alipayPrivateKeyConfigured?: boolean
+  wechatPayDefaultValues?: WechatPaySettingsValues
+  wechatPaySecretConfigured?: WechatPaySecretConfigured
   waffoPancakeProvisionedStoreID?: string
   waffoPancakeProvisionedProductID?: string
   complianceDefaults: PaymentComplianceDefaults
@@ -260,8 +355,10 @@ export function PaymentSettingsSection({
   defaultValues,
   waffoDefaultValues,
   waffoPancakeDefaultValues,
-  sub2apiMerchantDefaultValues,
-  sub2apiMerchantSecretConfigured,
+  alipayDefaultValues,
+  alipayPrivateKeyConfigured,
+  wechatPayDefaultValues,
+  wechatPaySecretConfigured,
   waffoPancakeProvisionedStoreID,
   waffoPancakeProvisionedProductID,
   complianceDefaults,
@@ -274,13 +371,15 @@ export function PaymentSettingsSection({
       ...defaultValues,
       ...waffoDefaultValues,
       ...waffoPancakeDefaultValues,
-      ...(sub2apiMerchantDefaultValues ?? DEFAULT_SUB2API_MERCHANT_VALUES),
+      ...(alipayDefaultValues ?? DEFAULT_ALIPAY_VALUES),
+      ...(wechatPayDefaultValues ?? DEFAULT_WECHAT_PAY_VALUES),
     }),
     [
       defaultValues,
       waffoDefaultValues,
       waffoPancakeDefaultValues,
-      sub2apiMerchantDefaultValues,
+      alipayDefaultValues,
+      wechatPayDefaultValues,
     ]
   )
   const initialRef = React.useRef(initialFormValues)
@@ -455,10 +554,23 @@ export function PaymentSettingsSection({
     [setPaymentValue]
   )
 
-  const setSub2ApiMerchantValue = React.useCallback(
-    <K extends keyof Sub2ApiMerchantSettingsValues>(
+  const setAlipayValue = React.useCallback(
+    <K extends keyof AlipaySettingsValues>(
       key: K,
-      value: Sub2ApiMerchantSettingsValues[K]
+      value: AlipaySettingsValues[K]
+    ) => {
+      setPaymentValue(
+        key as keyof PaymentFormValues,
+        value as PaymentFormValues[keyof PaymentFormValues]
+      )
+    },
+    [setPaymentValue]
+  )
+
+  const setWechatPayValue = React.useCallback(
+    <K extends keyof WechatPaySettingsValues>(
+      key: K,
+      value: WechatPaySettingsValues[K]
     ) => {
       setPaymentValue(
         key as keyof PaymentFormValues,
@@ -524,17 +636,6 @@ export function PaymentSettingsSection({
       WaffoPancakeReturnURL: removeTrailingSlash(
         values.WaffoPancakeReturnURL.trim()
       ),
-      Sub2ApiMerchantEnabled: values.Sub2ApiMerchantEnabled,
-      Sub2ApiMerchantBaseURL: removeTrailingSlash(
-        values.Sub2ApiMerchantBaseURL.trim()
-      ),
-      Sub2ApiMerchantID: values.Sub2ApiMerchantID.trim(),
-      Sub2ApiMerchantSecret: values.Sub2ApiMerchantSecret.trim(),
-      Sub2ApiMerchantAlipay: values.Sub2ApiMerchantAlipay,
-      Sub2ApiMerchantWxpay: values.Sub2ApiMerchantWxpay,
-      Sub2ApiMerchantMinTopUp: values.Sub2ApiMerchantMinTopUp,
-      Sub2ApiMerchantNotifyURL: values.Sub2ApiMerchantNotifyURL.trim(),
-      Sub2ApiMerchantReturnURL: values.Sub2ApiMerchantReturnURL.trim(),
     }
 
     const initial = {
@@ -585,19 +686,6 @@ export function PaymentSettingsSection({
       WaffoPancakeReturnURL: removeTrailingSlash(
         initialRef.current.WaffoPancakeReturnURL.trim()
       ),
-      Sub2ApiMerchantEnabled: initialRef.current.Sub2ApiMerchantEnabled,
-      Sub2ApiMerchantBaseURL: removeTrailingSlash(
-        initialRef.current.Sub2ApiMerchantBaseURL.trim()
-      ),
-      Sub2ApiMerchantID: initialRef.current.Sub2ApiMerchantID.trim(),
-      Sub2ApiMerchantSecret: initialRef.current.Sub2ApiMerchantSecret.trim(),
-      Sub2ApiMerchantAlipay: initialRef.current.Sub2ApiMerchantAlipay,
-      Sub2ApiMerchantWxpay: initialRef.current.Sub2ApiMerchantWxpay,
-      Sub2ApiMerchantMinTopUp: initialRef.current.Sub2ApiMerchantMinTopUp,
-      Sub2ApiMerchantNotifyURL:
-        initialRef.current.Sub2ApiMerchantNotifyURL.trim(),
-      Sub2ApiMerchantReturnURL:
-        initialRef.current.Sub2ApiMerchantReturnURL.trim(),
     }
 
     const updates: Array<{ key: string; value: string | number | boolean }> = []
@@ -820,7 +908,20 @@ export function PaymentSettingsSection({
       updates.push({ key: 'WaffoPayMethods', value: sanitized.WaffoPayMethods })
     }
 
-    if (sanitized.Sub2ApiMerchantEnabled) {
+    const alipayCertificatesComplete =
+      values.AlipayAppCert.trim() !== '' &&
+      values.AlipayPublicCert.trim() !== '' &&
+      values.AlipayRootCert.trim() !== ''
+    const wechatPayCredentialsComplete =
+      values.WechatPayAppId.trim() !== '' &&
+      values.WechatPayMchId.trim() !== '' &&
+      values.WechatPaySerialNo.trim() !== '' &&
+      (values.WechatPayPrivateKey.trim() !== '' ||
+        wechatPaySecretConfigured?.privateKey === true) &&
+      (values.WechatPayApiV3Key.trim() !== '' ||
+        wechatPaySecretConfigured?.apiV3Key === true)
+
+    if (values.AlipayEnabled) {
       if (!complianceConfirmed) {
         toast.error(
           t(
@@ -829,88 +930,51 @@ export function PaymentSettingsSection({
         )
         return
       }
+      // Alipay verifies callbacks either with its public key or with the three certificates.
       if (
-        !sanitized.Sub2ApiMerchantBaseURL ||
-        !sanitized.Sub2ApiMerchantID ||
-        (!sanitized.Sub2ApiMerchantSecret && !sub2apiMerchantSecretConfigured)
+        values.AlipayAppId.trim() === '' ||
+        (values.AlipayPrivateKey.trim() === '' &&
+          alipayPrivateKeyConfigured !== true) ||
+        (values.AlipayPublicKey.trim() === '' && !alipayCertificatesComplete)
       ) {
-        toast.error(t('payment.sub2api.missingCredentials'))
-        return
-      }
-      if (!sanitized.Sub2ApiMerchantAlipay && !sanitized.Sub2ApiMerchantWxpay) {
-        toast.error(t('payment.sub2api.noMethodEnabled'))
+        toast.error(t('payment.direct.alipayMissingCredentials'))
         return
       }
     }
 
-    if (sanitized.Sub2ApiMerchantEnabled !== initial.Sub2ApiMerchantEnabled) {
-      updates.push({
-        key: 'payment_setting.sub2api_merchant_enabled',
-        value: sanitized.Sub2ApiMerchantEnabled,
-      })
+    if (values.WechatPayEnabled) {
+      if (!complianceConfirmed) {
+        toast.error(
+          t(
+            'Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them.'
+          )
+        )
+        return
+      }
+      if (!wechatPayCredentialsComplete) {
+        toast.error(t('payment.direct.wechatMissingCredentials'))
+        return
+      }
     }
 
-    if (sanitized.Sub2ApiMerchantBaseURL !== initial.Sub2ApiMerchantBaseURL) {
-      updates.push({
-        key: 'payment_setting.sub2api_merchant_base_url',
-        value: sanitized.Sub2ApiMerchantBaseURL,
-      })
-    }
-
-    if (sanitized.Sub2ApiMerchantID !== initial.Sub2ApiMerchantID) {
-      updates.push({
-        key: 'payment_setting.sub2api_merchant_id',
-        value: sanitized.Sub2ApiMerchantID,
-      })
-    }
-
-    if (
-      sanitized.Sub2ApiMerchantSecret &&
-      sanitized.Sub2ApiMerchantSecret !== initial.Sub2ApiMerchantSecret
-    ) {
-      updates.push({
-        key: 'payment_setting.sub2api_merchant_secret',
-        value: sanitized.Sub2ApiMerchantSecret,
-      })
-    }
-
-    if (sanitized.Sub2ApiMerchantAlipay !== initial.Sub2ApiMerchantAlipay) {
-      updates.push({
-        key: 'payment_setting.sub2api_merchant_alipay_enabled',
-        value: sanitized.Sub2ApiMerchantAlipay,
-      })
-    }
-
-    if (sanitized.Sub2ApiMerchantWxpay !== initial.Sub2ApiMerchantWxpay) {
-      updates.push({
-        key: 'payment_setting.sub2api_merchant_wxpay_enabled',
-        value: sanitized.Sub2ApiMerchantWxpay,
-      })
-    }
-
-    if (sanitized.Sub2ApiMerchantMinTopUp !== initial.Sub2ApiMerchantMinTopUp) {
-      updates.push({
-        key: 'payment_setting.sub2api_merchant_min_topup',
-        value: sanitized.Sub2ApiMerchantMinTopUp,
-      })
-    }
-
-    if (
-      sanitized.Sub2ApiMerchantNotifyURL !== initial.Sub2ApiMerchantNotifyURL
-    ) {
-      updates.push({
-        key: 'payment_setting.sub2api_merchant_notify_url',
-        value: sanitized.Sub2ApiMerchantNotifyURL,
-      })
-    }
-
-    if (
-      sanitized.Sub2ApiMerchantReturnURL !== initial.Sub2ApiMerchantReturnURL
-    ) {
-      updates.push({
-        key: 'payment_setting.sub2api_merchant_return_url',
-        value: sanitized.Sub2ApiMerchantReturnURL,
-      })
+    for (const field of DIRECT_PAY_OPTION_FIELDS) {
+      const value = values[field.form]
+      if (typeof value === 'string') {
+        const trimmed = value.trim()
+        // A secret is never sent back to the console, so an untouched field keeps the stored value.
+        if (trimmed === '' && field.secret) {
+          continue
+        }
+        if (trimmed === String(initialRef.current[field.form] ?? '').trim()) {
+          continue
+        }
+        updates.push({ key: field.option, value: trimmed })
+        continue
+      }
+      if (value === initialRef.current[field.form]) {
+        continue
+      }
+      updates.push({ key: field.option, value })
     }
 
     const hasWaffoPancakeChanges =
@@ -1010,16 +1074,30 @@ export function PaymentSettingsSection({
     WaffoPancakePrivateKey: currentFormValues.WaffoPancakePrivateKey,
     WaffoPancakeReturnURL: currentFormValues.WaffoPancakeReturnURL,
   }
-  const sub2apiMerchantValues: Sub2ApiMerchantSettingsValues = {
-    Sub2ApiMerchantEnabled: currentFormValues.Sub2ApiMerchantEnabled,
-    Sub2ApiMerchantBaseURL: currentFormValues.Sub2ApiMerchantBaseURL,
-    Sub2ApiMerchantID: currentFormValues.Sub2ApiMerchantID,
-    Sub2ApiMerchantSecret: currentFormValues.Sub2ApiMerchantSecret,
-    Sub2ApiMerchantAlipay: currentFormValues.Sub2ApiMerchantAlipay,
-    Sub2ApiMerchantWxpay: currentFormValues.Sub2ApiMerchantWxpay,
-    Sub2ApiMerchantMinTopUp: currentFormValues.Sub2ApiMerchantMinTopUp,
-    Sub2ApiMerchantNotifyURL: currentFormValues.Sub2ApiMerchantNotifyURL,
-    Sub2ApiMerchantReturnURL: currentFormValues.Sub2ApiMerchantReturnURL,
+  const alipayValues: AlipaySettingsValues = {
+    AlipayEnabled: currentFormValues.AlipayEnabled,
+    AlipayAppId: currentFormValues.AlipayAppId,
+    AlipayPrivateKey: currentFormValues.AlipayPrivateKey,
+    AlipayPublicKey: currentFormValues.AlipayPublicKey,
+    AlipayAppCert: currentFormValues.AlipayAppCert,
+    AlipayPublicCert: currentFormValues.AlipayPublicCert,
+    AlipayRootCert: currentFormValues.AlipayRootCert,
+    AlipaySandbox: currentFormValues.AlipaySandbox,
+    AlipayWapEnabled: currentFormValues.AlipayWapEnabled,
+    AlipayNotifyUrl: currentFormValues.AlipayNotifyUrl,
+    AlipayReturnUrl: currentFormValues.AlipayReturnUrl,
+  }
+  const wechatPayValues: WechatPaySettingsValues = {
+    WechatPayEnabled: currentFormValues.WechatPayEnabled,
+    WechatPayAppId: currentFormValues.WechatPayAppId,
+    WechatPayMchId: currentFormValues.WechatPayMchId,
+    WechatPaySerialNo: currentFormValues.WechatPaySerialNo,
+    WechatPayPrivateKey: currentFormValues.WechatPayPrivateKey,
+    WechatPayApiV3Key: currentFormValues.WechatPayApiV3Key,
+    WechatPayPublicKey: currentFormValues.WechatPayPublicKey,
+    WechatPayPublicKeyId: currentFormValues.WechatPayPublicKeyId,
+    WechatPayH5Enabled: currentFormValues.WechatPayH5Enabled,
+    WechatPayNotifyUrl: currentFormValues.WechatPayNotifyUrl,
   }
 
   return (
@@ -1103,11 +1181,10 @@ export function PaymentSettingsSection({
           />
           <Tabs defaultValue='general' className='min-w-0'>
             <div className='overflow-x-auto pb-1'>
-              <TabsList className='grid min-w-[52rem] grid-cols-7'>
+              <TabsList className='grid min-w-[60rem] grid-cols-8'>
                 <TabsTrigger value='general'>{t('General')}</TabsTrigger>
-                <TabsTrigger value='sub2api-merchant'>
-                  {t('payment.sub2api.tabTitle')}
-                </TabsTrigger>
+                <TabsTrigger value='alipay'>{t('Alipay')}</TabsTrigger>
+                <TabsTrigger value='wechat-pay'>{t('WeChat Pay')}</TabsTrigger>
                 <TabsTrigger value='epay'>Epay</TabsTrigger>
                 <TabsTrigger value='stripe'>{t('Stripe')}</TabsTrigger>
                 <TabsTrigger value='creem'>Creem</TabsTrigger>
@@ -1170,6 +1247,32 @@ export function PaymentSettingsSection({
                         </FormControl>
                         <FormDescription>
                           {t('Smallest USD amount users can recharge (Epay)')}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                <div className='grid gap-6 md:grid-cols-2'>
+                  <FormField
+                    control={form.control}
+                    name='DirectPayMinTopUp'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>
+                          {t('payment.direct.minTopUpLabel')}
+                        </FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            step='1'
+                            min={1}
+                            {...safeNumberFieldProps(field)}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t('payment.direct.minTopUpDesc')}
                         </FormDescription>
                         <FormMessage />
                       </FormItem>
@@ -1943,14 +2046,25 @@ export function PaymentSettingsSection({
               />
             </TabsContent>
 
+            <TabsContent value='alipay' className={paymentTabContentClassName}>
+              <AlipaySettingsSection
+                values={alipayValues}
+                privateKeyConfigured={alipayPrivateKeyConfigured === true}
+                onValueChange={setAlipayValue}
+              />
+            </TabsContent>
+
             <TabsContent
-              value='sub2api-merchant'
+              value='wechat-pay'
               className={paymentTabContentClassName}
             >
-              <Sub2ApiMerchantSettingsSection
-                values={sub2apiMerchantValues}
-                secretConfigured={sub2apiMerchantSecretConfigured}
-                onValueChange={setSub2ApiMerchantValue}
+              <WechatPaySettingsSection
+                values={wechatPayValues}
+                secretConfigured={{
+                  privateKey: wechatPaySecretConfigured?.privateKey === true,
+                  apiV3Key: wechatPaySecretConfigured?.apiV3Key === true,
+                }}
+                onValueChange={setWechatPayValue}
               />
             </TabsContent>
           </Tabs>

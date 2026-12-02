@@ -25,7 +25,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import {
   calculateAmount,
   calculateStripeAmount,
-  calculateSub2ApiMerchantAmount,
+  calculateDirectPayAmount,
   calculateWaffoAmount,
   calculateWaffoPancakeAmount,
   requestPayment,
@@ -34,7 +34,7 @@ import {
 } from '../api'
 import {
   isStripePayment,
-  isSub2ApiMerchantPayment,
+  isDirectPayPayment,
   isWaffoPayment,
   isWaffoPancakePayment,
   submitPaymentForm,
@@ -52,7 +52,7 @@ export interface PaymentAmountCalculators {
   stripe: AmountCalculator
   waffo: AmountCalculator
   waffoPancake: AmountCalculator
-  sub2apiMerchant?: AmountCalculator
+  directPay?: AmountCalculator
 }
 
 const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
@@ -60,7 +60,7 @@ const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
   stripe: calculateStripeAmount,
   waffo: calculateWaffoAmount,
   waffoPancake: calculateWaffoPancakeAmount,
-  sub2apiMerchant: calculateSub2ApiMerchantAmount,
+  directPay: calculateDirectPayAmount,
 }
 
 export async function requestPaymentAmount(
@@ -75,11 +75,8 @@ export async function requestPaymentAmount(
     calculator = calculators.waffo
   } else if (isWaffoPancakePayment(paymentType)) {
     calculator = calculators.waffoPancake
-  } else if (
-    isSub2ApiMerchantPayment(paymentType) &&
-    calculators.sub2apiMerchant
-  ) {
-    calculator = calculators.sub2apiMerchant
+  } else if (isDirectPayPayment(paymentType) && calculators.directPay) {
+    calculator = calculators.directPay
   }
 
   const response = await calculator({ amount: topupAmount })

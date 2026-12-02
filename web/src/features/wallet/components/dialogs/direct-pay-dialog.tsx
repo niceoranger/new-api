@@ -33,13 +33,13 @@ import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatLocalCurrencyAmount } from '@/lib/currency'
 
-import { getSub2ApiMerchantOrderStatus } from '../../api'
+import { getDirectPayOrderStatus } from '../../api'
 import { PAYMENT_TYPES } from '../../constants'
 import { getPaymentIcon } from '../../lib'
-import type { Sub2ApiMerchantOrder } from '../../types'
+import type { DirectPayOrder } from '../../types'
 
-interface Sub2ApiMerchantPayDialogProps {
-  order: Sub2ApiMerchantOrder | null
+interface DirectPayDialogProps {
+  order: DirectPayOrder | null
   onClose: () => void
   onPaid: () => void
 }
@@ -57,7 +57,7 @@ function getSafeHttpUrl(raw: string | undefined): string {
   return ''
 }
 
-export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
+export function DirectPayDialog(props: DirectPayDialogProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [status, setStatus] = useState<'pending' | 'success' | 'expired'>(
@@ -73,7 +73,7 @@ export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
   const order = props.order
   const tradeNo = order?.trade_no ?? ''
   const open = !!order
-  const isAlipay = order?.payment_method === PAYMENT_TYPES.SUB2API_ALIPAY
+  const isAlipay = order?.payment_method === PAYMENT_TYPES.ALIPAY_DIRECT
   const safePayUrl = getSafeHttpUrl(order?.pay_url)
   const qrValue = order?.qr_code || safePayUrl
 
@@ -83,24 +83,24 @@ export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
       inFlightRef.current = true
       try {
         if (manual) setChecking(true)
-        const res = await getSub2ApiMerchantOrderStatus(tradeNo)
+        const res = await getDirectPayOrderStatus(tradeNo)
         const nextStatus = res.data?.status
         if (nextStatus === 'success') {
           if (!settledRef.current) {
             settledRef.current = true
             setStatus('success')
-            toast.success(t('payment.sub2api.paySuccess'))
+            toast.success(t('payment.direct.paySuccess'))
             onPaidRef.current()
           }
         } else if (nextStatus === 'expired') {
           settledRef.current = true
           setStatus('expired')
         } else if (manual) {
-          toast.info(t('payment.sub2api.stillPending'))
+          toast.info(t('payment.direct.stillPending'))
         }
       } catch {
         if (manual) {
-          toast.error(t('payment.sub2api.queryFailed'))
+          toast.error(t('payment.direct.queryFailed'))
         }
       } finally {
         inFlightRef.current = false
@@ -141,7 +141,7 @@ export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
         <div className='flex flex-col items-center gap-2 py-6 text-center'>
           <CheckCircle2 className='h-12 w-12 text-emerald-500' />
           <p className='text-base font-medium'>
-            {t('payment.sub2api.paySuccess')}
+            {t('payment.direct.paySuccess')}
           </p>
         </div>
       )
@@ -151,7 +151,7 @@ export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
         <div className='flex flex-col items-center gap-2 py-6 text-center'>
           <XCircle className='text-destructive h-12 w-12' />
           <p className='text-base font-medium'>
-            {t('payment.sub2api.orderExpired')}
+            {t('payment.direct.orderExpired')}
           </p>
         </div>
       )
@@ -169,7 +169,7 @@ export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
           </div>
         ) : (
           <p className='text-muted-foreground py-4 text-center text-sm'>
-            {t('payment.sub2api.missingPayTarget')}
+            {t('payment.direct.missingPayTarget')}
           </p>
         )}
 
@@ -183,13 +183,13 @@ export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
             }}
           >
             <ExternalLink className='mr-1.5 h-3.5 w-3.5' />
-            {t('payment.sub2api.openPayUrl')}
+            {t('payment.direct.openPayUrl')}
           </Button>
         ) : null}
 
         <div className='text-muted-foreground flex items-center gap-2 text-xs'>
           <Loader2 className='h-3.5 w-3.5 animate-spin' />
-          <span>{t('payment.sub2api.pollingHint')}</span>
+          <span>{t('payment.direct.pollingHint')}</span>
         </div>
       </>
     )
@@ -203,13 +203,13 @@ export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
       }}
       title={
         isAlipay
-          ? t('payment.sub2api.alipayPayTitle')
-          : t('payment.sub2api.wxpayPayTitle')
+          ? t('payment.direct.alipayPayTitle')
+          : t('payment.direct.wxpayPayTitle')
       }
       description={
         isAlipay
-          ? t('payment.sub2api.scanAlipayHint')
-          : t('payment.sub2api.scanWxpayHint')
+          ? t('payment.direct.scanAlipayHint')
+          : t('payment.direct.scanWxpayHint')
       }
       contentClassName='max-sm:w-[calc(100vw-1.5rem)] sm:max-w-md'
       titleClassName='text-lg font-semibold'
@@ -229,7 +229,7 @@ export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
               ) : (
                 <RefreshCw className='mr-2 h-4 w-4' />
               )}
-              {t('payment.sub2api.checkNow')}
+              {t('payment.direct.checkNow')}
             </Button>
           )}
           <Button type='button' onClick={props.onClose}>
@@ -256,12 +256,12 @@ export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
 
           <div className='bg-muted/40 text-muted-foreground w-full space-y-1 rounded-lg px-3 py-2 text-xs'>
             <div className='flex items-center justify-between gap-2'>
-              <span>{t('payment.sub2api.orderNo')}</span>
+              <span>{t('payment.direct.orderNo')}</span>
               <span className='font-mono text-[11px]'>{order.trade_no}</span>
             </div>
             {formattedExpiry && status === 'pending' && (
               <div className='flex items-center justify-between gap-2'>
-                <span>{t('payment.sub2api.expiresAt')}</span>
+                <span>{t('payment.direct.expiresAt')}</span>
                 <span>{formattedExpiry}</span>
               </div>
             )}

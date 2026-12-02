@@ -25,7 +25,7 @@ import {
   dispatchSelectedPayment,
   getMinTopupForMethod,
   isStripePayment,
-  isSub2ApiMerchantPayment,
+  isDirectPayPayment,
   isWaffoPayment,
   isWaffoPancakePayment,
 } from './payment'
@@ -37,9 +37,9 @@ describe('payment type classification', () => {
     expect(isWaffoPancakePayment(PAYMENT_TYPES.WAFFO_PANCAKE)).toBe(true)
     expect(isWaffoPancakePayment(PAYMENT_TYPES.WAFFO)).toBe(false)
     expect(isStripePayment(PAYMENT_TYPES.STRIPE)).toBe(true)
-    expect(isSub2ApiMerchantPayment(PAYMENT_TYPES.SUB2API_ALIPAY)).toBe(true)
-    expect(isSub2ApiMerchantPayment(PAYMENT_TYPES.SUB2API_WXPAY)).toBe(true)
-    expect(isSub2ApiMerchantPayment(PAYMENT_TYPES.ALIPAY)).toBe(false)
+    expect(isDirectPayPayment(PAYMENT_TYPES.ALIPAY_DIRECT)).toBe(true)
+    expect(isDirectPayPayment(PAYMENT_TYPES.WXPAY_DIRECT)).toBe(true)
+    expect(isDirectPayPayment(PAYMENT_TYPES.ALIPAY)).toBe(false)
   })
 })
 
@@ -90,10 +90,10 @@ describe('payment dispatch', () => {
     expect(called).toBe(false)
   })
 
-  test('dispatches Sub2API merchant payment methods to dedicated processor', async () => {
+  test('dispatches official gateway payment methods to dedicated processor', async () => {
     const calls: string[] = []
     const success = await dispatchSelectedPayment(
-      { name: '支付宝', type: PAYMENT_TYPES.SUB2API_ALIPAY },
+      { name: '支付宝', type: PAYMENT_TYPES.ALIPAY_DIRECT },
       50,
       null,
       {
@@ -103,15 +103,15 @@ describe('payment dispatch', () => {
         },
         waffo: async () => false,
         waffoPancake: async () => false,
-        sub2apiMerchant: async (amount, paymentType) => {
-          calls.push(`sub2api:${amount}:${paymentType}`)
+        directPay: async (amount, paymentType) => {
+          calls.push(`direct:${amount}:${paymentType}`)
           return true
         },
       }
     )
 
     expect(success).toBe(true)
-    expect(calls).toEqual(['sub2api:50:sub2api_alipay'])
+    expect(calls).toEqual(['direct:50:alipay_direct'])
   })
 })
 
@@ -121,8 +121,8 @@ describe('payment method helpers', () => {
       enable_online_topup: true,
       min_topup: 10,
       stripe_min_topup: 20,
-      enable_sub2api_merchant_topup: true,
-      sub2api_merchant_min_topup: 5,
+      enable_direct_pay_topup: true,
+      direct_pay_min_topup: 5,
       waffo_min_topup: 15,
       waffo_pancake_min_topup: 25,
     } as TopupInfo
@@ -130,7 +130,7 @@ describe('payment method helpers', () => {
     expect(
       getMinTopupForMethod(info, {
         name: 'Alipay',
-        type: PAYMENT_TYPES.SUB2API_ALIPAY,
+        type: PAYMENT_TYPES.ALIPAY_DIRECT,
       })
     ).toBe(5)
     expect(
@@ -142,15 +142,15 @@ describe('payment method helpers', () => {
     expect(
       getMinTopupForMethod(info, {
         name: 'Custom',
-        type: PAYMENT_TYPES.SUB2API_WXPAY,
+        type: PAYMENT_TYPES.WXPAY_DIRECT,
         min_topup: 8,
       })
     ).toBe(8)
   })
 
-  test('maps sub2api and newer payment methods to display labels', () => {
-    expect(getPaymentMethodName('sub2api_alipay')).toBe('Alipay')
-    expect(getPaymentMethodName('sub2api_wxpay')).toBe('WeChat Pay')
+  test('maps official gateway and newer payment methods to display labels', () => {
+    expect(getPaymentMethodName('alipay_direct')).toBe('Alipay')
+    expect(getPaymentMethodName('wxpay_direct')).toBe('WeChat Pay')
     expect(getPaymentMethodName('waffo_pancake')).toBe('Waffo Pancake')
     expect(getPaymentMethodName('balance')).toBe('Balance')
   })

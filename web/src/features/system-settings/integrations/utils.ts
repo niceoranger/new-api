@@ -56,7 +56,7 @@ function extractErrorPosition(
     const lines = jsonString.substring(0, position).split('\n')
     return {
       line: lines.length,
-      column: lines[lines.length - 1].length + 1,
+      column: (lines.at(-1) ?? '').length + 1,
     }
   }
 
@@ -125,4 +125,9 @@ export function getJsonError(
   } catch (error) {
     return formatJsonError(error, trimmed)
   }
+}
+
+/** The public callback path of an official payment gateway on this site. */
+export function directPayNotifyPath(gateway: 'alipay' | 'wechat') {
+  return `/api/user/direct-pay/notify/${gateway}`
 }

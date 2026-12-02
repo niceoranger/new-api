@@ -323,16 +323,28 @@ export type BillingSettings = {
   'payment_setting.compliance_confirmed_at': number
   'payment_setting.compliance_confirmed_by': number
   'payment_setting.compliance_confirmed_ip': string
-  'payment_setting.sub2api_merchant_enabled': boolean
-  'payment_setting.sub2api_merchant_base_url': string
-  'payment_setting.sub2api_merchant_id': string
-  'payment_setting.sub2api_merchant_secret': string
-  'payment_setting.sub2api_merchant_secret_configured': boolean
-  'payment_setting.sub2api_merchant_alipay_enabled': boolean
-  'payment_setting.sub2api_merchant_wxpay_enabled': boolean
-  'payment_setting.sub2api_merchant_min_topup': number
-  'payment_setting.sub2api_merchant_notify_url': string
-  'payment_setting.sub2api_merchant_return_url': string
+  'payment_setting.direct_pay_min_topup': number
+  'payment_setting.alipay_enabled': boolean
+  'payment_setting.alipay_app_id': string
+  'payment_setting.alipay_private_key_configured': boolean
+  'payment_setting.alipay_public_key': string
+  'payment_setting.alipay_app_cert': string
+  'payment_setting.alipay_public_cert': string
+  'payment_setting.alipay_root_cert': string
+  'payment_setting.alipay_sandbox': boolean
+  'payment_setting.alipay_wap_enabled': boolean
+  'payment_setting.alipay_notify_url': string
+  'payment_setting.alipay_return_url': string
+  'payment_setting.wechat_pay_enabled': boolean
+  'payment_setting.wechat_pay_app_id': string
+  'payment_setting.wechat_pay_mch_id': string
+  'payment_setting.wechat_pay_serial_no': string
+  'payment_setting.wechat_pay_private_key_configured': boolean
+  'payment_setting.wechat_pay_api_v3_key_configured': boolean
+  'payment_setting.wechat_pay_public_key': string
+  'payment_setting.wechat_pay_public_key_id': string
+  'payment_setting.wechat_pay_h5_enabled': boolean
+  'payment_setting.wechat_pay_notify_url': string
   StripeApiSecret: string
   StripeWebhookSecret: string
   StripePriceId: string

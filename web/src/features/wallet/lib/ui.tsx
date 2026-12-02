@@ -99,7 +99,7 @@ export function getPaymentIcon(
 
   switch (paymentType) {
     case PAYMENT_TYPES.ALIPAY:
-    case PAYMENT_TYPES.SUB2API_ALIPAY:
+    case PAYMENT_TYPES.ALIPAY_DIRECT:
       return (
         <IconAlipay
           className={className}
@@ -107,7 +107,7 @@ export function getPaymentIcon(
         />
       )
     case PAYMENT_TYPES.WECHAT:
-    case PAYMENT_TYPES.SUB2API_WXPAY:
+    case PAYMENT_TYPES.WXPAY_DIRECT:
       return (
         <IconWeChat
           className={className}

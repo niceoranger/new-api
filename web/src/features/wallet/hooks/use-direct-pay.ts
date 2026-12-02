@@ -21,26 +21,24 @@ import { useCallback, useState } from 'react'
 
 import { handleServerError } from '@/lib/handle-server-error'
 
-import { isApiSuccess, requestSub2ApiMerchantPayment } from '../api'
-import type { Sub2ApiMerchantOrder } from '../types'
+import { isApiSuccess, requestDirectPayPayment } from '../api'
+import type { DirectPayOrder } from '../types'
 
 function isMobileBrowser(): boolean {
   if (typeof navigator === 'undefined') return false
   return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
 }
 
-export function useSub2ApiMerchantPayment() {
+export function useDirectPayPayment() {
   const [processing, setProcessing] = useState(false)
-  const [activeOrder, setActiveOrder] = useState<Sub2ApiMerchantOrder | null>(
-    null
-  )
+  const [activeOrder, setActiveOrder] = useState<DirectPayOrder | null>(null)
 
-  const processSub2ApiMerchantPayment = useCallback(
+  const processDirectPayPayment = useCallback(
     async (topupAmount: number, paymentType: string) => {
       try {
         setProcessing(true)
         const amount = Math.floor(topupAmount)
-        const response = await requestSub2ApiMerchantPayment({
+        const response = await requestDirectPayPayment({
           amount,
           payment_method: paymentType,
           is_mobile: isMobileBrowser(),
@@ -70,7 +68,7 @@ export function useSub2ApiMerchantPayment() {
   return {
     processing,
     activeOrder,
-    processSub2ApiMerchantPayment,
+    processDirectPayPayment,
     clearActiveOrder,
   }
 }

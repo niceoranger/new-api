@@ -132,7 +132,7 @@ export function RechargeFormCard({
 
   const hasConfigurableTopup =
     topupInfo?.enable_online_topup ||
-    topupInfo?.enable_sub2api_merchant_topup ||
+    topupInfo?.enable_direct_pay_topup ||
     topupInfo?.enable_stripe_topup ||
     enableWaffoTopup ||
     enableWaffoPancakeTopup

@@ -38,10 +38,10 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getUserProfile } from '@/features/profile/api'
 import {
-  getSub2ApiMerchantOrderStatus,
+  getDirectPayOrderStatus,
   getUserBillingHistory,
 } from '@/features/wallet/api'
-import { isSub2ApiMerchantPayment } from '@/features/wallet/lib'
+import { isDirectPayPayment } from '@/features/wallet/lib'
 import { getPaymentMethodName } from '@/features/wallet/lib/billing'
 import type { TopupRecord } from '@/features/wallet/types'
 import { toIntlLocale } from '@/i18n/languages'
@@ -118,8 +118,7 @@ function OrderTable(props: {
         <tbody>
           {props.rows.map((row) => {
             const canSync =
-              row.status === 'pending' &&
-              isSub2ApiMerchantPayment(row.payment_method)
+              row.status === 'pending' && isDirectPayPayment(row.payment_method)
             const syncing = props.syncingTradeNo === row.trade_no
             return (
               <tr
@@ -187,7 +186,7 @@ function OrderTable(props: {
                       ) : (
                         <RefreshCw className='size-3.5' aria-hidden='true' />
                       )}
-                      {t('payment.sub2api.checkNow')}
+                      {t('payment.direct.checkNow')}
                     </Button>
                   ) : (
                     <span className='text-muted-foreground text-xs'>—</span>
@@ -223,12 +222,12 @@ export function Orders() {
   const syncMutation = useMutation({
     mutationFn: async (tradeNo: string) => {
       setSyncingTradeNo(tradeNo)
-      return requireServerSuccess(await getSub2ApiMerchantOrderStatus(tradeNo))
+      return requireServerSuccess(await getDirectPayOrderStatus(tradeNo))
     },
     onSuccess: (res) => {
       const nextStatus = res.data?.status
       if (nextStatus === 'success') {
-        toast.success(t('payment.sub2api.paySuccess'))
+        toast.success(t('payment.direct.paySuccess'))
         void getUserProfile()
           .then((profileRes) => {
             if (profileRes.success && profileRes.data) {
@@ -237,9 +236,9 @@ export function Orders() {
           })
           .catch(() => undefined)
       } else if (nextStatus === 'expired') {
-        toast.info(t('payment.sub2api.orderExpired'))
+        toast.info(t('payment.direct.orderExpired'))
       } else {
-        toast.info(t('payment.sub2api.stillPending'))
+        toast.info(t('payment.direct.stillPending'))
       }
       void queryClient.invalidateQueries({ queryKey: ['orders'] })
     },

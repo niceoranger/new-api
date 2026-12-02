@@ -26,23 +26,26 @@ type TopUp struct {
 }
 
 const (
-	PaymentMethodStripe        = "stripe"
-	PaymentMethodCreem         = "creem"
-	PaymentMethodWaffo         = "waffo"
-	PaymentMethodWaffoPancake  = "waffo_pancake"
-	PaymentMethodSub2ApiAlipay = "sub2api_alipay"
-	PaymentMethodSub2ApiWxpay  = "sub2api_wxpay"
-	PaymentMethodBalance       = "balance"
+	PaymentMethodStripe       = "stripe"
+	PaymentMethodCreem        = "creem"
+	PaymentMethodWaffo        = "waffo"
+	PaymentMethodWaffoPancake = "waffo_pancake"
+	// alipay / wxpay belong to the Epay channel; the official gateways get
+	// their own method names so orders and checkout flows stay distinguishable.
+	PaymentMethodAlipayDirect = "alipay_direct"
+	PaymentMethodWxpayDirect  = "wxpay_direct"
+	PaymentMethodBalance      = "balance"
 )
 
 const (
-	PaymentProviderEpay            = "epay"
-	PaymentProviderStripe          = "stripe"
-	PaymentProviderCreem           = "creem"
-	PaymentProviderWaffo           = "waffo"
-	PaymentProviderWaffoPancake    = "waffo_pancake"
-	PaymentProviderSub2ApiMerchant = "sub2api_merchant"
-	PaymentProviderBalance         = "balance"
+	PaymentProviderEpay         = "epay"
+	PaymentProviderStripe       = "stripe"
+	PaymentProviderCreem        = "creem"
+	PaymentProviderWaffo        = "waffo"
+	PaymentProviderWaffoPancake = "waffo_pancake"
+	PaymentProviderAlipay       = "alipay"
+	PaymentProviderWechatPay    = "wechatpay"
+	PaymentProviderBalance      = "balance"
 )
 
 var (
@@ -236,12 +239,16 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 	return false, nil
 }
 
-// RechargeSub2ApiMerchant atomically fulfills a Sub2API Merchant payment order
+// RechargeDirectPay atomically fulfills an Alipay / WeChat Pay direct order
 // inside a row-locked transaction so concurrent webhooks and status polling
-// never credit a user more than once.
-func RechargeSub2ApiMerchant(tradeNo string, callerIp string) (alreadyDone bool, err error) {
+// never credit a user more than once. The order must belong to expectedProvider,
+// so a callback from one gateway can never settle the other gateway's order.
+func RechargeDirectPay(tradeNo string, expectedPaymentProvider string, callerIp string) (alreadyDone bool, err error) {
 	if tradeNo == "" {
 		return false, errors.New("payment order number not provided")
+	}
+	if expectedPaymentProvider != PaymentProviderAlipay && expectedPaymentProvider != PaymentProviderWechatPay {
+		return false, ErrPaymentMethodMismatch
 	}
 
 	refCol := "`trade_no`"
@@ -255,7 +262,7 @@ func RechargeSub2ApiMerchant(tradeNo string, callerIp string) (alreadyDone bool,
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
 			return ErrTopUpNotFound
 		}
-		if topUp.PaymentProvider != PaymentProviderSub2ApiMerchant {
+		if topUp.PaymentProvider != expectedPaymentProvider {
 			return ErrPaymentMethodMismatch
 		}
 		if topUp.Status == common.TopUpStatusSuccess {
@@ -281,17 +288,17 @@ func RechargeSub2ApiMerchant(tradeNo string, callerIp string) (alreadyDone bool,
 	})
 	if err != nil {
 		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) {
-			common.SysError(common.LogText("sub2api merchant topup failed: %s", err.Error()))
+			common.SysError(common.LogText("direct pay topup failed provider=%s: %s", expectedPaymentProvider, err.Error()))
 		}
 		return false, err
 	}
 	if alreadyDone {
 		return true, nil
 	}
-	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("sub2api merchant topup"))
+	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("direct pay topup"))
 
-	common.SysLog(common.LogText("Sub2API Merchant top-up succeeded trade_no=%s user_id=%d quota_to_add=%d money=%.2f", topUp.TradeNo, topUp.UserId, quotaToAdd, topUp.Money))
-	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", topUp.Money)}), callerIp, topUp.PaymentMethod, PaymentProviderSub2ApiMerchant)
+	common.SysLog(common.LogText("Direct pay top-up succeeded provider=%s trade_no=%s user_id=%d quota_to_add=%d money=%.2f", expectedPaymentProvider, topUp.TradeNo, topUp.UserId, quotaToAdd, topUp.Money))
+	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", topUp.Money)}), callerIp, topUp.PaymentMethod, expectedPaymentProvider)
 	return false, nil
 }
 
