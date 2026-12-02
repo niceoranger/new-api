@@ -28,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // LotteryPrize is one possible outcome of the daily draw. Quota is expressed in
@@ -95,10 +96,18 @@ func lotteryToday() string {
 type LotteryRecord struct {
 	Id         int    `json:"id" gorm:"primaryKey"`
 	UserId     int    `json:"user_id" gorm:"index:idx_lottery_user_date,unique"`
-	DrawDate   string `json:"draw_date" gorm:"type:varchar(10);index:idx_lottery_user_date,unique"`
+	DrawDate   string `json:"draw_date" gorm:"type:varchar(10);index:idx_lottery_user_date,unique;index:idx_lottery_draw_date"`
 	PrizeLabel string `json:"prize_label" gorm:"type:varchar(64)"`
 	PrizeQuota int    `json:"prize_quota"`
 	CreatedAt  int64  `json:"created_at" gorm:"bigint"`
+}
+
+// LotteryBudget tracks the quota paid out per draw date. The row is locked
+// inside the draw transaction, so concurrent draws on different instances
+// cannot jointly exceed the configured daily budget.
+type LotteryBudget struct {
+	DrawDate   string `json:"draw_date" gorm:"primaryKey;type:varchar(10)"`
+	SpentQuota int64  `json:"spent_quota" gorm:"not null;default:0"`
 }
 
 func isDuplicateKeyError(err error) bool {
@@ -133,23 +142,6 @@ func DrawLottery(userId int) (*LotteryRecord, error) {
 
 	prize := pickLotteryPrize(GetLotteryPrizes())
 	budget := operation_setting.GetLotterySetting().DailyBudgetQuota
-	if budget > 0 {
-		var spent int64
-		if err := DB.Model(&LotteryRecord{}).
-			Where("draw_date = ?", today).
-			Select("COALESCE(SUM(prize_quota), 0)").
-			Scan(&spent).Error; err != nil {
-			return nil, err
-		}
-		if spent >= int64(budget) {
-			return nil, ErrLotteryBudgetExceeded
-		}
-		if spent+int64(prize.Quota) > int64(budget) {
-			// The picked prize would overshoot the remaining budget; consume the
-			// attempt with the zero-quota outcome instead of exceeding the cap.
-			prize = LotteryPrize{Label: "lottery.prize.thanks", Quota: 0}
-		}
-	}
 
 	record := &LotteryRecord{
 		UserId:     userId,
@@ -159,21 +151,30 @@ func DrawLottery(userId int) (*LotteryRecord, error) {
 		CreatedAt:  time.Now().Unix(),
 	}
 
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		if err := DB.Create(record).Error; err != nil {
-			if isDuplicateKeyError(err) {
-				return nil, ErrLotteryAlreadyDrawn
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if budget > 0 {
+			// Make sure the day's budget row exists, then lock it for the rest
+			// of the transaction. MySQL/PostgreSQL get a row lock; SQLite
+			// serializes writers at the database level.
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).
+				Create(&LotteryBudget{DrawDate: today}).Error; err != nil {
+				return err
 			}
-			return nil, err
-		}
-		if prize.Quota > 0 {
-			if err := IncreaseUserQuota(userId, prize.Quota, true); err != nil {
-				DB.Delete(record)
-				return nil, err
+			var daily LotteryBudget
+			if err := lockForUpdate(tx).Where("draw_date = ?", today).First(&daily).Error; err != nil {
+				return err
 			}
-		}
-	} else {
-		err := DB.Transaction(func(tx *gorm.DB) error {
+			if daily.SpentQuota >= int64(budget) {
+				return ErrLotteryBudgetExceeded
+			}
+			if daily.SpentQuota+int64(prize.Quota) > int64(budget) {
+				// The picked prize would overshoot the remaining budget; consume
+				// the attempt with the zero-quota outcome instead of exceeding
+				// the cap.
+				prize = LotteryPrize{Label: "lottery.prize.thanks", Quota: 0}
+				record.PrizeLabel = prize.Label
+				record.PrizeQuota = prize.Quota
+			}
 			if err := tx.Create(record).Error; err != nil {
 				if isDuplicateKeyError(err) {
 					return ErrLotteryAlreadyDrawn
@@ -181,16 +182,31 @@ func DrawLottery(userId int) (*LotteryRecord, error) {
 				return err
 			}
 			if prize.Quota > 0 {
+				if err := tx.Model(&LotteryBudget{}).
+					Where("draw_date = ?", today).
+					Update("spent_quota", gorm.Expr("spent_quota + ?", prize.Quota)).Error; err != nil {
+					return err
+				}
 				return creditTopUpQuota(tx, userId, prize.Quota, nil)
 			}
 			return nil
-		})
-		if err != nil {
-			return nil, err
+		}
+		if err := tx.Create(record).Error; err != nil {
+			if isDuplicateKeyError(err) {
+				return ErrLotteryAlreadyDrawn
+			}
+			return err
 		}
 		if prize.Quota > 0 {
-			syncCreditUserQuotaCache(userId, prize.Quota, common.LogText("daily lottery"))
+			return creditTopUpQuota(tx, userId, prize.Quota, nil)
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if prize.Quota > 0 {
+		syncCreditUserQuotaCache(userId, prize.Quota, common.LogText("daily lottery"))
 	}
 
 	if prize.Quota > 0 {

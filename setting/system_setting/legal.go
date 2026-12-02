@@ -1,6 +1,10 @@
 package system_setting
 
-import "github.com/QuantumNous/new-api/setting/config"
+import (
+	"strings"
+
+	"github.com/QuantumNous/new-api/setting/config"
+)
 
 // LegalSettings holds the public legal documents and the operator identity shown
 // on the about and legal pages. The default documents are templates: replace
@@ -141,4 +145,45 @@ func init() {
 
 func GetLegalSettings() *LegalSettings {
 	return &defaultLegalSettings
+}
+
+// EffectiveUserAgreement, EffectivePrivacyPolicy and EffectiveRefundPolicy
+// return the document that may be published. The built-in templates contain
+// operator placeholders; a document is withheld until the matching operator
+// fields are filled, instead of going live with visible placeholder text.
+func EffectiveUserAgreement() string {
+	return resolveLegalText(defaultLegalSettings.UserAgreement)
+}
+
+func EffectivePrivacyPolicy() string {
+	return resolveLegalText(defaultLegalSettings.PrivacyPolicy)
+}
+
+func EffectiveRefundPolicy() string {
+	return resolveLegalText(defaultLegalSettings.RefundPolicy)
+}
+
+func resolveLegalText(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	replacements := []struct {
+		placeholder string
+		value       string
+	}{
+		{"【运营主体】", defaultLegalSettings.OperatorName},
+		{"【联系邮箱】", defaultLegalSettings.ContactEmail},
+		{"【ICP备案号】", defaultLegalSettings.ICPLicense},
+	}
+	for _, replacement := range replacements {
+		if !strings.Contains(text, replacement.placeholder) {
+			continue
+		}
+		if strings.TrimSpace(replacement.value) == "" {
+			return ""
+		}
+		text = strings.ReplaceAll(text, replacement.placeholder, strings.TrimSpace(replacement.value))
+	}
+	return text
 }

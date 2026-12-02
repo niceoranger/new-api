@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/bytedance/gopkg/util/gopool"
 )
 
 // NotifyChannelWatchers sends a channel notice (a channel disabled or enabled
@@ -24,7 +25,7 @@ func NotifyChannelWatchers(notifyType string, render func(lang string) (subject 
 			return *setting.ChannelNotifyEnabled
 		}
 		return role == common.RoleRootUser
-	}, render)
+	}, render, false)
 }
 
 // NotifyUpstreamModelUpdateWatchers sends the upstream model update notice to
@@ -33,28 +34,37 @@ func NotifyChannelWatchers(notifyType string, render func(lang string) (subject 
 func NotifyUpstreamModelUpdateWatchers(render func(lang string) (subject string, content string)) {
 	sentCount := notifyAdmins(dto.NotifyTypeChannelUpdate, func(_ int, setting dto.UserSetting) bool {
 		return setting.UpstreamModelUpdateNotifyEnabled
-	}, render)
+	}, render, false)
 	common.SysLog(common.LogText("upstream model update notifications sent: %d", sentCount))
 }
 
-// NotifyInvoiceAdmins sends a new invoice request to every administrator.
-func NotifyInvoiceAdmins(render func(lang string) (subject string, content string)) int {
-	return notifyAdmins(dto.NotifyTypeInvoiceUpdate, func(_ int, _ dto.UserSetting) bool {
-		return true
-	}, render)
+// NotifyInvoiceAdmins sends a new invoice request to every administrator. It
+// runs in the background so a slow SMTP server or webhook cannot delay the
+// user's request, and it bypasses the per-user notification limit because an
+// operator notice must never be silently dropped.
+func NotifyInvoiceAdmins(render func(lang string) (subject string, content string)) {
+	gopool.Go(func() {
+		notifyAdmins(dto.NotifyTypeInvoiceUpdate, func(_ int, _ dto.UserSetting) bool {
+			return true
+		}, render, false)
+	})
 }
 
 // NotifyTicketAdmins sends a new support ticket or user reply to every
-// administrator.
-func NotifyTicketAdmins(render func(lang string) (subject string, content string)) int {
-	return notifyAdmins(dto.NotifyTypeTicketUpdate, func(_ int, _ dto.UserSetting) bool {
-		return true
-	}, render)
+// administrator. It runs in the background and bypasses the per-user limit for
+// the same reasons as NotifyInvoiceAdmins.
+func NotifyTicketAdmins(render func(lang string) (subject string, content string)) {
+	gopool.Go(func() {
+		notifyAdmins(dto.NotifyTypeTicketUpdate, func(_ int, _ dto.UserSetting) bool {
+			return true
+		}, render, false)
+	})
 }
 
 // notifyAdmins sends a notice to each enabled administrator for whom receives
-// returns true, and returns how many notices it sent.
-func notifyAdmins(notifyType string, receives func(role int, setting dto.UserSetting) bool, render func(lang string) (subject string, content string)) int {
+// returns true, and returns how many notices it sent. enforceLimit applies the
+// per-user notification rate limit; operator notices pass false.
+func notifyAdmins(notifyType string, receives func(role int, setting dto.UserSetting) bool, render func(lang string) (subject string, content string), enforceLimit bool) int {
 	var users []model.User
 	if err := model.DB.
 		Select("id", "email", "role", "status", "setting").
@@ -71,7 +81,7 @@ func notifyAdmins(notifyType string, receives func(role int, setting dto.UserSet
 			continue
 		}
 		subject, content := render(userSetting.Language)
-		if err := NotifyUser(user.Id, user.Email, userSetting, dto.NewNotify(notifyType, subject, content, nil)); err != nil {
+		if err := notifyUser(user.Id, user.Email, userSetting, dto.NewNotify(notifyType, subject, content, nil), enforceLimit); err != nil {
 			common.SysLog(common.LogText("failed to send notice %s to user %d: %s", notifyType, user.Id, err.Error()))
 			continue
 		}
@@ -81,19 +91,25 @@ func notifyAdmins(notifyType string, receives func(role int, setting dto.UserSet
 }
 
 func NotifyUser(userId int, userEmail string, userSetting dto.UserSetting, data dto.Notify) error {
+	return notifyUser(userId, userEmail, userSetting, data, true)
+}
+
+func notifyUser(userId int, userEmail string, userSetting dto.UserSetting, data dto.Notify, enforceLimit bool) error {
 	notifyType := userSetting.NotifyType
 	if notifyType == "" {
 		notifyType = dto.NotifyTypeEmail
 	}
 
 	// Check notification limit
-	canSend, err := CheckNotificationLimit(userId, data.Type)
-	if err != nil {
-		common.SysLog(common.LogText("failed to check notification limit: %s", err.Error()))
-		return err
-	}
-	if !canSend {
-		return fmt.Errorf("notification limit exceeded for user %d with type %s", userId, notifyType)
+	if enforceLimit {
+		canSend, err := CheckNotificationLimit(userId, data.Type)
+		if err != nil {
+			common.SysLog(common.LogText("failed to check notification limit: %s", err.Error()))
+			return err
+		}
+		if !canSend {
+			return fmt.Errorf("notification limit exceeded for user %d with type %s", userId, notifyType)
+		}
 	}
 
 	switch notifyType {

@@ -21,9 +21,11 @@ package model
 import (
 	"errors"
 	"math"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/shopspring/decimal"
@@ -41,6 +43,12 @@ const (
 	InvoiceTypePersonal       = "personal"
 	InvoiceTypeCompanyNormal  = "company_normal"
 	InvoiceTypeCompanySpecial = "company_special"
+)
+
+const (
+	maxInvoiceNoLen           = 128
+	maxInvoiceFileURLLen      = 512
+	maxInvoiceRejectReasonLen = 500
 )
 
 var (
@@ -107,7 +115,8 @@ func IsValidInvoiceType(invoiceType string) bool {
 func computeInvoiceSummary(tx *gorm.DB, userId int, currency string) (*InvoiceSummary, error) {
 	var totalPaid float64
 	if err := tx.Model(&TopUp{}).
-		Where("user_id = ? AND status = ? AND currency = ? AND amount > 0", userId, common.TopUpStatusSuccess, currency).
+		Where("user_id = ? AND status = ? AND currency = ? AND COALESCE(payment_method, '') <> ? AND COALESCE(payment_provider, '') <> ?",
+			userId, common.TopUpStatusSuccess, currency, PaymentMethodBalance, PaymentProviderBalance).
 		Select("COALESCE(SUM(money), 0)").
 		Scan(&totalPaid).Error; err != nil {
 		return nil, err
@@ -147,7 +156,8 @@ func GetUserInvoiceSummaries(userId int) ([]*InvoiceSummary, error) {
 		TotalPaid float64
 	}
 	if err := DB.Model(&TopUp{}).
-		Where("user_id = ? AND status = ? AND amount > 0 AND currency <> ''", userId, common.TopUpStatusSuccess).
+		Where("user_id = ? AND status = ? AND currency <> '' AND COALESCE(payment_method, '') <> ? AND COALESCE(payment_provider, '') <> ?",
+			userId, common.TopUpStatusSuccess, PaymentMethodBalance, PaymentProviderBalance).
 		Select("currency, COALESCE(SUM(money), 0) AS total_paid").
 		Group("currency").
 		Scan(&paidRows).Error; err != nil {
@@ -206,6 +216,15 @@ func migrateInvoiceCurrency() error {
 		return nil
 	}
 	return DB.Exec("UPDATE invoice_requests SET currency = 'CNY' WHERE currency IS NULL OR currency = ''").Error
+}
+
+// migrateInvoiceType backfills requests created before invoice types existed.
+// They were all personal requests.
+func migrateInvoiceType() error {
+	if !DB.Migrator().HasTable(&InvoiceRequest{}) {
+		return nil
+	}
+	return DB.Exec("UPDATE invoice_requests SET invoice_type = ? WHERE invoice_type IS NULL OR invoice_type = ''", InvoiceTypePersonal).Error
 }
 
 func GetUserInvoiceSummary(userId int) ([]*InvoiceSummary, error) {
@@ -337,6 +356,19 @@ func SetInvoiceRequestStatus(id int, status string, invoiceNo string, fileUrl st
 	invoiceNo = strings.TrimSpace(invoiceNo)
 	fileUrl = strings.TrimSpace(fileUrl)
 	rejectReason = strings.TrimSpace(rejectReason)
+	if utf8.RuneCountInString(invoiceNo) > maxInvoiceNoLen ||
+		utf8.RuneCountInString(fileUrl) > maxInvoiceFileURLLen ||
+		utf8.RuneCountInString(rejectReason) > maxInvoiceRejectReasonLen {
+		return nil, common.NewMessage("Input exceeds maximum allowed length")
+	}
+	if fileUrl != "" {
+		// The console renders this value as a link, so only absolute HTTP(S)
+		// addresses are accepted; anything else could inject javascript: or data:.
+		parsed, err := url.Parse(fileUrl)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return nil, common.NewMessage("The invoice file link must be an http(s) URL")
+		}
+	}
 
 	var record InvoiceRequest
 	err := DB.Transaction(func(tx *gorm.DB) error {

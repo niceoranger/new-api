@@ -8245,6 +8245,20 @@
     "Tax number is required for company invoices": "Le numéro fiscal est requis pour les factures d'entreprise",
     "Invoice currency is too long": "La devise de la facture est trop longue",
     "Daily lottery budget has been reached": "Le budget du tirage quotidien est épuisé",
-    "Only a successful top-up can be refunded": "Seule une recharge réussie peut être remboursée"
+    "Only a successful top-up can be refunded": "Seule une recharge réussie peut être remboursée",
+    "Subscription orders cannot be refunded from the top-up list": "Les commandes d'abonnement ne peuvent pas être remboursées depuis la liste des recharges",
+    "The refund would invalidate invoice requests already submitted for this currency": "Ce remboursement invaliderait les demandes de facture déjà soumises pour cette devise",
+    "The invoice file link must be an http(s) URL": "Le lien du fichier de facture doit être une adresse http(s)",
+    "The WeChat Pay notify URL must use https://": "L'URL de notification WeChat Pay doit utiliser https://",
+    "The USD exchange rate is not configured": "Le taux de change USD n'est pas configuré",
+    "Every prize needs a label": "Chaque lot doit avoir un libellé",
+    "Prize quota is out of range": "Le quota du lot est hors limites",
+    "Prize weight must be between 1 and 1000000": "Le poids du lot doit être compris entre 1 et 1000000",
+    "The total prize weight must be greater than 0": "Le poids total des lots doit être supérieur à 0",
+    "Timezone is not a valid IANA timezone": "Le fuseau horaire n'est pas un fuseau IANA valide",
+    "Daily budget is out of range": "Le budget quotidien est hors limites",
+    "Enter both the WeChat Pay public key and its public key ID, or leave both empty.": "Saisissez à la fois la clé publique WeChat Pay et son ID, ou laissez les deux vides.",
+    "The WeChat Pay public key ID must start with PUB_KEY_ID_": "L'ID de la clé publique WeChat Pay doit commencer par PUB_KEY_ID_",
+    "Refund reason": "Motif du remboursement"
   }
 }

@@ -15,6 +15,43 @@ import (
 	"gorm.io/gorm"
 )
 
+// EnsureLogCompositeIndexes creates the composite log indexes outside
+// AutoMigrate, which would otherwise build them while the process starts and
+// can lock a very large logs table. PostgreSQL gets CREATE INDEX CONCURRENTLY;
+// MySQL gets online DDL with a plain CREATE INDEX fallback.
+func EnsureLogCompositeIndexes() {
+	if LOG_DB == nil || common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		return
+	}
+	indexes := []struct {
+		name    string
+		columns string
+	}{
+		{"idx_logs_user_created", "user_id, created_at"},
+		{"idx_logs_channel_created", "channel_id, created_at"},
+	}
+	for _, index := range indexes {
+		if LOG_DB.Migrator().HasIndex(&Log{}, index.name) {
+			continue
+		}
+		var err error
+		switch common.LogDatabaseType() {
+		case common.DatabaseTypePostgreSQL:
+			err = LOG_DB.Exec("CREATE INDEX CONCURRENTLY IF NOT EXISTS " + index.name + " ON logs (" + index.columns + ")").Error
+		case common.DatabaseTypeMySQL:
+			err = LOG_DB.Exec("ALTER TABLE logs ADD INDEX " + index.name + " (" + index.columns + "), ALGORITHM=INPLACE, LOCK=NONE").Error
+			if err != nil {
+				err = LOG_DB.Exec("ALTER TABLE logs ADD INDEX " + index.name + " (" + index.columns + ")").Error
+			}
+		default:
+			err = LOG_DB.Exec("CREATE INDEX IF NOT EXISTS " + index.name + " ON logs (" + index.columns + ")").Error
+		}
+		if err != nil {
+			common.SysError(common.LogText("failed to create log index %s: %s", index.name, err.Error()))
+		}
+	}
+}
+
 func applyExplicitLogTextFilter(tx *gorm.DB, column string, value string) (*gorm.DB, error) {
 	if value == "" {
 		return tx, nil
@@ -57,8 +94,8 @@ func sanitizeClickHouseLikePattern(input string) (string, error) {
 
 type Log struct {
 	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2"`
-	UserId            int    `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1;index:idx_logs_user_created,priority:1"`
-	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type;index:idx_logs_channel_created,priority:2;index:idx_logs_user_created,priority:2"`
+	UserId            int    `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
+	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type"`
 	Type              int    `json:"type" gorm:"index:idx_created_at_type"`
 	Content           string `json:"content"`
 	Username          string `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
@@ -69,7 +106,7 @@ type Log struct {
 	CompletionTokens  int    `json:"completion_tokens" gorm:"default:0"`
 	UseTime           int    `json:"use_time" gorm:"default:0"`
 	IsStream          bool   `json:"is_stream"`
-	ChannelId         int    `json:"channel" gorm:"index;index:idx_logs_channel_created,priority:1"`
+	ChannelId         int    `json:"channel" gorm:"index"`
 	ChannelName       string `json:"channel_name" gorm:"->"`
 	TokenId           int    `json:"token_id" gorm:"default:0;index"`
 	Group             string `json:"group" gorm:"index"`

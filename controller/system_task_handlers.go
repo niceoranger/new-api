@@ -253,57 +253,80 @@ func runPaymentReconcile(ctx context.Context) (map[string]int64, error) {
 	}
 	createdBefore := common.GetTimestamp() - paymentReconcileMinAgeSeconds
 
-	topUps, err := model.ListPendingDirectPayTopUps(createdBefore, paymentReconcileBatchSize)
-	if err != nil {
-		return summary, err
-	}
-	for _, topUp := range topUps {
-		if err := ctx.Err(); err != nil {
+	// Walk every eligible order instead of only the oldest batch. Orders whose
+	// query keeps failing stay pending; the id cursor moves past them so they
+	// cannot starve the rest of the backlog.
+	lastTopUpID := 0
+	for {
+		topUps, err := model.ListPendingDirectPayTopUps(createdBefore, lastTopUpID, paymentReconcileBatchSize)
+		if err != nil {
 			return summary, err
 		}
-		summary["topups_scanned"]++
-		gateway, ok := directPayGatewayByProvider(topUp.PaymentProvider)
-		if !ok || !gateway.configured() {
-			continue
+		if len(topUps) == 0 {
+			break
 		}
-		remote, err := gateway.queryOrder(ctx, topUp.TradeNo)
-		if err != nil {
-			summary["query_failed"]++
-			common.SysLog(common.LogText("payment reconcile query failed provider=%s trade_no=%s error=%q", topUp.PaymentProvider, topUp.TradeNo, err.Error()))
-			continue
+		lastTopUpID = topUps[len(topUps)-1].Id
+		for _, topUp := range topUps {
+			if err := ctx.Err(); err != nil {
+				return summary, err
+			}
+			summary["topups_scanned"]++
+			gateway, ok := directPayGatewayByProvider(topUp.PaymentProvider)
+			if !ok || !gateway.configured() {
+				continue
+			}
+			remote, err := gateway.queryOrder(ctx, topUp.TradeNo)
+			if err != nil {
+				summary["query_failed"]++
+				common.SysLog(common.LogText("payment reconcile query failed provider=%s trade_no=%s error=%q", topUp.PaymentProvider, topUp.TradeNo, err.Error()))
+				continue
+			}
+			switch settleDirectPayTopUp(ctx, gateway, topUp, remote, "") {
+			case common.TopUpStatusSuccess:
+				summary["topups_settled"]++
+			case common.TopUpStatusExpired:
+				summary["topups_expired"]++
+			}
 		}
-		switch settleDirectPayTopUp(ctx, gateway, topUp, remote, "") {
-		case common.TopUpStatusSuccess:
-			summary["topups_settled"]++
-		case common.TopUpStatusExpired:
-			summary["topups_expired"]++
+		if len(topUps) < paymentReconcileBatchSize {
+			break
 		}
 	}
 
-	orders, err := model.ListPendingDirectPaySubscriptionOrders(createdBefore, paymentReconcileBatchSize)
-	if err != nil {
-		return summary, err
-	}
-	for _, order := range orders {
-		if err := ctx.Err(); err != nil {
+	lastSubscriptionID := 0
+	for {
+		orders, err := model.ListPendingDirectPaySubscriptionOrders(createdBefore, lastSubscriptionID, paymentReconcileBatchSize)
+		if err != nil {
 			return summary, err
 		}
-		summary["subscriptions_scanned"]++
-		gateway, ok := directPayGatewayByProvider(order.PaymentProvider)
-		if !ok || !gateway.configured() {
-			continue
+		if len(orders) == 0 {
+			break
 		}
-		remote, err := gateway.queryOrder(ctx, order.TradeNo)
-		if err != nil {
-			summary["query_failed"]++
-			common.SysLog(common.LogText("payment reconcile subscription query failed provider=%s trade_no=%s error=%q", order.PaymentProvider, order.TradeNo, err.Error()))
-			continue
+		lastSubscriptionID = orders[len(orders)-1].Id
+		for _, order := range orders {
+			if err := ctx.Err(); err != nil {
+				return summary, err
+			}
+			summary["subscriptions_scanned"]++
+			gateway, ok := directPayGatewayByProvider(order.PaymentProvider)
+			if !ok || !gateway.configured() {
+				continue
+			}
+			remote, err := gateway.queryOrder(ctx, order.TradeNo)
+			if err != nil {
+				summary["query_failed"]++
+				common.SysLog(common.LogText("payment reconcile subscription query failed provider=%s trade_no=%s error=%q", order.PaymentProvider, order.TradeNo, err.Error()))
+				continue
+			}
+			switch settleDirectPaySubscriptionOrder(ctx, gateway, order, remote, "") {
+			case common.TopUpStatusSuccess:
+				summary["subscriptions_settled"]++
+			case common.TopUpStatusExpired:
+				summary["subscriptions_expired"]++
+			}
 		}
-		switch settleDirectPaySubscriptionOrder(ctx, gateway, order, remote, "") {
-		case common.TopUpStatusSuccess:
-			summary["subscriptions_settled"]++
-		case common.TopUpStatusExpired:
-			summary["subscriptions_expired"]++
+		if len(orders) < paymentReconcileBatchSize {
+			break
 		}
 	}
 	return summary, nil

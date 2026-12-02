@@ -31,7 +31,7 @@ import { toast } from 'sonner'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatLocalCurrencyAmount } from '@/lib/currency'
+import { getSafeHttpUrl } from '@/lib/url'
 
 import { getDirectPayOrderStatus } from '../../api'
 import { PAYMENT_TYPES } from '../../constants'
@@ -42,19 +42,6 @@ interface DirectPayDialogProps {
   order: DirectPayOrder | null
   onClose: () => void
   onPaid: () => void
-}
-
-function getSafeHttpUrl(raw: string | undefined): string {
-  if (!raw) return ''
-  try {
-    const parsed = new URL(raw.trim())
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-      return parsed.toString()
-    }
-  } catch {
-    return ''
-  }
-  return ''
 }
 
 export function DirectPayDialog(props: DirectPayDialogProps) {
@@ -75,7 +62,15 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
   const open = !!order
   const isAlipay = order?.payment_method === PAYMENT_TYPES.ALIPAY_DIRECT
   const safePayUrl = getSafeHttpUrl(order?.pay_url)
-  const qrValue = order?.qr_code || safePayUrl
+  // Only a gateway-generated QR code is a QR payload. A pay URL is a cashier
+  // page (for example WeChat's H5 page), never something to encode as a code.
+  const qrValue = order?.qr_code ?? ''
+  // Direct pay is always charged in CNY by Alipay and WeChat Pay, independent
+  // of the currency the console uses to display wallet quota.
+  const formattedMoney = new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'CNY',
+  }).format(order?.money ?? 0)
 
   const pollStatus = useCallback(
     async (manual: boolean) => {
@@ -121,7 +116,20 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
     const timer = window.setInterval(() => {
       void pollStatus(false)
     }, 3000)
-    return () => window.clearInterval(timer)
+    // The H5 cashier opens in a new tab. Re-check as soon as the user comes
+    // back instead of waiting for the next interval.
+    const resume = () => {
+      if (document.visibilityState === 'visible') {
+        void pollStatus(false)
+      }
+    }
+    document.addEventListener('visibilitychange', resume)
+    window.addEventListener('focus', resume)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', resume)
+      window.removeEventListener('focus', resume)
+    }
   }, [tradeNo, status, pollStatus])
 
   let formattedExpiry: string | null = null
@@ -179,7 +187,7 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
             variant='outline'
             size='sm'
             onClick={() => {
-              window.open(safePayUrl, '_blank', 'noopener,noreferrer')
+              window.open(safePayUrl, '_blank', 'noopener')
             }}
           >
             <ExternalLink className='mr-1.5 h-3.5 w-3.5' />
@@ -242,14 +250,7 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
         <div className='flex flex-col items-center gap-4 py-2'>
           <div className='flex items-center gap-2 text-2xl font-bold tracking-tight'>
             {getPaymentIcon(order.payment_method, 'h-6 w-6')}
-            <span>
-              {formatLocalCurrencyAmount(order.money, {
-                digitsLarge: 2,
-                digitsSmall: 2,
-                abbreviate: false,
-                locale,
-              })}
-            </span>
+            <span>{formattedMoney}</span>
           </div>
 
           {renderStatusContent()}

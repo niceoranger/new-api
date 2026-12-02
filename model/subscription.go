@@ -262,13 +262,15 @@ func GetSubscriptionOrderByTradeNo(tradeNo string) *SubscriptionOrder {
 }
 
 // ListPendingDirectPaySubscriptionOrders returns pending Alipay/WeChat direct-pay
-// subscription orders older than createdBefore, oldest first.
-func ListPendingDirectPaySubscriptionOrders(createdBefore int64, limit int) ([]*SubscriptionOrder, error) {
+// subscription orders older than createdBefore with an id above afterId,
+// oldest first.
+func ListPendingDirectPaySubscriptionOrders(createdBefore int64, afterId int, limit int) ([]*SubscriptionOrder, error) {
 	var orders []*SubscriptionOrder
-	err := DB.Where("status = ? AND payment_provider IN ? AND create_time <= ?",
+	err := DB.Where("status = ? AND payment_provider IN ? AND create_time <= ? AND id > ?",
 		common.TopUpStatusPending,
 		[]string{PaymentProviderAlipay, PaymentProviderWechatPay},
 		createdBefore,
+		afterId,
 	).Order("id asc").Limit(limit).Find(&orders).Error
 	return orders, err
 }
@@ -678,25 +680,31 @@ func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
 		return errors.New("invalid subscription order")
 	}
 	now := common.GetTimestamp()
+	currency := subscriptionTopUpCurrency(order.PaymentProvider)
 	var topup TopUp
 	if err := tx.Where("trade_no = ?", order.TradeNo).First(&topup).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			topup = TopUp{
-				UserId:        order.UserId,
-				Amount:        0,
-				Money:         order.Money,
-				Currency:      "USD",
-				TradeNo:       order.TradeNo,
-				PaymentMethod: order.PaymentMethod,
-				CreateTime:    order.CreateTime,
-				CompleteTime:  now,
-				Status:        common.TopUpStatusSuccess,
+				UserId:          order.UserId,
+				Amount:          0,
+				Money:           order.Money,
+				Currency:        currency,
+				TradeNo:         order.TradeNo,
+				PaymentMethod:   order.PaymentMethod,
+				PaymentProvider: order.PaymentProvider,
+				CreateTime:      order.CreateTime,
+				CompleteTime:    now,
+				Status:          common.TopUpStatusSuccess,
 			}
 			return tx.Create(&topup).Error
 		}
 		return err
 	}
 	topup.Money = order.Money
+	// The mirror order keeps the real payment currency and channel so invoice
+	// summaries group it with the balance top-ups paid through the same gateway.
+	topup.Currency = currency
+	topup.PaymentProvider = order.PaymentProvider
 	if topup.PaymentMethod == "" {
 		topup.PaymentMethod = order.PaymentMethod
 	} else if topup.PaymentMethod != order.PaymentMethod {
@@ -708,6 +716,17 @@ func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
 	topup.CompleteTime = now
 	topup.Status = common.TopUpStatusSuccess
 	return tx.Save(&topup).Error
+}
+
+// subscriptionTopUpCurrency maps a subscription payment channel to the currency
+// the gateway actually charged.
+func subscriptionTopUpCurrency(provider string) string {
+	switch provider {
+	case PaymentProviderAlipay, PaymentProviderWechatPay, PaymentProviderEpay:
+		return "CNY"
+	default:
+		return "USD"
+	}
 }
 
 func ExpireSubscriptionOrder(tradeNo string, expectedPaymentProvider string) error {

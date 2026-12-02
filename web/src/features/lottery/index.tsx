@@ -19,14 +19,17 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Sparkles } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { Turnstile } from '@/components/turnstile'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import { getUserProfile } from '@/features/profile/api'
 import { formatQuota, formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -38,13 +41,29 @@ export function Lottery() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const setUser = useAuthStore((state) => state.auth.setUser)
+  const [turnstileWidgetKey, setTurnstileWidgetKey] = useState(0)
+  const {
+    isTurnstileEnabled,
+    turnstileSiteKey,
+    turnstileToken,
+    setTurnstileToken,
+    validateTurnstile,
+  } = useTurnstile()
+  const resetTurnstile = useCallback(() => {
+    setTurnstileToken('')
+    setTurnstileWidgetKey((current) => current + 1)
+  }, [setTurnstileToken])
+  const clearTurnstileToken = useCallback(
+    () => setTurnstileToken(''),
+    [setTurnstileToken]
+  )
   const query = useQuery({
     queryKey: ['lottery'],
     queryFn: getLotteryStatus,
   })
 
   const drawMutation = useMutation({
-    mutationFn: drawLottery,
+    mutationFn: (token: string) => drawLottery(token),
     onSuccess: (record) => {
       if (record.prize_quota > 0) {
         toast.success(
@@ -60,9 +79,13 @@ export function Lottery() {
       } else {
         toast(t('lottery.prize.thanks'))
       }
+      resetTurnstile()
       void queryClient.invalidateQueries({ queryKey: ['lottery'] })
     },
-    onError: (error) => handleServerError(error),
+    onError: (error) => {
+      resetTurnstile()
+      handleServerError(error)
+    },
   })
 
   const data = query.data
@@ -130,7 +153,10 @@ export function Lottery() {
                   drawMutation.isPending ||
                   data?.drawn_today === true
                 }
-                onClick={() => drawMutation.mutate()}
+                onClick={() => {
+                  if (!validateTurnstile()) return
+                  drawMutation.mutate(turnstileToken)
+                }}
               >
                 <Sparkles className='size-4' aria-hidden='true' />
                 {data?.drawn_today
@@ -138,6 +164,18 @@ export function Lottery() {
                   : t('lottery.drawNow')}
               </Button>
             </div>
+            {isTurnstileEnabled &&
+              lotteryEnabled &&
+              data?.drawn_today !== true && (
+                <div className='mt-4'>
+                  <Turnstile
+                    key={turnstileWidgetKey}
+                    siteKey={turnstileSiteKey}
+                    onVerify={setTurnstileToken}
+                    onExpire={clearTurnstileToken}
+                  />
+                </div>
+              )}
             {data?.today && (
               <p className='text-primary mt-3 text-sm font-medium'>
                 {t('lottery.todayResult', {

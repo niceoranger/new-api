@@ -35,6 +35,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { getSafeHttpUrl } from '@/lib/url'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -256,7 +257,9 @@ export function Invoices() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
+            {rows.map((row) => {
+              const fileUrl = getSafeHttpUrl(row.file_url)
+              return (
               <tr
                 key={row.id}
                 className='border-border/60 border-b last:border-0'
@@ -270,9 +273,16 @@ export function Invoices() {
                   {formatAmount(row.amount, row.currency)}
                 </td>
                 <td className='text-muted-foreground px-4 py-2.5 text-xs'>
-                  {t(`invoices.type.${row.invoice_type}`)}
+                  {t(`invoices.type.${row.invoice_type || 'personal'}`)}
                 </td>
-                <td className='text-foreground px-4 py-2.5'>{row.title}</td>
+                <td className='text-foreground px-4 py-2.5'>
+                  {row.title}
+                  {row.remark ? (
+                    <p className='text-muted-foreground mt-0.5 text-xs font-normal'>
+                      {row.remark}
+                    </p>
+                  ) : null}
+                </td>
                 <td className='text-muted-foreground px-4 py-2.5 font-mono text-xs'>
                   {row.tax_no || '-'}
                 </td>
@@ -280,9 +290,9 @@ export function Invoices() {
                   {row.email || '-'}
                 </td>
                 <td className='text-muted-foreground px-4 py-2.5 text-xs'>
-                  {row.file_url ? (
+                  {fileUrl ? (
                     <a
-                      href={row.file_url}
+                      href={fileUrl}
                       target='_blank'
                       rel='noopener noreferrer'
                       className='text-primary hover:underline'
@@ -337,7 +347,8 @@ export function Invoices() {
                   </div>
                 </td>
               </tr>
-            ))}
+              )
+            })}
           </tbody>
         </table>
       </div>

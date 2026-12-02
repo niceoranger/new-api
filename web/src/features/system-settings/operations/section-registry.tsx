@@ -65,13 +65,11 @@ const OPERATIONS_SECTIONS = [
     build: (settings: OperationsSettings) => (
       <LotterySettingsSection
         defaultValues={{
-          'lottery_setting.enabled':
-            settings['lottery_setting.enabled'] ?? false,
-          'lottery_setting.timezone':
-            settings['lottery_setting.timezone'] ?? 'Asia/Shanghai',
-          'lottery_setting.daily_budget_quota':
+          enabled: settings['lottery_setting.enabled'] ?? false,
+          timezone: settings['lottery_setting.timezone'] ?? 'Asia/Shanghai',
+          daily_budget_quota:
             settings['lottery_setting.daily_budget_quota'] ?? 0,
-          'lottery_setting.prizes': settings['lottery_setting.prizes'] ?? '[]',
+          prizes: settings['lottery_setting.prizes'] ?? '[]',
         }}
       />
     ),

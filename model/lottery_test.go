@@ -11,7 +11,8 @@ import (
 )
 
 func TestLotteryBudgetAndConfiguredTimezone(t *testing.T) {
-	require.NoError(t, DB.AutoMigrate(&LotteryRecord{}))
+	require.NoError(t, DB.AutoMigrate(&LotteryRecord{}, &LotteryBudget{}))
+	DB.Where("draw_date = ?", time.Now().In(time.UTC).Format("2006-01-02")).Delete(&LotteryBudget{})
 
 	setting := operation_setting.GetLotterySetting()
 	original := *setting
@@ -31,6 +32,7 @@ func TestLotteryBudgetAndConfiguredTimezone(t *testing.T) {
 	require.NoError(t, DB.Create(second).Error)
 	t.Cleanup(func() {
 		DB.Where("user_id IN ?", []int{first.Id, second.Id}).Delete(&LotteryRecord{})
+		DB.Where("draw_date = ?", time.Now().In(time.UTC).Format("2006-01-02")).Delete(&LotteryBudget{})
 		DB.Delete(first)
 		DB.Delete(second)
 	})

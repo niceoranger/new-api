@@ -121,9 +121,9 @@ func GetStatus(c *gin.Context) {
 		"passkey_user_verification":   passkeySetting.UserVerification,
 		"passkey_attachment":          passkeySetting.AttachmentPreference,
 		"setup":                       constant.Setup,
-		"user_agreement_enabled":      legalSetting.UserAgreement != "",
-		"privacy_policy_enabled":      legalSetting.PrivacyPolicy != "",
-		"refund_policy_enabled":       legalSetting.RefundPolicy != "",
+		"user_agreement_enabled":      system_setting.EffectiveUserAgreement() != "",
+		"privacy_policy_enabled":      system_setting.EffectivePrivacyPolicy() != "",
+		"refund_policy_enabled":       system_setting.EffectiveRefundPolicy() != "",
 		"license_notice":              legalSetting.LicenseNotice,
 		"checkin_enabled":             operation_setting.GetCheckinSetting().Enabled,
 		"lottery_enabled":             operation_setting.IsLotteryEnabled(),
@@ -195,15 +195,15 @@ func GetAbout(c *gin.Context) {
 }
 
 func GetUserAgreement(c *gin.Context) {
-	serveRevalidatedJSON(c, system_setting.GetLegalSettings().UserAgreement)
+	serveRevalidatedJSON(c, system_setting.EffectiveUserAgreement())
 }
 
 func GetPrivacyPolicy(c *gin.Context) {
-	serveRevalidatedJSON(c, system_setting.GetLegalSettings().PrivacyPolicy)
+	serveRevalidatedJSON(c, system_setting.EffectivePrivacyPolicy())
 }
 
 func GetRefundPolicy(c *gin.Context) {
-	serveRevalidatedJSON(c, system_setting.GetLegalSettings().RefundPolicy)
+	serveRevalidatedJSON(c, system_setting.EffectiveRefundPolicy())
 }
 
 // GetLegalInfo exposes the operator identity and license notice used by the
@@ -215,7 +215,7 @@ func GetLegalInfo(c *gin.Context) {
 		"contact_email":         legal.ContactEmail,
 		"icp_license":           legal.ICPLicense,
 		"license_notice":        legal.LicenseNotice,
-		"refund_policy_enabled": legal.RefundPolicy != "",
+		"refund_policy_enabled": system_setting.EffectiveRefundPolicy() != "",
 	})
 }
 

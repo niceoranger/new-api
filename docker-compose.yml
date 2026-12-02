@@ -37,9 +37,12 @@ services:
       - ./data:/data
       - ./logs:/app/logs
     environment:
-      - SQL_DSN=postgresql://root:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/new-api
+      # URL-encode POSTGRES_PASSWORD into POSTGRES_PASSWORD_ENCODED (for example
+      # `@` -> %40, `/` -> %2F, `#` -> %23). The container URI cannot take the
+      # raw secret because those characters change how the DSN is parsed.
+      - SQL_DSN=postgresql://root:${POSTGRES_PASSWORD_ENCODED:?set POSTGRES_PASSWORD_ENCODED (URL-encoded POSTGRES_PASSWORD) in .env}@postgres:5432/new-api
 #      - SQL_DSN=root:${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}@tcp(mysql:3306)/new-api  # Point to the mysql service, uncomment if using MySQL
-#      - LOG_SQL_DSN=postgresql://root:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/new-api-log # OPTIONAL: If you want a separate database for logging, uncomment and set this
+#      - LOG_SQL_DSN=postgresql://root:${POSTGRES_PASSWORD_ENCODED:?set POSTGRES_PASSWORD_ENCODED (URL-encoded POSTGRES_PASSWORD) in .env}@postgres:5432/new-api-log # OPTIONAL: If you want a separate database for logging, uncomment and set this
 #      - LOG_SQL_DSN=clickhouse://default:${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}@clickhouse:9000/new_api_logs # OPTIONAL: Use ClickHouse for logs only; also uncomment clickhouse in depends_on and the clickhouse service below
 #      - LOG_SQL_CLICKHOUSE_TTL_DAYS=0 # OPTIONAL: ClickHouse log retention days. Unset or 0 disables automatic deletion; set to e.g. 30 to keep 30 days
       - REDIS_CONN_STRING=redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379

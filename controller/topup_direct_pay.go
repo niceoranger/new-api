@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -568,6 +569,56 @@ func directPayStoredStatus(topUp *model.TopUp) string {
 	return topUp.Status
 }
 
+// applyDirectPayGatewayRefund applies a refund reported by a gateway and
+// notifies the order owner. cumulative marks a report that carries the total
+// refunded amount so far. It reports false when the gateway should retry.
+func applyDirectPayGatewayRefund(ctx context.Context, provider, tradeNo, refundNo string, refundMoney decimal.Decimal, cumulative bool, reason string) bool {
+	if !refundMoney.IsPositive() {
+		return true
+	}
+	var (
+		result *model.GatewayRefundResult
+		err    error
+	)
+	if cumulative {
+		result, err = model.ApplyGatewayCumulativeRefund(tradeNo, provider, refundNo, refundMoney, reason)
+	} else {
+		result, err = model.ApplyGatewayRefund(tradeNo, provider, refundNo, refundMoney, reason)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, model.ErrTopUpNotFound), errors.Is(err, model.ErrPaymentMethodMismatch), errors.Is(err, model.ErrTopUpStatusInvalid):
+			logger.LogWarn(ctx, common.LogText("Direct pay refund notification skipped provider=%s trade_no=%s refund_no=%s error=%q", provider, tradeNo, refundNo, err.Error()))
+			return true
+		default:
+			logger.LogError(ctx, common.LogText("Direct pay refund failed provider=%s trade_no=%s refund_no=%s error=%q", provider, tradeNo, refundNo, err.Error()))
+			return false
+		}
+	}
+	if result.Applied && result.UserId > 0 {
+		notifyTopUpRefunded(ctx, result.UserId, result.Deducted, result.Shortfall, reason)
+	} else if result.AlreadyRefunded {
+		logger.LogInfo(ctx, common.LogText("Direct pay duplicate refund notification ignored provider=%s trade_no=%s refund_no=%s", provider, tradeNo, refundNo))
+	}
+	return true
+}
+
+// notifyTopUpRefunded tells a user that quota was taken back for a refund.
+func notifyTopUpRefunded(ctx context.Context, userId, deducted, shortfall int, reason string) {
+	user, err := model.GetUserById(userId, false)
+	if err != nil || user == nil {
+		return
+	}
+	userSetting, _ := model.GetUserSetting(user.Id, false)
+	content := fmt.Sprintf(
+		"A top-up order was refunded. Deducted quota: %s, shortfall: %s. Reason: %s",
+		logger.FormatQuota(deducted), logger.FormatQuota(shortfall), reason,
+	)
+	if notifyErr := service.NotifyUser(user.Id, user.Email, userSetting, dto.NewNotify(dto.NotifyTypeTopUpRefunded, "Top-up refunded", content, nil)); notifyErr != nil {
+		logger.LogWarn(ctx, common.LogText("failed to notify user %d about top-up refund: %s", user.Id, notifyErr.Error()))
+	}
+}
+
 // creditDirectPayOrder fulfills a signature-verified payment notification. It
 // returns false when the notification must be rejected, which leaves the
 // attempt visible in the logs and makes the gateway retry.
@@ -587,6 +638,12 @@ func creditDirectPayOrder(c *gin.Context, provider, tradeNo string, paidMoney de
 	if topUp.PaymentProvider != provider {
 		logger.LogWarn(c.Request.Context(), common.LogText("Direct pay webhook provider mismatch provider=%s trade_no=%s order_provider=%s client_ip=%s", provider, tradeNo, topUp.PaymentProvider, c.ClientIP()))
 		return false
+	}
+	if topUp.Status == common.TopUpStatusRefunded {
+		// A refunded order is terminal. Acknowledge a late payment notification
+		// instead of making the gateway retry it forever.
+		logger.LogInfo(c.Request.Context(), common.LogText("Direct pay webhook ignored for refunded order provider=%s trade_no=%s client_ip=%s", provider, tradeNo, c.ClientIP()))
+		return true
 	}
 	if topUp.Status != common.TopUpStatusSuccess && !directPayMoneyMatches(topUp.Money, paidMoney) {
 		logger.LogError(c.Request.Context(), common.LogText("Direct pay webhook amount mismatch provider=%s trade_no=%s expected=%.2f got=%s client_ip=%s", provider, tradeNo, topUp.Money, paidMoney.String(), c.ClientIP()))

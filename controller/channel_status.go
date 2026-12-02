@@ -41,19 +41,15 @@ func GetChannelStatus(c *gin.Context) {
 		return
 	}
 	ownGroup := strings.TrimSpace(user.Group)
+	if ownGroup == "" {
+		// An unset group behaves like the implicit "default" group.
+		ownGroup = "default"
+	}
 	group := strings.TrimSpace(c.Query("group"))
 	if group == "" {
 		group = ownGroup
 	}
-	if group == "" {
-		group = "default"
-	}
-	if ownGroup == "" {
-		if group != "default" {
-			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Permission denied"))
-			return
-		}
-	} else if group != ownGroup {
+	if group != ownGroup {
 		if _, ok := setting.GetUserUsableGroupsCopy()[group]; !ok {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Permission denied"))
 			return

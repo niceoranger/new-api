@@ -160,6 +160,14 @@ function OrderTable(props: {
                 </td>
                 <td className='px-4 py-2.5'>
                   <StatusBadge status={row.status} />
+                  {row.refund_reason ? (
+                    <p className='text-muted-foreground mt-1 max-w-[14rem] text-xs'>
+                      {row.refund_reason}
+                      {row.refund_time
+                        ? ` · ${formatTimestamp(row.refund_time)}`
+                        : ''}
+                    </p>
+                  ) : null}
                 </td>
                 <td className='text-muted-foreground px-4 py-2.5 text-xs whitespace-nowrap'>
                   {row.create_time ? formatTimestamp(row.create_time) : '-'}
@@ -234,6 +242,8 @@ export function Orders() {
           .catch(() => undefined)
       } else if (nextStatus === 'expired') {
         toast.info(t('payment.direct.orderExpired'))
+      } else if (nextStatus === 'failed') {
+        toast.error(t('orders.status.failed'))
       } else {
         toast.info(t('payment.direct.stillPending'))
       }

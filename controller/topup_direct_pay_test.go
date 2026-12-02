@@ -297,7 +297,7 @@ func (f *directPayFakeGateways) wechatDefault(method, uri string, body []byte) (
 	case method == http.MethodPost && uri == "/v3/pay/transactions/native":
 		return http.StatusOK, f.recordWechatOrder(body) + `,"code_url":"` + directPayTestCodeURL + `"}`
 	case method == http.MethodPost && uri == "/v3/pay/transactions/h5":
-		return http.StatusOK, f.recordWechatOrder(body) + `,"h5_info":{"h5_url":"https://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb?prepay_id=wx1"}}`
+		return http.StatusOK, f.recordWechatOrder(body) + `,"h5_url":"https://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb?prepay_id=wx1"}`
 	case method == http.MethodGet && strings.HasPrefix(uri, "/v3/pay/transactions/out-trade-no/"):
 		f.wechatQueries++
 		if f.wechatTradeState == "" {
@@ -920,6 +920,18 @@ func TestDirectPayPollingSettlesClosedAndExpiredOrders(t *testing.T) {
 		assert.Equal(t, 10*500000, env.userQuota(t))
 	})
 
+	t.Run("Alipay trade not created yet keeps the order pending", func(t *testing.T) {
+		env := setupDirectPayTest(t)
+		order := env.requestDirectPay(t, alipayOrder).Order
+		// ACQ.TRADE_NOT_EXIST is what Alipay answers before the buyer opens the
+		// cashier or scans the code; the order is still payable.
+		resetDirectPayPollThrottle()
+		status, _ := pollDirectPayTestOrder(t, env.user.Id, order.TradeNo)
+		assert.Equal(t, common.TopUpStatusPending, status)
+		assert.Equal(t, common.TopUpStatusPending, env.storedOrder(t, order.TradeNo).Status)
+		assert.Zero(t, env.userQuota(t))
+	})
+
 	t.Run("Alipay trade closed", func(t *testing.T) {
 		env := setupDirectPayTest(t)
 		order := env.requestDirectPay(t, alipayOrder).Order
@@ -1011,7 +1023,11 @@ func TestDirectPayCheckoutFollowsDeviceAndGatewayAvailability(t *testing.T) {
 		require.True(t, ok)
 		// The payer address is the one the checkout request came from.
 		assert.Equal(t, "192.0.2.1", scene["payer_client_ip"])
-		assert.Equal(t, "https://dashboard.example.com/wallet", scene["h5_url"])
+		h5Info, ok := scene["h5_info"].(map[string]any)
+		require.True(t, ok, "WeChat H5 requires a nested h5_info object")
+		assert.Equal(t, "Wap", h5Info["type"])
+		assert.Equal(t, "https://dashboard.example.com/wallet", h5Info["wap_url"])
+		assert.NotEmpty(t, h5Info["wap_name"])
 	})
 
 	t.Run("WeChat Pay mobile order uses the QR code while H5 is off", func(t *testing.T) {

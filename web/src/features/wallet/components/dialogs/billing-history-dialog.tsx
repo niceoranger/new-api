@@ -276,6 +276,21 @@ export function BillingHistoryDialog({
                         </div>
                       </div>
 
+                      {record.refund_reason ? (
+                        <div className='bg-muted/40 text-muted-foreground mt-3 rounded-md px-3 py-2 text-xs'>
+                          <span className='font-medium'>
+                            {t('Refund reason')}:
+                          </span>{' '}
+                          {record.refund_reason}
+                          {record.refund_time ? (
+                            <span>
+                              {' · '}
+                              {formatTimestamp(record.refund_time)}
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
+
                       {/* Admin Actions */}
                       {isAdmin && record.status === 'pending' && (
                         <div className='mt-4 flex justify-end'>

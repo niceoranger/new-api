@@ -166,6 +166,10 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 			ActionRead:  true,
 			ActionWrite: true,
 		},
+		ResourceTopUp: {
+			ActionRead:  true,
+			ActionWrite: true,
+		},
 	}, ExplicitUserPermissions(42))
 	assert.Equal(t, PermissionsMap{
 		ResourceChannel: {
@@ -203,6 +207,10 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 			ActionWrite: true,
 		},
 		ResourceSupportTicket: {
+			ActionRead:  true,
+			ActionWrite: true,
+		},
+		ResourceTopUp: {
 			ActionRead:  true,
 			ActionWrite: true,
 		},

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { MessageSquarePlus, Send } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -106,7 +106,7 @@ export function Tickets() {
     queryFn: () =>
       getTickets(page, PAGE_SIZE, {
         all: showAll,
-        status: showAll && statusFilter ? statusFilter : undefined,
+        status: statusFilter || undefined,
         category: categoryFilter || undefined,
         keyword: debouncedKeyword || undefined,
       }),
@@ -116,6 +116,15 @@ export function Tickets() {
     queryFn: () => getTicketDetail(openTicketId as number),
     enabled: openTicketId !== null,
   })
+  useEffect(() => {
+    if (!detailQuery.data) return
+    // Opening the detail marks the ticket read on the server, so refresh the
+    // list (but not the detail query itself) to clear its unread marker.
+    void queryClient.invalidateQueries({
+      queryKey: ['tickets'],
+      predicate: (query) => query.queryKey[1] !== 'detail',
+    })
+  }, [detailQuery.data, queryClient])
 
   const rows = listQuery.data?.items ?? []
   const total = listQuery.data?.total ?? 0

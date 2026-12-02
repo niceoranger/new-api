@@ -59,12 +59,17 @@ export async function getLotteryStatus(): Promise<LotteryStatus> {
   )
 }
 
-export async function drawLottery(): Promise<LotteryRecord> {
+export async function drawLottery(
+  turnstileToken?: string
+): Promise<LotteryRecord> {
+  const url = turnstileToken
+    ? `/api/user/lottery/draw?turnstile=${encodeURIComponent(turnstileToken)}`
+    : '/api/user/lottery/draw'
   const res = await api.post<{
     success: boolean
     message?: string
     data?: LotteryRecord
-  }>('/api/user/lottery/draw')
+  }>(url)
   const body = requireServerSuccess(res.data)
   if (!body.data) {
     throw new Error('Missing lottery draw record')

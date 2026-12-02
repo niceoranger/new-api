@@ -5,7 +5,9 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -99,7 +101,7 @@ var paymentSetting = PaymentSetting{
 	// 没有保存过签名方式的站点按 MD5 运行，升级后行为不变。
 	EpaySignType:       EpaySignTypeMD5,
 	DirectPayMinTopUp:  1,
-	AlipayWapEnabled:   true,
+	AlipayWapEnabled:   false,
 	WechatPayH5Enabled: false,
 }
 
@@ -110,6 +112,18 @@ func init() {
 
 func GetPaymentSetting() *PaymentSetting {
 	return &paymentSetting
+}
+
+// SnapshotPaymentSetting returns a copy of the payment settings. Configuration
+// updates replace the live struct fields under common.OptionMapRWMutex, so
+// request handlers read a stable copy instead of racing with a save.
+func SnapshotPaymentSetting() PaymentSetting {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	settings := paymentSetting
+	settings.AmountOptions = slices.Clone(paymentSetting.AmountOptions)
+	settings.AmountDiscount = maps.Clone(paymentSetting.AmountDiscount)
+	return settings
 }
 
 func IsPaymentComplianceConfirmed() bool {
@@ -239,7 +253,13 @@ func ValidateDirectPayOption(key, value string) error {
 		if _, err := alipay.GetRootCertSN([]byte(value)); err != nil {
 			return common.NewMessage("The Alipay root certificate is invalid")
 		}
-	case AlipayNotifyURLOptionKey, AlipayReturnURLOptionKey, WechatPayNotifyURLOptionKey:
+	case AlipayNotifyURLOptionKey, AlipayReturnURLOptionKey:
+		return validateDirectPayHTTPURL(value)
+	case WechatPayNotifyURLOptionKey:
+		// WeChat Pay APIv3 only delivers notifications over HTTPS.
+		if value != "" && !strings.HasPrefix(strings.ToLower(value), "https://") {
+			return common.NewMessage("The WeChat Pay notify URL must use https://")
+		}
 		return validateDirectPayHTTPURL(value)
 	case WechatPayPrivateKeyOptionKey:
 		if value == "" {

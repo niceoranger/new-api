@@ -107,7 +107,8 @@ func isEpayWebhookConfigured() bool {
 	if strings.TrimSpace(operation_setting.PayAddress) == "" || strings.TrimSpace(operation_setting.EpayId) == "" {
 		return false
 	}
-	if paymentSetting := operation_setting.GetPaymentSetting(); paymentSetting.EpaySignType == operation_setting.EpaySignTypeRSA {
+	paymentSetting := operation_setting.SnapshotPaymentSetting()
+	if paymentSetting.EpaySignType == operation_setting.EpaySignTypeRSA {
 		return strings.TrimSpace(paymentSetting.EpayMerchantPrivateKey) != "" &&
 			strings.TrimSpace(paymentSetting.EpayPlatformPublicKey) != ""
 	}
@@ -129,18 +130,18 @@ func alipayDirectCertMode(ps *operation_setting.PaymentSetting) bool {
 }
 
 func isAlipayDirectConfigured() bool {
-	ps := operation_setting.GetPaymentSetting()
+	ps := operation_setting.SnapshotPaymentSetting()
 	if strings.TrimSpace(ps.AlipayAppID) == "" || strings.TrimSpace(ps.AlipayPrivateKey) == "" {
 		return false
 	}
-	return strings.TrimSpace(ps.AlipayPublicKey) != "" || alipayDirectCertMode(ps)
+	return strings.TrimSpace(ps.AlipayPublicKey) != "" || alipayDirectCertMode(&ps)
 }
 
 func isAlipayDirectTopUpEnabled() bool {
 	if !isPaymentComplianceConfirmed() {
 		return false
 	}
-	ps := operation_setting.GetPaymentSetting()
+	ps := operation_setting.SnapshotPaymentSetting()
 	return ps.AlipayEnabled && isAlipayDirectConfigured()
 }
 
@@ -152,7 +153,7 @@ func isAlipayDirectWebhookEnabled() bool {
 }
 
 func isWechatPayDirectConfigured() bool {
-	ps := operation_setting.GetPaymentSetting()
+	ps := operation_setting.SnapshotPaymentSetting()
 	publicKey := strings.TrimSpace(ps.WechatPayPublicKey)
 	return strings.TrimSpace(ps.WechatPayAppID) != "" &&
 		strings.TrimSpace(ps.WechatPayMchID) != "" &&
@@ -168,7 +169,7 @@ func isWechatPayDirectTopUpEnabled() bool {
 	if !isPaymentComplianceConfirmed() {
 		return false
 	}
-	ps := operation_setting.GetPaymentSetting()
+	ps := operation_setting.SnapshotPaymentSetting()
 	return ps.WechatPayEnabled && isWechatPayDirectConfigured()
 }
 

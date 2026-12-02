@@ -179,14 +179,15 @@ func GetTopUpByTradeNo(tradeNo string) *TopUp {
 }
 
 // ListPendingDirectPayTopUps returns pending Alipay/WeChat direct-pay orders
-// older than createdBefore, oldest first. The reconciliation task uses it to
-// settle payments whose webhook was lost.
-func ListPendingDirectPayTopUps(createdBefore int64, limit int) ([]*TopUp, error) {
+// older than createdBefore with an id above afterId, oldest first. The cursor
+// lets one reconciliation run walk past orders whose query keeps failing.
+func ListPendingDirectPayTopUps(createdBefore int64, afterId int, limit int) ([]*TopUp, error) {
 	var topUps []*TopUp
-	err := DB.Where("status = ? AND payment_provider IN ? AND create_time <= ?",
+	err := DB.Where("status = ? AND payment_provider IN ? AND create_time <= ? AND id > ?",
 		common.TopUpStatusPending,
 		[]string{PaymentProviderAlipay, PaymentProviderWechatPay},
 		createdBefore,
+		afterId,
 	).Order("id asc").Limit(limit).Find(&topUps).Error
 	return topUps, err
 }
@@ -581,19 +582,11 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			return common.NewMessage("Order is not pending payment and cannot be completed")
 		}
 
-		// 计算应充值额度：
-		// - Stripe 订单：Money 代表经分组倍率换算后的美元数量，直接 * QuotaPerUnit
-		// - 其他订单（如易支付）：Amount 为美元数量，* QuotaPerUnit
+		// Compute the credited quota with the same rule as the order's normal
+		// recharge path (Creem stores quota in Amount, the other gateways store
+		// display units or money).
 		var quotaErr error
-		if topUp.PaymentProvider == PaymentProviderStripe {
-			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-				decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-			)
-		} else {
-			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-				decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-			)
-		}
+		quotaToAdd, quotaErr = topUpCreditedQuota(topUp)
 		if quotaErr != nil || quotaToAdd <= 0 {
 			return ErrInvalidTopUpQuota
 		}
@@ -673,16 +666,40 @@ func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string)
 		if topUp.Status != common.TopUpStatusSuccess {
 			return ErrTopUpNotRefundable
 		}
+		if topUp.Amount == 0 && topUp.PaymentProvider != PaymentProviderCreem {
+			// Subscription purchases mirror their order into top_ups with a zero
+			// credited amount. Refunding one here cannot revoke the subscription.
+			return common.NewMessage("Subscription orders cannot be refunded from the top-up list")
+		}
 		creditedQuota, quotaErr := topUpCreditedQuota(topUp)
 		if quotaErr != nil || creditedQuota <= 0 {
 			return ErrInvalidTopUpQuota
+		}
+		// A refund lowers the currency total that issued and pending invoices may
+		// claim. Refuse one that would leave the user's invoices uncovered.
+		var invoiceAmount float64
+		if err := tx.Model(&InvoiceRequest{}).
+			Where("user_id = ? AND currency = ? AND status IN ?", topUp.UserId, topUp.Currency, []string{InvoiceStatusPending, InvoiceStatusIssued}).
+			Select("COALESCE(SUM(amount), 0)").
+			Scan(&invoiceAmount).Error; err != nil {
+			return err
+		}
+		var paidAmount float64
+		if err := tx.Model(&TopUp{}).
+			Where("user_id = ? AND status = ? AND currency = ? AND COALESCE(payment_provider, '') <> ?", topUp.UserId, common.TopUpStatusSuccess, topUp.Currency, PaymentProviderBalance).
+			Select("COALESCE(SUM(money), 0)").
+			Scan(&paidAmount).Error; err != nil {
+			return err
+		}
+		if decimal.NewFromFloat(paidAmount).Sub(decimal.NewFromFloat(topUp.Money)).LessThan(decimal.NewFromFloat(invoiceAmount).Round(2)) {
+			return common.NewMessage("The refund would invalidate invoice requests already submitted for this currency")
 		}
 
 		var user User
 		if err := lockForUpdate(tx).Select("id", "quota").Where("id = ?", topUp.UserId).First(&user).Error; err != nil {
 			return err
 		}
-		deducted = min(user.Quota, creditedQuota)
+		deducted = min(max(user.Quota, 0), creditedQuota)
 		shortfall = creditedQuota - deducted
 		if deducted > 0 {
 			if err := tx.Model(&User{}).
@@ -690,6 +707,22 @@ func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string)
 				Update("quota", gorm.Expr("quota - ?", deducted)).Error; err != nil {
 				return err
 			}
+		}
+
+		// Record the operator refund so a later gateway refund notification for
+		// the same money cannot claw the quota back a second time.
+		if err := tx.Create(&TopUpRefund{
+			TopUpId:       topUp.Id,
+			TradeNo:       topUp.TradeNo,
+			RefundNo:      "operator:" + topUp.TradeNo,
+			Provider:      topUp.PaymentProvider,
+			Money:         topUp.Money,
+			QuotaDeducted: deducted,
+			Shortfall:     shortfall,
+			Reason:        reason,
+			CreatedAt:     common.GetTimestamp(),
+		}).Error; err != nil && !isDuplicateKeyError(err) {
+			return err
 		}
 
 		topUp.Status = common.TopUpStatusRefunded

@@ -41,10 +41,10 @@ type alipayDirectGateway struct{}
 
 // getAlipayDirectClient returns the SDK client for the saved credentials.
 func getAlipayDirectClient() *alipay.Client {
-	ps := operation_setting.GetPaymentSetting()
 	if !isAlipayDirectConfigured() {
 		return nil
 	}
+	ps := operation_setting.SnapshotPaymentSetting()
 	key := strings.Join([]string{
 		ps.AlipayAppID, ps.AlipayPrivateKey, ps.AlipayPublicKey,
 		ps.AlipayAppCert, ps.AlipayPublicCert, ps.AlipayRootCert,
@@ -55,7 +55,7 @@ func getAlipayDirectClient() *alipay.Client {
 	if alipayDirectClient != nil && alipayDirectClientKey == key {
 		return alipayDirectClient
 	}
-	client, err := newAlipayDirectClient(ps)
+	client, err := newAlipayDirectClient(&ps)
 	if err != nil {
 		common.SysError(common.LogText("Alipay client initialization failed: %s", err.Error()))
 		return nil
@@ -74,6 +74,9 @@ func newAlipayDirectClient(ps *operation_setting.PaymentSetting) (*alipay.Client
 		return nil, errors.New("application private key is invalid")
 	}
 	client.SetHttpClient(newDirectPayHTTPClient())
+	// Alipay signs timestamps in Beijing time. Without this, a container running
+	// in UTC signs requests eight hours off and Alipay rejects them.
+	client.SetLocation(alipay.LocationShanghai)
 	if !alipayDirectCertMode(ps) {
 		return client, nil
 	}
@@ -87,8 +90,8 @@ func newAlipayDirectClient(ps *operation_setting.PaymentSetting) (*alipay.Client
 // verifyAlipayDirectSyncSign verifies the signature of a synchronous response
 // in public-key mode. Certificate mode is verified inside the SDK.
 func verifyAlipayDirectSyncSign(signData, sign string) error {
-	ps := operation_setting.GetPaymentSetting()
-	if alipayDirectCertMode(ps) {
+	ps := operation_setting.SnapshotPaymentSetting()
+	if alipayDirectCertMode(&ps) {
 		return nil
 	}
 	ok, err := alipay.VerifySyncSign(operation_setting.AlipayKeyBody(ps.AlipayPublicKey), signData, sign)
@@ -103,12 +106,12 @@ func verifyAlipayDirectSyncSign(signData, sign string) error {
 // serial numbers in the notification to be the configured ones, so a payload
 // signed under another certificate cannot pose as this app's Alipay certificate.
 func verifyAlipayDirectNotify(notify gopay.BodyMap) bool {
-	ps := operation_setting.GetPaymentSetting()
+	ps := operation_setting.SnapshotPaymentSetting()
 	var (
 		ok  bool
 		err error
 	)
-	if alipayDirectCertMode(ps) {
+	if alipayDirectCertMode(&ps) {
 		client := getAlipayDirectClient()
 		if client == nil || notify.GetString("app_cert_sn") != client.AppCertSN || notify.GetString("alipay_cert_sn") != client.AliPayPublicCertSN {
 			return false
@@ -129,11 +132,11 @@ func (alipayDirectGateway) configured() bool {
 }
 
 func (alipayDirectGateway) notifyURL() string {
-	return directPayEndpointURL(operation_setting.GetPaymentSetting().AlipayNotifyURL, directPayCallbackURL(alipayDirectNotifyPath))
+	return directPayEndpointURL(operation_setting.SnapshotPaymentSetting().AlipayNotifyURL, directPayCallbackURL(alipayDirectNotifyPath))
 }
 
 func (alipayDirectGateway) returnURL() string {
-	return directPayEndpointURL(operation_setting.GetPaymentSetting().AlipayReturnURL, directPayWalletURL())
+	return directPayEndpointURL(operation_setting.SnapshotPaymentSetting().AlipayReturnURL, directPayWalletURL())
 }
 
 // newAlipayDirectOrderBody carries the fields every Alipay order needs,
@@ -157,7 +160,8 @@ func (alipayDirectGateway) createOrder(ctx context.Context, order directPayOrder
 	if client == nil {
 		return directPayCheckout{}, errDirectPayGatewayUnavailable
 	}
-	if order.Mobile && operation_setting.GetPaymentSetting().AlipayWapEnabled && order.ReturnURL != "" {
+	ps := operation_setting.SnapshotPaymentSetting()
+	if order.Mobile && ps.AlipayWapEnabled && order.ReturnURL != "" {
 		bm := newAlipayDirectOrderBody(order)
 		// return_url lands the user back on the wallet after paying, quit_url
 		// does the same when they leave the cashier without paying.
@@ -194,8 +198,17 @@ func (alipayDirectGateway) queryOrder(ctx context.Context, tradeNo string) (dire
 	bm.Set("out_trade_no", tradeNo)
 	rsp, err := client.TradeQuery(ctx, bm)
 	if err != nil {
-		if bizErr, ok := alipay.IsBizError(err); ok && bizErr.SubCode == alipayBizTradeNotExist {
-			return directPayRemoteOrder{Status: directPayRemoteClosed}, nil
+		if bizErr, ok := alipay.IsBizError(err); ok {
+			switch bizErr.SubCode {
+			case alipayBizTradeNotExist:
+				// Before the buyer scans the QR code or opens the cashier, Alipay
+				// has not created the trade yet and answers ACQ.TRADE_NOT_EXIST.
+				// The order is still payable, so it must stay pending until the
+				// local expiry closes it.
+				return directPayRemoteOrder{Status: directPayRemotePending}, nil
+			case alipayBizTradeClosed:
+				return directPayRemoteOrder{Status: directPayRemoteClosed}, nil
+			}
 		}
 		return directPayRemoteOrder{}, err
 	}
@@ -269,7 +282,7 @@ func handleAlipayDirectNotify(c *gin.Context) bool {
 		logger.LogWarn(c.Request.Context(), common.LogText("Alipay webhook signature verification failed client_ip=%s", c.ClientIP()))
 		return false
 	}
-	if notify.GetString("app_id") != strings.TrimSpace(operation_setting.GetPaymentSetting().AlipayAppID) {
+	if notify.GetString("app_id") != strings.TrimSpace(operation_setting.SnapshotPaymentSetting().AlipayAppID) {
 		logger.LogWarn(c.Request.Context(), common.LogText("Alipay webhook app_id mismatch client_ip=%s", c.ClientIP()))
 		return false
 	}
@@ -278,8 +291,17 @@ func handleAlipayDirectNotify(c *gin.Context) bool {
 	switch notify.GetString("trade_status") {
 	case alipayTradeSuccess, alipayTradeFinished:
 	case alipayTradeClosed:
-		// The trade timed out or was closed; there is nothing left to collect.
-		if err := expireDirectPayOrder(tradeNo, model.PaymentProviderAlipay); err != nil && !errors.Is(err, model.ErrTopUpNotFound) && !errors.Is(err, model.ErrTopUpStatusInvalid) && !errors.Is(err, model.ErrPaymentMethodMismatch) {
+		// The trade timed out or was closed. A closed trade can also mean the
+		// buyer was refunded after a successful payment, so apply the reported
+		// refund first.
+		if hasAlipayNotifyRefund(notify) && !applyAlipayRefundNotify(c.Request.Context(), tradeNo, notify) {
+			return false
+		}
+		if strings.HasPrefix(tradeNo, "SUBUSR") {
+			if err := expireDirectPaySubscriptionOrder(tradeNo, model.PaymentProviderAlipay); err != nil && !errors.Is(err, model.ErrSubscriptionOrderNotFound) && !errors.Is(err, model.ErrPaymentMethodMismatch) {
+				logger.LogWarn(c.Request.Context(), common.LogText("Alipay webhook subscription expire update skipped trade_no=%s client_ip=%s error=%q", tradeNo, c.ClientIP(), err.Error()))
+			}
+		} else if err := expireDirectPayOrder(tradeNo, model.PaymentProviderAlipay); err != nil && !errors.Is(err, model.ErrTopUpNotFound) && !errors.Is(err, model.ErrTopUpStatusInvalid) && !errors.Is(err, model.ErrPaymentMethodMismatch) {
 			logger.LogWarn(c.Request.Context(), common.LogText("Alipay webhook expire update skipped trade_no=%s client_ip=%s error=%q", tradeNo, c.ClientIP(), err.Error()))
 		}
 		return true
@@ -293,5 +315,38 @@ func handleAlipayDirectNotify(c *gin.Context) bool {
 		logger.LogWarn(c.Request.Context(), common.LogText("Alipay webhook rejected reason=invalid_amount trade_no=%s client_ip=%s", tradeNo, c.ClientIP()))
 		return false
 	}
-	return creditDirectPayOrder(c, model.PaymentProviderAlipay, tradeNo, paidMoney, notify.GetString("trade_no"))
+	if !creditDirectPayOrder(c, model.PaymentProviderAlipay, tradeNo, paidMoney, notify.GetString("trade_no")) {
+		return false
+	}
+	if hasAlipayNotifyRefund(notify) && !applyAlipayRefundNotify(c.Request.Context(), tradeNo, notify) {
+		return false
+	}
+	return true
+}
+
+// hasAlipayNotifyRefund reports whether the notification carries a refund.
+func hasAlipayNotifyRefund(notify gopay.BodyMap) bool {
+	refundFee, err := decimal.NewFromString(notify.GetString("refund_fee"))
+	return err == nil && refundFee.IsPositive()
+}
+
+// applyAlipayRefundNotify applies the cumulative refund reported by Alipay.
+// The transaction computes the increment since the refunds already recorded,
+// so concurrent notifications with different totals cannot overlap.
+func applyAlipayRefundNotify(ctx context.Context, tradeNo string, notify gopay.BodyMap) bool {
+	reported, err := decimal.NewFromString(notify.GetString("refund_fee"))
+	if err != nil || !reported.IsPositive() {
+		return true
+	}
+	if strings.HasPrefix(tradeNo, "SUBUSR") {
+		// A subscription order does not credit the wallet, so there is no quota
+		// to take back. Record the event and accept the notification.
+		logger.LogWarn(ctx, common.LogText("Alipay subscription refund reported trade_no=%s refund_fee=%s", tradeNo, notify.GetString("refund_fee")))
+		return true
+	}
+	refundNo := strings.TrimSpace(notify.GetString("out_biz_no"))
+	if refundNo == "" {
+		refundNo = "alipay:" + tradeNo + ":" + reported.StringFixed(2)
+	}
+	return applyDirectPayGatewayRefund(ctx, model.PaymentProviderAlipay, tradeNo, refundNo, reported, true, "Alipay refund")
 }

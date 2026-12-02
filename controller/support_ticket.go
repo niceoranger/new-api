@@ -30,6 +30,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 )
 
 const (
@@ -127,7 +128,10 @@ func GetSupportTicket(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if !isAdminContext(c) && ticket.UserId != c.GetInt("id") {
+	userId := c.GetInt("id")
+	// Operators need the ticket-read permission to open someone else's ticket;
+	// being an administrator alone is not enough.
+	if ticket.UserId != userId && (!isAdminContext(c) || !authz.Can(userId, c.GetInt("role"), authz.SupportTicketRead)) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Permission denied"))
 		return
 	}
@@ -136,7 +140,9 @@ func GetSupportTicket(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if err := model.MarkSupportTicketRead(ticketId, c.GetInt("id"), isAdminContext(c)); err != nil {
+	// Only reading another user's ticket is an operator read. An operator
+	// reading their own ticket must clear the user unread marker instead.
+	if err := model.MarkSupportTicketRead(ticketId, userId, ticket.UserId != userId); err != nil {
 		common.SysLog(common.LogText("failed to mark ticket %d as read: %s", ticketId, err.Error()))
 	}
 	common.ApiSuccess(c, gin.H{"ticket": ticket, "messages": messages})

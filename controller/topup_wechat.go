@@ -34,8 +34,11 @@ const (
 	wechatDirectNotifyPath = "/api/user/direct-pay/notify/wechat"
 	wechatPayDirectAPIBase = "https://api.mch.weixin.qq.com"
 
-	// The only notification event that carries a top-up to settle.
-	wechatDirectNotifyEvent = "TRANSACTION.SUCCESS"
+	// The only notification events this handler acts on. WeChat reports a
+	// payment with TRANSACTION.SUCCESS and a completed refund with REFUND.SUCCESS.
+	wechatDirectNotifyEvent       = "TRANSACTION.SUCCESS"
+	wechatDirectRefundNotifyEvent = "REFUND.SUCCESS"
+	wechatDirectRefundSucceeded   = "SUCCESS"
 
 	// WeChat Pay rejects a callback whose timestamp is more than five minutes
 	// away, which also blocks replayed notifications.
@@ -57,10 +60,10 @@ type wechatDirectGateway struct{}
 // Platform-certificate mode downloads certificates on first use, so the client
 // is cached and rebuilt only when a credential changes.
 func getWechatPayDirectClient() *wechat.ClientV3 {
-	ps := operation_setting.GetPaymentSetting()
 	if !isWechatPayDirectConfigured() {
 		return nil
 	}
+	ps := operation_setting.SnapshotPaymentSetting()
 	key := strings.Join([]string{
 		ps.WechatPayMchID, ps.WechatPaySerialNo, ps.WechatPayAPIV3Key, ps.WechatPayPrivateKey,
 		ps.WechatPayPublicKey, ps.WechatPayPublicKeyID,
@@ -70,7 +73,7 @@ func getWechatPayDirectClient() *wechat.ClientV3 {
 	if wechatPayDirectClient != nil && wechatPayDirectClientKey == key {
 		return wechatPayDirectClient
 	}
-	client, err := newWechatPayDirectClient(ps)
+	client, err := newWechatPayDirectClient(&ps)
 	if err != nil {
 		common.SysError(common.LogText("WeChat Pay client initialization failed: %s", err.Error()))
 		return nil
@@ -142,7 +145,7 @@ func (wechatDirectGateway) configured() bool {
 }
 
 func (wechatDirectGateway) notifyURL() string {
-	return directPayEndpointURL(operation_setting.GetPaymentSetting().WechatPayNotifyURL, directPayCallbackURL(wechatDirectNotifyPath))
+	return directPayEndpointURL(operation_setting.SnapshotPaymentSetting().WechatPayNotifyURL, directPayCallbackURL(wechatDirectNotifyPath))
 }
 
 func (wechatDirectGateway) returnURL() string {
@@ -161,7 +164,9 @@ func newWechatPayOrderBody(ps *operation_setting.PaymentSetting, order directPay
 	bm.Set("appid", strings.TrimSpace(ps.WechatPayAppID)).
 		Set("description", order.Subject).
 		Set("out_trade_no", order.TradeNo).
-		Set("time_expire", order.ExpiresAt.Format(time.RFC3339)).
+		// WeChat expects an RFC3339 time with the Beijing offset, independent of
+		// the process timezone of the host.
+		Set("time_expire", order.ExpiresAt.In(alipayDirectLocation).Format(time.RFC3339)).
 		Set("notify_url", order.NotifyURL)
 	bm.SetBodyMap("amount", func(b gopay.BodyMap) {
 		b.Set("total", order.Money.Mul(wechatPayCentsPerYuan).IntPart()).Set("currency", "CNY")
@@ -169,21 +174,25 @@ func newWechatPayOrderBody(ps *operation_setting.PaymentSetting, order directPay
 	return bm
 }
 
-// wechatPayH5URL reads h5_info.h5_url from the signed response body; the SDK's
-// typed field only covers a flat h5_url.
+// wechatPayH5URL reads the flat h5_url field of the signed H5 response.
 func wechatPayH5URL(rsp *wechat.H5Rsp) string {
-	if rsp == nil || rsp.SignInfo == nil {
+	if rsp == nil || rsp.Response == nil {
 		return ""
 	}
-	var body struct {
-		H5Info struct {
-			H5URL string `json:"h5_url"`
-		} `json:"h5_info"`
+	return strings.TrimSpace(rsp.Response.H5Url)
+}
+
+// directPayH5Name is the application name WeChat shows on the H5 cashier. The
+// gateway caps it at 32 characters.
+func directPayH5Name() string {
+	name := strings.TrimSpace(common.SystemName)
+	if name == "" {
+		name = "API"
 	}
-	if err := common.UnmarshalJsonStr(rsp.SignInfo.SignBody, &body); err != nil {
-		return ""
+	if runes := []rune(name); len(runes) > 32 {
+		name = string(runes[:32])
 	}
-	return body.H5Info.H5URL
+	return name
 }
 
 // createOrder leads the user to WeChat Pay: a desktop order becomes a Native
@@ -194,12 +203,17 @@ func (wechatDirectGateway) createOrder(ctx context.Context, order directPayOrder
 	if client == nil {
 		return directPayCheckout{}, errDirectPayGatewayUnavailable
 	}
-	ps := operation_setting.GetPaymentSetting()
+	ps := operation_setting.SnapshotPaymentSetting()
 	// The H5 cashier needs the payer's IP and a page on the registered H5 domain.
 	if order.Mobile && ps.WechatPayH5Enabled && order.ReturnURL != "" && net.ParseIP(order.ClientIP) != nil {
-		bm := newWechatPayOrderBody(ps, order)
+		bm := newWechatPayOrderBody(&ps, order)
 		bm.SetBodyMap("scene_info", func(b gopay.BodyMap) {
-			b.Set("payer_client_ip", order.ClientIP).Set("h5_url", order.ReturnURL)
+			b.Set("payer_client_ip", order.ClientIP)
+			b.SetBodyMap("h5_info", func(h gopay.BodyMap) {
+				h.Set("type", "Wap").
+					Set("wap_url", order.ReturnURL).
+					Set("wap_name", directPayH5Name())
+			})
 		})
 		rsp, err := client.V3TransactionH5(ctx, bm)
 		switch {
@@ -215,7 +229,7 @@ func (wechatDirectGateway) createOrder(ctx context.Context, order directPayOrder
 		logger.LogWarn(ctx, common.LogText("WeChat Pay H5 order unavailable, falling back to Native QR trade_no=%s error=%q", order.TradeNo, err.Error()))
 	}
 
-	rsp, err := client.V3TransactionNative(ctx, newWechatPayOrderBody(ps, order))
+	rsp, err := client.V3TransactionNative(ctx, newWechatPayOrderBody(&ps, order))
 	if err != nil {
 		return directPayCheckout{}, err
 	}
@@ -256,9 +270,12 @@ func (wechatDirectGateway) queryOrder(ctx context.Context, tradeNo string) (dire
 		remote.Status = directPayRemotePaid
 		remote.TransactionID = rsp.Response.TransactionId
 		remote.PaidAt = rsp.Response.SuccessTime
-	case wechat.TradeStateClosed, wechat.TradeStateRevoked, wechat.TradeStatePayError, wechat.TradeStateRefund:
-		// REFUND was paid and then refunded before it was credited here, so
-		// nothing is owed for it either.
+	case wechat.TradeStateRefund:
+		// The order was paid and then refunded. The query response carries no
+		// refunded amount, so the refund notification settles it; keeping the
+		// order pending here must not credit it again.
+		remote.Status = directPayRemotePending
+	case wechat.TradeStateClosed, wechat.TradeStateRevoked, wechat.TradeStatePayError:
 		remote.Status = directPayRemoteClosed
 	}
 	return remote, nil
@@ -268,7 +285,8 @@ func (wechatDirectGateway) closeOrder(ctx context.Context, tradeNo string) error
 	if !isWechatPayDirectConfigured() {
 		return errDirectPayGatewayUnavailable
 	}
-	return closeWechatPayDirectOrder(ctx, operation_setting.GetPaymentSetting(), tradeNo)
+	ps := operation_setting.SnapshotPaymentSetting()
+	return closeWechatPayDirectOrder(ctx, &ps, tradeNo)
 }
 
 // parseWechatPayDirectPrivateKey reads the merchant API certificate key, which
@@ -364,16 +382,29 @@ func WechatPayDirectNotify(c *gin.Context) {
 		return
 	}
 
-	ps := operation_setting.GetPaymentSetting()
+	ps := operation_setting.SnapshotPaymentSetting()
+	if notifyReq.EventType == wechatDirectRefundNotifyEvent {
+		if !handleWechatPayDirectRefund(c, &ps, notifyReq) {
+			c.JSON(http.StatusInternalServerError, wechat.V3NotifyRsp{Code: "FAIL", Message: "fulfillment failed"})
+			return
+		}
+		c.JSON(http.StatusOK, wechatPayNotifySuccess)
+		return
+	}
+	if notifyReq.EventType != wechatDirectNotifyEvent {
+		c.JSON(http.StatusOK, wechatPayNotifySuccess)
+		return
+	}
+
 	result, err := notifyReq.DecryptPayCipherText(ps.WechatPayAPIV3Key)
 	if err != nil {
 		logger.LogWarn(c.Request.Context(), common.LogText("WeChat Pay webhook rejected reason=decrypt_failed client_ip=%s", c.ClientIP()))
 		c.JSON(http.StatusInternalServerError, wechat.V3NotifyRsp{Code: "FAIL", Message: "decrypt failed"})
 		return
 	}
-	if result.Mchid != strings.TrimSpace(ps.WechatPayMchID) {
-		logger.LogWarn(c.Request.Context(), common.LogText("WeChat Pay webhook mchid mismatch client_ip=%s", c.ClientIP()))
-		c.JSON(http.StatusInternalServerError, wechat.V3NotifyRsp{Code: "FAIL", Message: "mchid mismatch"})
+	if result.Mchid != strings.TrimSpace(ps.WechatPayMchID) || result.Appid != strings.TrimSpace(ps.WechatPayAppID) {
+		logger.LogWarn(c.Request.Context(), common.LogText("WeChat Pay webhook merchant identity mismatch client_ip=%s", c.ClientIP()))
+		c.JSON(http.StatusInternalServerError, wechat.V3NotifyRsp{Code: "FAIL", Message: "merchant mismatch"})
 		return
 	}
 	if result.TradeState != wechat.TradeStateSuccess || result.Amount == nil {
@@ -387,4 +418,28 @@ func WechatPayDirectNotify(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, wechatPayNotifySuccess)
+}
+
+// handleWechatPayDirectRefund applies a refund notification. WeChat reports the
+// amount of this refund, not a cumulative total, so the refund order number is
+// the idempotency key.
+func handleWechatPayDirectRefund(c *gin.Context, ps *operation_setting.PaymentSetting, notifyReq *wechat.V3NotifyReq) bool {
+	result, err := notifyReq.DecryptRefundCipherText(ps.WechatPayAPIV3Key)
+	if err != nil {
+		logger.LogWarn(c.Request.Context(), common.LogText("WeChat Pay refund webhook rejected reason=decrypt_failed client_ip=%s", c.ClientIP()))
+		return false
+	}
+	if result.Mchid != strings.TrimSpace(ps.WechatPayMchID) {
+		logger.LogWarn(c.Request.Context(), common.LogText("WeChat Pay refund webhook mchid mismatch client_ip=%s", c.ClientIP()))
+		return false
+	}
+	if result.RefundStatus != wechatDirectRefundSucceeded || result.Amount == nil || result.Amount.Refund <= 0 {
+		return true
+	}
+	if strings.HasPrefix(result.OutTradeNo, "SUBUSR") {
+		logger.LogWarn(c.Request.Context(), common.LogText("WeChat Pay subscription refund reported trade_no=%s refund_no=%s refund=%d", result.OutTradeNo, result.OutRefundNo, result.Amount.Refund))
+		return true
+	}
+	refundMoney := decimal.NewFromInt(int64(result.Amount.Refund)).Div(wechatPayCentsPerYuan)
+	return applyDirectPayGatewayRefund(c.Request.Context(), model.PaymentProviderWechatPay, result.OutTradeNo, result.OutRefundNo, refundMoney, false, "WeChat Pay refund")
 }

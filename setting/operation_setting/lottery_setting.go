@@ -1,6 +1,13 @@
 package operation_setting
 
-import "github.com/QuantumNous/new-api/setting/config"
+import (
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/config"
+)
 
 // LotteryPrizeSetting is one configurable draw outcome. Quota is expressed in
 // the project's quota units; Weight is relative to the other prizes.
@@ -37,4 +44,56 @@ func GetLotterySetting() *LotterySetting {
 
 func IsLotteryEnabled() bool {
 	return lotterySetting.Enabled
+}
+
+const (
+	LotteryPrizesOptionKey      = "lottery_setting.prizes"
+	LotteryTimezoneOptionKey    = "lottery_setting.timezone"
+	LotteryDailyBudgetOptionKey = "lottery_setting.daily_budget_quota"
+)
+
+// ValidateLotteryOption rejects a lottery setting that would let the draw pay
+// out an unusable quota or split days in an unknown timezone. An empty prize
+// list is valid and restores the built-in table.
+func ValidateLotteryOption(key, value string) error {
+	value = strings.TrimSpace(value)
+	switch key {
+	case LotteryPrizesOptionKey:
+		if value == "" {
+			return nil
+		}
+		var prizes []LotteryPrizeSetting
+		if err := common.UnmarshalJsonStr(value, &prizes); err != nil {
+			return common.NewMessage("Prizes must be a valid JSON array")
+		}
+		totalWeight := 0
+		for _, prize := range prizes {
+			if strings.TrimSpace(prize.Label) == "" {
+				return common.NewMessage("Every prize needs a label")
+			}
+			if prize.Quota < 0 || prize.Quota > common.MaxWalletQuota {
+				return common.NewMessage("Prize quota is out of range")
+			}
+			if prize.Weight <= 0 || prize.Weight > 1_000_000 {
+				return common.NewMessage("Prize weight must be between 1 and 1000000")
+			}
+			totalWeight += prize.Weight
+		}
+		if len(prizes) > 0 && totalWeight <= 0 {
+			return common.NewMessage("The total prize weight must be greater than 0")
+		}
+	case LotteryTimezoneOptionKey:
+		if value == "" {
+			return nil
+		}
+		if _, err := time.LoadLocation(value); err != nil {
+			return common.NewMessage("Timezone is not a valid IANA timezone")
+		}
+	case LotteryDailyBudgetOptionKey:
+		budget, err := strconv.Atoi(value)
+		if err != nil || budget < 0 || budget > common.MaxWalletQuota {
+			return common.NewMessage("Daily budget is out of range")
+		}
+	}
+	return nil
 }

@@ -957,6 +957,26 @@ export function PaymentSettingsSection({
       }
     }
 
+    // The WeChat Pay public-key mode needs both the key and its ID. Saving one
+    // without the other would leave a half-written, unverifiable configuration.
+    const wechatPublicKey = values.WechatPayPublicKey.trim()
+    const wechatPublicKeyId = values.WechatPayPublicKeyId.trim()
+    if ((wechatPublicKey === '') !== (wechatPublicKeyId === '')) {
+      toast.error(
+        t(
+          'Enter both the WeChat Pay public key and its public key ID, or leave both empty.'
+        )
+      )
+      return
+    }
+    if (
+      wechatPublicKeyId !== '' &&
+      !wechatPublicKeyId.startsWith('PUB_KEY_ID_')
+    ) {
+      toast.error(t('The WeChat Pay public key ID must start with PUB_KEY_ID_'))
+      return
+    }
+
     for (const field of DIRECT_PAY_OPTION_FIELDS) {
       const value = values[field.form]
       if (typeof value === 'string') {
@@ -991,6 +1011,17 @@ export function PaymentSettingsSection({
 
     for (const update of updates) {
       await updateOption.mutateAsync(update)
+    }
+
+    // Write-only secrets are never echoed back. Clear the submitted plaintext
+    // from the form so it does not stay visible after saving.
+    for (const field of DIRECT_PAY_OPTION_FIELDS) {
+      if (field.secret) {
+        form.setValue(field.form as keyof PaymentFormValues, '' as never, {
+          shouldDirty: false,
+          shouldTouch: false,
+        })
+      }
     }
 
     if (!hasWaffoPancakeChanges) {

@@ -49,6 +49,11 @@ const SITE_SECTIONS = [
           legal: {
             user_agreement: settings['legal.user_agreement'],
             privacy_policy: settings['legal.privacy_policy'],
+            refund_policy: settings['legal.refund_policy'],
+            operator_name: settings['legal.operator_name'],
+            contact_email: settings['legal.contact_email'],
+            icp_license: settings['legal.icp_license'],
+            license_notice: settings['legal.license_notice'],
           },
         }}
       />

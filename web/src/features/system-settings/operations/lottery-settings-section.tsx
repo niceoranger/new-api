@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useForm } from 'react-hook-form'
+import { useForm, type Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
@@ -45,11 +45,14 @@ import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
 import { useUpdateOption } from '../hooks/use-update-option'
 
+// Field names stay free of dots: react-hook-form treats a dot as a nested
+// path, which would make the form read undefined initial values and submit a
+// `lottery_setting` object instead of the `lottery_setting.*` option keys.
 type LotteryFormValues = {
-  'lottery_setting.enabled': boolean
-  'lottery_setting.timezone': string
-  'lottery_setting.daily_budget_quota': number
-  'lottery_setting.prizes': string
+  enabled: boolean
+  timezone: string
+  daily_budget_quota: number
+  prizes: string
 }
 
 type LotterySettingsSectionProps = {
@@ -61,18 +64,19 @@ export function LotterySettingsSection(props: LotterySettingsSectionProps) {
   const updateOption = useUpdateOption()
 
   const schema = z.object({
-    'lottery_setting.enabled': z.boolean(),
-    'lottery_setting.timezone': z.string().min(1, {
+    enabled: z.boolean(),
+    timezone: z.string().min(1, {
       error: () => t('Timezone is required'),
     }),
-    'lottery_setting.daily_budget_quota': z.coerce.number().int().min(0, {
+    daily_budget_quota: z.coerce.number().int().min(0, {
       error: () => t('Daily budget cannot be negative'),
     }),
-    'lottery_setting.prizes': z.string().refine(
+    prizes: z.string().refine(
       (value) => {
         if (!value.trim()) return true
         try {
-          return Array.isArray(JSON.parse(value))
+          const parsed = JSON.parse(value)
+          return Array.isArray(parsed)
         } catch {
           return false
         }
@@ -81,20 +85,43 @@ export function LotterySettingsSection(props: LotterySettingsSectionProps) {
     ),
   })
 
-  const form = useForm({
-    resolver: zodResolver(schema),
+  const form = useForm<LotteryFormValues>({
+    resolver: zodResolver(schema) as unknown as Resolver<LotteryFormValues>,
     defaultValues: props.defaultValues,
   })
 
   useResetForm(form, props.defaultValues)
 
   const onSubmit = async (data: LotteryFormValues) => {
-    const updates = Object.entries(data).filter(
-      ([key, value]) =>
-        value !== props.defaultValues[key as keyof LotteryFormValues]
-    )
-    for (const [key, value] of updates) {
-      await updateOption.mutateAsync({ key, value })
+    const updates: Array<{ key: string; value: string }> = []
+    if (data.enabled !== props.defaultValues.enabled) {
+      updates.push({
+        key: 'lottery_setting.enabled',
+        value: String(data.enabled),
+      })
+    }
+    if (data.timezone !== props.defaultValues.timezone) {
+      updates.push({
+        key: 'lottery_setting.timezone',
+        value: data.timezone.trim(),
+      })
+    }
+    if (data.daily_budget_quota !== props.defaultValues.daily_budget_quota) {
+      updates.push({
+        key: 'lottery_setting.daily_budget_quota',
+        value: String(data.daily_budget_quota),
+      })
+    }
+    if (data.prizes !== props.defaultValues.prizes) {
+      // An emptied table restores the built-in prize table; the backend
+      // understands an empty JSON array, not an empty string.
+      updates.push({
+        key: 'lottery_setting.prizes',
+        value: data.prizes.trim() === '' ? '[]' : data.prizes.trim(),
+      })
+    }
+    for (const update of updates) {
+      await updateOption.mutateAsync(update)
     }
   }
 
@@ -109,7 +136,7 @@ export function LotterySettingsSection(props: LotterySettingsSectionProps) {
 
           <FormField
             control={form.control}
-            name='lottery_setting.enabled'
+            name='enabled'
             render={({ field }) => (
               <SettingsSwitchItem>
                 <SettingsSwitchContent>
@@ -133,7 +160,7 @@ export function LotterySettingsSection(props: LotterySettingsSectionProps) {
           <SettingsFormGrid>
             <FormField
               control={form.control}
-              name='lottery_setting.timezone'
+              name='timezone'
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>{t('Timezone')}</FormLabel>
@@ -152,7 +179,7 @@ export function LotterySettingsSection(props: LotterySettingsSectionProps) {
 
             <FormField
               control={form.control}
-              name='lottery_setting.daily_budget_quota'
+              name='daily_budget_quota'
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>{t('Daily Budget (Quota)')}</FormLabel>
@@ -180,7 +207,7 @@ export function LotterySettingsSection(props: LotterySettingsSectionProps) {
 
           <FormField
             control={form.control}
-            name='lottery_setting.prizes'
+            name='prizes'
             render={({ field }) => (
               <FormItem>
                 <FormLabel>{t('Prize Table')}</FormLabel>

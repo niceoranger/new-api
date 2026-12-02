@@ -238,6 +238,9 @@ func InitLogDB() (err error) {
 		common.SetLogDatabaseType(common.MainDatabaseType())
 		initCol()
 		if common.IsMasterNode {
+			// The shared log table is migrated with the main schema, so its
+			// composite indexes are created in the background here.
+			go EnsureLogCompositeIndexes()
 			return MigrateAuditLogs()
 		}
 		return
@@ -354,6 +357,7 @@ func migrateDB() error {
 		&Log{},
 		&Midjourney{},
 		&TopUp{},
+		&TopUpRefund{},
 		&QuotaData{},
 		&Task{},
 		&TaskPlugin{},
@@ -379,6 +383,7 @@ func migrateDB() error {
 		&SupportTicket{},
 		&SupportTicketMessage{},
 		&LotteryRecord{},
+		&LotteryBudget{},
 		&InvoiceRequest{},
 	)
 	if err != nil {
@@ -388,6 +393,9 @@ func migrateDB() error {
 		return err
 	}
 	if err := migrateInvoiceCurrency(); err != nil {
+		return err
+	}
+	if err := migrateInvoiceType(); err != nil {
 		return err
 	}
 	if err := InitializeUserAuthVersions(); err != nil {
@@ -418,7 +426,13 @@ func migrateLOGDB() error {
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return migrateClickHouseLogDB()
 	}
-	return LOG_DB.AutoMigrate(&Log{})
+	if err := LOG_DB.AutoMigrate(&Log{}); err != nil {
+		return err
+	}
+	// The composite indexes are built in the background so a large existing
+	// logs table cannot delay startup.
+	go EnsureLogCompositeIndexes()
+	return nil
 }
 
 func migrateClickHouseLogDB() error {

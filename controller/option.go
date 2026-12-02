@@ -225,6 +225,11 @@ func UpdateOption(c *gin.Context) {
 	default:
 		option.Value = fmt.Sprintf("%v", option.Value)
 	}
+	if option.Key == operation_setting.LotteryPrizesOptionKey && strings.TrimSpace(option.Value.(string)) == "" {
+		// An emptied prize table restores the built-in table; the config layer
+		// only understands an empty JSON array, not an empty string.
+		option.Value = "[]"
+	}
 	switch option.Key {
 	case "QuotaForInviter", "QuotaForInvitee":
 		if isPositiveOptionValue(option.Value.(string)) && !operation_setting.IsPaymentComplianceConfirmed() {

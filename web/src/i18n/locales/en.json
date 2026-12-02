@@ -8245,6 +8245,20 @@
     "Tax number is required for company invoices": "Tax number is required for company invoices",
     "Invoice currency is too long": "Invoice currency is too long",
     "Daily lottery budget has been reached": "Daily lottery budget has been reached",
-    "Only a successful top-up can be refunded": "Only a successful top-up can be refunded"
+    "Only a successful top-up can be refunded": "Only a successful top-up can be refunded",
+    "Subscription orders cannot be refunded from the top-up list": "Subscription orders cannot be refunded from the top-up list",
+    "The refund would invalidate invoice requests already submitted for this currency": "The refund would invalidate invoice requests already submitted for this currency",
+    "The invoice file link must be an http(s) URL": "The invoice file link must be an http(s) URL",
+    "The WeChat Pay notify URL must use https://": "The WeChat Pay notify URL must use https://",
+    "The USD exchange rate is not configured": "The USD exchange rate is not configured",
+    "Every prize needs a label": "Every prize needs a label",
+    "Prize quota is out of range": "Prize quota is out of range",
+    "Prize weight must be between 1 and 1000000": "Prize weight must be between 1 and 1000000",
+    "The total prize weight must be greater than 0": "The total prize weight must be greater than 0",
+    "Timezone is not a valid IANA timezone": "Timezone is not a valid IANA timezone",
+    "Daily budget is out of range": "Daily budget is out of range",
+    "Enter both the WeChat Pay public key and its public key ID, or leave both empty.": "Enter both the WeChat Pay public key and its public key ID, or leave both empty.",
+    "The WeChat Pay public key ID must start with PUB_KEY_ID_": "The WeChat Pay public key ID must start with PUB_KEY_ID_",
+    "Refund reason": "Refund reason"
   }
 }

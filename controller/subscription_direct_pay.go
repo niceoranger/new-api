@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -78,9 +79,15 @@ func SubscriptionRequestDirectPay(c *gin.Context) {
 
 	now := time.Now()
 	tradeNo := fmt.Sprintf("SUBUSR%dNO%s%d", userId, common.GetRandomString(6), now.Unix())
-	// CNY gateways charge the plan amount in CNY, matching the existing Epay
-	// subscription flow. Plan prices are displayed in USD elsewhere.
-	money := decimal.NewFromFloat(plan.PriceAmount).Round(2)
+	// Plan prices are stored and displayed in USD. Alipay and WeChat Pay charge
+	// CNY, so the plan price must be converted with the configured rate; charging
+	// the USD number as CNY would sell every plan at roughly one seventh of its
+	// price.
+	money, err := subscriptionCnyMoney(plan)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	moneyFloat, _ := money.Float64()
 	provider := gateway.provider()
 
@@ -132,6 +139,28 @@ func SubscriptionRequestDirectPay(c *gin.Context) {
 			"expires_at":     now.Add(directPayOrderTimeout).Format(time.RFC3339),
 		},
 	})
+}
+
+// subscriptionCnyMoney converts a plan's USD price to the CNY amount the
+// official Alipay/WeChat gateways charge, and checks it against the direct-pay
+// limits. A plan priced in CNY is already in the gateway currency.
+func subscriptionCnyMoney(plan *model.SubscriptionPlan) (decimal.Decimal, error) {
+	price := decimal.NewFromFloat(plan.PriceAmount)
+	if !strings.EqualFold(strings.TrimSpace(plan.Currency), "CNY") {
+		rate := decimal.NewFromFloat(operation_setting.USDExchangeRate)
+		if !rate.IsPositive() {
+			return decimal.Zero, common.NewMessage("The USD exchange rate is not configured")
+		}
+		price = price.Mul(rate)
+	}
+	money := price.Round(2)
+	if money.LessThan(decimal.NewFromFloat(directPayMinMoney)) {
+		return decimal.Zero, common.NewMessage("Plan amount is too low")
+	}
+	if money.GreaterThan(decimal.NewFromFloat(directPayMaxMoney)) {
+		return decimal.Zero, common.NewMessage("Payment amount cannot exceed {{max}}", map[string]any{"max": int(directPayMaxMoney)})
+	}
+	return money, nil
 }
 
 func subscriptionDirectPaySubject(title string) string {

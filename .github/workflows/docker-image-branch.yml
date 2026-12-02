@@ -79,6 +79,9 @@ jobs:
           echo "${{ needs.prepare.outputs.version }}" > VERSION
           echo "Publishing version: ${{ needs.prepare.outputs.version }} for ${{ matrix.arch }}"
 
+      - name: Resolve image name
+        run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
 
@@ -94,7 +97,7 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: |
-            ghcr.io/${{ github.repository }}
+            ghcr.io/${{ env.IMAGE_NAME }}
 
       - name: Build & push single-arch
         id: build
@@ -104,8 +107,8 @@ jobs:
           platforms: ${{ matrix.platform }}
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.tag_prefix }}-${{ matrix.arch }}
-            ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}
+            ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.tag_prefix }}-${{ matrix.arch }}
+            ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -116,14 +119,14 @@ jobs:
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
       - name: Sign image with cosign
-        run: cosign sign --yes ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes ghcr.io/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
 
       - name: Output digest
         run: |
           echo "### Docker Image Digest (${{ matrix.arch }})" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
-          echo "ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.tag_prefix }}-${{ matrix.arch }}" >> $GITHUB_STEP_SUMMARY
-          echo "ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}" >> $GITHUB_STEP_SUMMARY
+          echo "ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.tag_prefix }}-${{ matrix.arch }}" >> $GITHUB_STEP_SUMMARY
+          echo "ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}" >> $GITHUB_STEP_SUMMARY
           echo "${{ steps.build.outputs.digest }}" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
 
@@ -135,6 +138,9 @@ jobs:
       packages: write
       id-token: write
     steps:
+      - name: Resolve image name
+        run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@c99871dec2022cc055c062a10cc1a1310835ceb4 # v4.3.0
         with:
@@ -145,30 +151,30 @@ jobs:
       - name: Create & push manifest (Docker Hub - branch)
         run: |
           docker buildx imagetools create \
-            -t ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.tag_prefix }} \
-            ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.tag_prefix }}-amd64 \
-            ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.tag_prefix }}-arm64
+            -t ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.tag_prefix }} \
+            ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.tag_prefix }}-amd64 \
+            ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.tag_prefix }}-arm64
 
       - name: Create & push manifest (Docker Hub - versioned)
         run: |
           docker buildx imagetools create \
-            -t ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.version }} \
-            ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.version }}-amd64 \
-            ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.version }}-arm64
+            -t ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.version }} \
+            ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.version }}-amd64 \
+            ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.version }}-arm64
 
       - name: Install cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
       - name: Sign manifests with cosign
         run: |
-          cosign sign --yes ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.tag_prefix }}
-          cosign sign --yes ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.version }}
+          cosign sign --yes ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.tag_prefix }}
+          cosign sign --yes ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.version }}
 
       - name: Output manifest digest
         run: |
           echo "### Multi-arch Manifest Digests" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
-          docker buildx imagetools inspect ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.tag_prefix }} >> $GITHUB_STEP_SUMMARY
+          docker buildx imagetools inspect ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.tag_prefix }} >> $GITHUB_STEP_SUMMARY
           echo "---" >> $GITHUB_STEP_SUMMARY
-          docker buildx imagetools inspect ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.version }} >> $GITHUB_STEP_SUMMARY
+          docker buildx imagetools inspect ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.version }} >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY

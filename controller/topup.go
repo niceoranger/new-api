@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -27,6 +26,7 @@ import (
 
 func GetTopUpInfo(c *gin.Context) {
 	complianceConfirmed := operation_setting.IsPaymentComplianceConfirmed()
+	ps := operation_setting.SnapshotPaymentSetting()
 
 	// 获取支付方式（仅当易支付已启用时才纳入 Epay 支付方式，避免与官方直连的支付宝/微信支付重复展示）
 	payMethods := make([]map[string]string, 0, len(operation_setting.PayMethods)+4)
@@ -37,7 +37,6 @@ func GetTopUpInfo(c *gin.Context) {
 	// 如果启用了官方直连通道，按配置添加支付宝/微信支付方式
 	enableDirectPay := isDirectPayTopUpEnabled()
 	if enableDirectPay {
-		ps := operation_setting.GetPaymentSetting()
 		directPayMin := strconv.Itoa(max(ps.DirectPayMinTopUp, 1))
 		if isAlipayDirectTopUpEnabled() {
 			payMethods = append(payMethods, map[string]string{
@@ -141,12 +140,12 @@ func GetTopUpInfo(c *gin.Context) {
 		"creem_products":          setting.CreemProducts,
 		"pay_methods":             payMethods,
 		"min_topup":               operation_setting.MinTopUp,
-		"direct_pay_min_topup":    max(operation_setting.GetPaymentSetting().DirectPayMinTopUp, 1),
+		"direct_pay_min_topup":    max(ps.DirectPayMinTopUp, 1),
 		"stripe_min_topup":        setting.StripeMinTopUp,
 		"waffo_min_topup":         setting.WaffoMinTopUp,
 		"waffo_pancake_min_topup": setting.WaffoPancakeMinTopUp,
-		"amount_options":          operation_setting.GetPaymentSetting().AmountOptions,
-		"discount":                operation_setting.GetPaymentSetting().AmountDiscount,
+		"amount_options":          ps.AmountOptions,
+		"discount":                ps.AmountDiscount,
 		"topup_link":              common.TopUpLink,
 	}
 	common.ApiSuccess(c, data)
@@ -169,7 +168,7 @@ func GetEpayClient() *epay.Client {
 		PartnerID: operation_setting.EpayId,
 		Key:       operation_setting.EpayKey,
 	}
-	if paymentSetting := operation_setting.GetPaymentSetting(); paymentSetting.EpaySignType == operation_setting.EpaySignTypeRSA {
+	if paymentSetting := operation_setting.SnapshotPaymentSetting(); paymentSetting.EpaySignType == operation_setting.EpaySignTypeRSA {
 		config.SignType = epay.SignTypeRSA
 		config.MerchantPrivateKey = paymentSetting.EpayMerchantPrivateKey
 		config.PlatformPublicKey = paymentSetting.EpayPlatformPublicKey
@@ -215,7 +214,7 @@ func getPayMoney(amount int64, group string) float64 {
 	dPrice := decimal.NewFromFloat(operation_setting.Price)
 	// apply optional preset discount by the original request amount (if configured), default 1.0
 	discount := 1.0
-	if ds, ok := operation_setting.GetPaymentSetting().AmountDiscount[int(amount)]; ok {
+	if ds, ok := operation_setting.SnapshotPaymentSetting().AmountDiscount[int(amount)]; ok {
 		if ds > 0 {
 			discount = ds
 		}
@@ -680,11 +679,7 @@ func AdminRefundTopUp(c *gin.Context) {
 	}
 
 	if user, err := model.GetUserById(userId, false); err == nil && user != nil {
-		userSetting, _ := model.GetUserSetting(user.Id, false)
-		content := fmt.Sprintf("A top-up order was refunded. Deducted quota: %d, shortfall: %d. Reason: %s", deducted, shortfall, req.Reason)
-		if notifyErr := service.NotifyUser(user.Id, user.Email, userSetting, dto.NewNotify(dto.NotifyTypeTopUpRefunded, "Top-up refunded", content, nil)); notifyErr != nil {
-			logger.LogWarn(c.Request.Context(), common.LogText("failed to notify user %d about top-up refund: %s", user.Id, notifyErr.Error()))
-		}
+		notifyTopUpRefunded(c.Request.Context(), user.Id, deducted, shortfall, req.Reason)
 	}
 
 	common.ApiSuccess(c, gin.H{
