@@ -47,6 +47,7 @@ import {
 import {
   getDefaultPaymentType,
   getMinTopupAmount,
+  getMinTopupForMethod,
   dispatchSelectedPayment,
 } from './lib'
 import type {
@@ -184,8 +185,8 @@ export function Wallet(props: WalletProps) {
     setPaymentLoading(method.type)
 
     try {
-      // Validate minimum topup
-      const minTopup = getMinTopupAmount(topupInfo)
+      // Validate minimum topup for the selected payment method
+      const minTopup = getMinTopupForMethod(topupInfo, method)
       if (topupAmount < minTopup) {
         return
       }

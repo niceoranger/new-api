@@ -702,129 +702,88 @@ For commercial licensing, please contact support@quantumnous.com
   }
 }
 
-/* ── Console shell (warm reference palette) ─────────────────────────────
+/* ── Console shell ──────────────────────────────────────────────────────
  * Scoped to the authenticated layout so every console page shares one
- * look: a soft aurora wash behind a transparent sidebar and header, with
- * the page on a near-white inset panel and a near-black primary action.
- * The public site keeps the theme preset chosen in settings.
+ * look: a soft wash behind a transparent sidebar and header, with the
+ * page on an inset panel.
  *
- * The base block is the dark palette and `html.light` swaps in the light
- * one, mirroring the class the theme provider toggles on <html>.
+ * The console defines no palette of its own. It inherits the active theme
+ * preset from <body>, so it carries the same tone as the public pages
+ * (docs, model square) in both light and dark mode and follows every
+ * preset switch. Only the shell-specific parts live here: the transparent
+ * sidebar that lets the wash through, and the wash itself, which is mixed
+ * from the theme's accent tokens.
  */
 .console-shell {
   --radius: 0.75rem;
-  --background: #17171a;
-  --foreground: #ecebe7;
-  --card: #1e1e22;
-  --card-foreground: #ecebe7;
-  --popover: #202024;
-  --popover-foreground: #ecebe7;
-  --primary: #ecebe7;
-  --primary-foreground: #17171a;
-  --secondary: #26262b;
-  --secondary-foreground: #ecebe7;
-  --muted: #26262b;
-  --muted-foreground: #9a9890;
-  --accent: #26262b;
-  --accent-foreground: #f3f2ee;
-  --border: #2c2c31;
-  --input: #34343a;
-  --ring: #ecebe7;
-  --chart-1: #4fbf9a;
-  --chart-2: #f0ad58;
-  --chart-3: #6aa9ee;
-  --chart-4: #ef8073;
-  --chart-5: #a393e6;
-  --overview-accent-1: var(--chart-1);
-  --overview-accent-2: var(--chart-2);
-  --overview-accent-3: var(--chart-3);
-  /* Transparent so the aurora wash shows through the sidebar and header. */
+  /* How much accent the wash carries over the theme background. Dark
+   * surfaces need a heavier mix for the same lift. */
+  --wash-strength: 13%;
+  /* Transparent so the wash shows through the sidebar and header. Inactive
+   * items sit back in the muted ink; the active one takes the theme accent
+   * through `--sidebar-accent`. */
   --sidebar: transparent;
-  --sidebar-foreground: #b9b7b0;
-  --sidebar-primary: #ecebe7;
-  --sidebar-primary-foreground: #17171a;
-  --sidebar-accent: #2a2a2f;
-  --sidebar-accent-foreground: #f3f2ee;
+  --sidebar-foreground: var(--muted-foreground);
   --sidebar-border: transparent;
-  --sidebar-ring: #ecebe7;
-  /* Bare text must inherit the console ink, not the public preset's. */
-  color: var(--foreground);
   /* The wash carries its own opaque base layer because the wrapper's
-   * `bg-sidebar` utility resolves to a transparent colour. */
+   * `bg-sidebar` utility resolves to a transparent colour. Browsers without
+   * `color-mix()` keep this plain base; see the block below. */
   background-color: transparent;
-  background-image:
-    radial-gradient(
-      900px 520px at 18% -6%,
-      rgb(255 168 110 / 0.16) 0%,
-      transparent 62%
-    ),
-    radial-gradient(
-      760px 420px at 96% -4%,
-      rgb(120 150 255 / 0.1) 0%,
-      transparent 60%
-    ),
-    radial-gradient(
-      640px 560px at -6% 104%,
-      rgb(80 200 160 / 0.13) 0%,
-      transparent 62%
-    ),
-    radial-gradient(
-      520px 480px at 104% 106%,
-      rgb(90 190 170 / 0.1) 0%,
-      transparent 60%
-    ),
-    linear-gradient(#131316, #131316);
+  background-image: linear-gradient(var(--background), var(--background));
   background-repeat: no-repeat;
 }
 
-html.light .console-shell {
-  --background: #fcfbfa;
-  --foreground: #1f1e1c;
-  --card: #ffffff;
-  --card-foreground: #1f1e1c;
-  --popover: #ffffff;
-  --popover-foreground: #1f1e1c;
-  --primary: #1f1e1c;
-  --primary-foreground: #ffffff;
-  --secondary: #f5f3ef;
-  --secondary-foreground: #2a2926;
-  --muted: #f5f3ef;
-  --muted-foreground: #85827b;
-  --accent: #f1eee9;
-  --accent-foreground: #1f1e1c;
-  --border: #ebe9e4;
-  --input: #e3e1dc;
-  --ring: #1f1e1c;
-  --chart-1: #2f9c7d;
-  --chart-2: #e0953f;
-  --chart-3: #4a8fd9;
-  --chart-4: #d9675a;
-  --chart-5: #8a76cf;
-  --sidebar-foreground: #5b5852;
-  --sidebar-accent: #ffffff;
-  --sidebar-accent-foreground: #1f1e1c;
-  background-image:
-    radial-gradient(
-      900px 520px at 18% -6%,
-      #fbe0c6 0%,
-      transparent 62%
-    ),
-    radial-gradient(
-      760px 420px at 96% -4%,
-      #e6ebf6 0%,
-      transparent 60%
-    ),
-    radial-gradient(
-      640px 560px at -6% 104%,
-      #c9e8d8 0%,
-      transparent 62%
-    ),
-    radial-gradient(
-      520px 480px at 104% 106%,
-      #d4ecdf 0%,
-      transparent 60%
-    ),
-    linear-gradient(#fbf8f4, #fbf8f4);
+.dark .console-shell {
+  --wash-strength: 18%;
+}
+
+/* Accent wash behind the sidebar and header. Guarded explicitly: without
+ * `color-mix()` a dropped mix would paint the accents at full strength. */
+@supports (color: color-mix(in srgb, red, red)) {
+  .console-shell {
+    background-image:
+      radial-gradient(
+        900px 520px at 18% -6%,
+        color-mix(
+            in srgb,
+            var(--primary) var(--wash-strength),
+            var(--background)
+          )
+          0%,
+        transparent 62%
+      ),
+      radial-gradient(
+        760px 420px at 96% -4%,
+        color-mix(
+            in srgb,
+            var(--chart-4) var(--wash-strength),
+            var(--background)
+          )
+          0%,
+        transparent 60%
+      ),
+      radial-gradient(
+        640px 560px at -6% 104%,
+        color-mix(
+            in srgb,
+            var(--chart-2) var(--wash-strength),
+            var(--background)
+          )
+          0%,
+        transparent 62%
+      ),
+      radial-gradient(
+        520px 480px at 104% 106%,
+        color-mix(
+            in srgb,
+            var(--chart-3) var(--wash-strength),
+            var(--background)
+          )
+          0%,
+        transparent 60%
+      ),
+      linear-gradient(var(--background), var(--background));
+  }
 }
 
 /* The header sits directly on the wash: no glass, no divider. */
@@ -833,14 +792,14 @@ html.light .console-shell {
   border-bottom: 0;
 }
 
-/* Inset variant: the page is one near-white panel floating on the wash. */
+/* Inset variant: the page is one panel floating on the wash. */
 @media (min-width: 48rem) {
   .console-shell:has([data-slot='sidebar'][data-variant='inset'])
     [data-slot='sidebar-inset'] {
     border-radius: 16px;
     box-shadow:
-      0 1px 2px rgb(31 30 28 / 0.04),
-      0 12px 32px -16px rgb(31 30 28 / 0.14);
+      0 1px 2px color-mix(in srgb, var(--foreground) 4%, transparent),
+      0 12px 32px -16px color-mix(in srgb, var(--foreground) 14%, transparent);
   }
 }
 
@@ -874,19 +833,23 @@ html.light .console-shell {
   color: var(--sidebar-accent-foreground);
 }
 
-html.light .console-shell [data-slot='sidebar-menu-button'][data-active='true'] {
+html.light
+  .console-shell
+  [data-slot='sidebar-menu-button'][data-active='true'] {
   box-shadow:
-    0 1px 2px rgb(31 30 28 / 0.06),
-    0 4px 12px -4px rgb(31 30 28 / 0.1);
+    0 1px 2px color-mix(in srgb, var(--foreground) 6%, transparent),
+    0 4px 12px -4px color-mix(in srgb, var(--foreground) 10%, transparent);
 }
 
-.console-shell [data-slot='sidebar-menu-button']:not([data-active='true']):hover {
+.console-shell
+  [data-slot='sidebar-menu-button']:not([data-active='true']):hover {
   background: color-mix(in srgb, var(--sidebar-accent) 55%, transparent);
   color: var(--foreground);
 }
 
 /* Floating variant and the mobile sheet need a surface of their own,
- * because `--sidebar` is transparent over the wash. */
+ * because `--sidebar` is transparent over the wash. Mobile sheets mount in a
+ * body portal outside `.console-shell`, so target them directly. */
 .console-shell
   [data-slot='sidebar'][data-variant='floating']
   [data-slot='sidebar-inner'] {
@@ -896,9 +859,34 @@ html.light .console-shell [data-slot='sidebar-menu-button'][data-active='true'] 
   backdrop-filter: blur(12px);
 }
 
-.console-shell [data-slot='sidebar'][data-mobile='true'] {
+[data-slot='sidebar'][data-mobile='true'] {
   --sidebar: var(--card);
-  --sidebar-foreground: var(--foreground);
+  --sidebar-foreground: var(--muted-foreground);
+}
+
+[data-slot='sidebar'][data-mobile='true'] [data-slot='sidebar-group-label'] {
+  height: auto;
+  padding: 0.75rem 0.5rem 0.375rem;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--muted-foreground);
+}
+
+[data-slot='sidebar'][data-mobile='true'] [data-slot='sidebar-menu-button'] {
+  height: 2.5rem;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--sidebar-foreground);
+}
+
+[data-slot='sidebar'][data-mobile='true']
+  [data-slot='sidebar-menu-button'][data-active='true'] {
+  background: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
+  font-weight: 500;
 }
 
 /* ── Home landing surfaces ─────────────────────────────────────────────
@@ -969,44 +957,46 @@ html.light .console-shell [data-slot='sidebar-menu-button'][data-active='true'] 
   z-index: 1;
   display: inline-block;
   white-space: nowrap;
-  font-size: clamp(3.25rem, min(6.8vw, 20cqi), 6rem);
+  font-size: clamp(2.75rem, min(6.8vw, 18cqi), 6rem);
   line-height: 1.1;
   font-weight: 700;
   letter-spacing: 0.01em;
   transform: skewX(-7deg);
   background: linear-gradient(
     180deg,
-    #8fd0ff 0%,
-    #3d95f7 36%,
-    #146ce7 68%,
-    #1b5fd8 100%
+    color-mix(in srgb, var(--primary) 55%, #ffffff) 0%,
+    color-mix(in srgb, var(--primary) 88%, #ffffff) 36%,
+    var(--primary) 70%,
+    color-mix(in srgb, var(--primary) 82%, var(--foreground)) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  filter:
-    drop-shadow(0 3px 0 rgba(18, 80, 180, 0.35)),
-    drop-shadow(0 10px 18px rgba(36, 117, 232, 0.22));
+  filter: drop-shadow(
+      0 3px 0 color-mix(in srgb, var(--primary) 32%, transparent)
+    )
+    drop-shadow(0 10px 18px color-mix(in srgb, var(--primary) 22%, transparent));
 }
 
 .home-crystal-word[data-long='true'] {
-  font-size: clamp(2.5rem, min(6.8vw, 11.2cqi), 6rem);
+  font-size: clamp(1.75rem, min(6.2vw, 10.5cqi), 5.5rem);
 }
 
 .dark .home-crystal-word {
   background: linear-gradient(
     180deg,
-    #f2fbff 0%,
-    #a8d6ff 40%,
-    #6fb6ff 72%,
-    #8ab6ff 100%
+    color-mix(in srgb, var(--primary) 18%, #ffffff) 0%,
+    color-mix(in srgb, var(--primary) 65%, #ffffff) 42%,
+    var(--primary) 76%,
+    color-mix(in srgb, var(--primary) 85%, #ffffff) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  filter:
-    drop-shadow(0 3px 0 rgba(10, 30, 70, 0.6)),
-    drop-shadow(0 10px 20px rgba(130, 191, 248, 0.25));
+  filter: drop-shadow(
+      0 3px 0 color-mix(in srgb, var(--background) 75%, #000000)
+    )
+    drop-shadow(0 10px 20px color-mix(in srgb, var(--primary) 26%, transparent));
 }
 
 .home-hero-quote {
@@ -1040,19 +1030,30 @@ html.light .console-shell [data-slot='sidebar-menu-button'][data-active='true'] 
   box-shadow: 0 3px 8px rgba(36, 69, 133, 0.04);
 }
 
-/* Launch card: progress bar rides to 100% with the site logo on its tail */
+/* Launch card: static full-width card on mobile, floating card on desktop */
 .home-launch {
-  position: absolute;
-  right: 7%;
-  bottom: 65px;
+  position: relative;
   z-index: 10;
-  width: 27%;
-  max-width: 310px;
+  margin-top: 1.25rem;
+  margin-bottom: 1.5rem;
+  width: 100%;
+  max-width: 100%;
   padding: 12px 16px 15px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: color-mix(in srgb, var(--card) 85%, transparent);
   backdrop-filter: blur(8px);
+}
+
+@media (min-width: 64rem) {
+  .home-launch {
+    position: absolute;
+    right: 7%;
+    bottom: 65px;
+    margin: 0;
+    width: 27%;
+    max-width: 310px;
+  }
 }
 
 .home-launch-track {
@@ -1137,29 +1138,42 @@ html.light .console-shell [data-slot='sidebar-menu-button'][data-active='true'] 
   animation: home-float 6s ease-in-out infinite;
 }
 
-/* Observatory panel carries its own ink palette for both themes */
+/* Observatory panel derives its surfaces and ink from active theme tokens */
 .home-observatory {
-  --obs-ink: #10365a;
-  --obs-muted: #4f6f88;
-  --obs-accent: #2f78c9;
-  --obs-stream: rgba(21, 152, 142, 0.18);
-  --obs-card-border: rgba(80, 135, 160, 0.22);
-  border-color: #d0e7ed;
+  --obs-ink: var(--foreground);
+  --obs-muted: var(--muted-foreground);
+  --obs-accent: var(--primary);
+  --obs-stream: color-mix(in srgb, var(--chart-2) 22%, transparent);
+  --obs-card-border: color-mix(in srgb, var(--primary) 20%, var(--border));
+  border-color: color-mix(in srgb, var(--primary) 22%, var(--border));
   background:
-    radial-gradient(ellipse at 95% 0, rgba(210, 243, 237, 0.52), transparent 40%),
-    linear-gradient(130deg, #f0f8ff, #f6fcfc 60%, #eef9f6);
-  box-shadow: 0 18px 60px rgba(47, 124, 147, 0.03);
+    radial-gradient(
+      ellipse at 95% 0,
+      color-mix(in srgb, var(--chart-2) 18%, transparent),
+      transparent 45%
+    ),
+    linear-gradient(
+      130deg,
+      color-mix(in srgb, var(--primary) 7%, var(--card)),
+      var(--card) 60%,
+      color-mix(in srgb, var(--chart-2) 8%, var(--card))
+    );
+  box-shadow: 0 18px 60px color-mix(in srgb, var(--primary) 6%, transparent);
 }
 
 .dark .home-observatory {
-  --obs-ink: #e6f3fb;
-  --obs-muted: #a2bdcb;
-  --obs-accent: #7fd0e8;
-  --obs-stream: rgba(118, 247, 232, 0.14);
-  --obs-card-border: rgba(66, 103, 121, 0.6);
-  border-color: #426779;
-  background: linear-gradient(135deg, #1c3b4c, #214a4c);
-  box-shadow: 0 24px 58px rgba(22, 62, 99, 0.08);
+  --obs-ink: var(--foreground);
+  --obs-muted: var(--muted-foreground);
+  --obs-accent: var(--primary);
+  --obs-stream: color-mix(in srgb, var(--chart-2) 18%, transparent);
+  --obs-card-border: color-mix(in srgb, var(--primary) 28%, var(--border));
+  border-color: color-mix(in srgb, var(--primary) 28%, var(--border));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--primary) 14%, var(--card)),
+    color-mix(in srgb, var(--chart-2) 12%, var(--card))
+  );
+  box-shadow: 0 24px 58px rgba(0, 0, 0, 0.22);
 }
 
 .home-obs-muted {
@@ -1199,7 +1213,7 @@ html.light .console-shell [data-slot='sidebar-menu-button'][data-active='true'] 
 .home-wash-mint {
   background: linear-gradient(
     180deg,
-    rgba(25, 157, 149, 0.075) 0%,
+    color-mix(in srgb, var(--chart-2) 10%, var(--card)) 0%,
     var(--card) 58%
   );
 }
@@ -1207,7 +1221,7 @@ html.light .console-shell [data-slot='sidebar-menu-button'][data-active='true'] 
 .home-wash-blue {
   background: linear-gradient(
     180deg,
-    rgba(36, 117, 232, 0.08) 0%,
+    color-mix(in srgb, var(--primary) 10%, var(--card)) 0%,
     var(--card) 58%
   );
 }
@@ -1215,7 +1229,7 @@ html.light .console-shell [data-slot='sidebar-menu-button'][data-active='true'] 
 .dark .home-wash-mint {
   background: linear-gradient(
     180deg,
-    rgba(45, 212, 191, 0.1) 0%,
+    color-mix(in srgb, var(--chart-2) 14%, var(--card)) 0%,
     var(--card) 62%
   );
 }
@@ -1223,7 +1237,7 @@ html.light .console-shell [data-slot='sidebar-menu-button'][data-active='true'] 
 .dark .home-wash-blue {
   background: linear-gradient(
     180deg,
-    rgba(130, 191, 248, 0.11) 0%,
+    color-mix(in srgb, var(--primary) 14%, var(--card)) 0%,
     var(--card) 62%
   );
 }
@@ -1287,8 +1301,8 @@ html.light .console-shell [data-slot='sidebar-menu-button'][data-active='true'] 
   padding: 18px 24px;
   background: #202b32;
   color: #edf0f3;
-  font-family: var(--font-mono), ui-monospace, 'Cascadia Code', Consolas,
-    monospace;
+  font-family:
+    var(--font-mono), ui-monospace, 'Cascadia Code', Consolas, monospace;
   font-size: 13px;
   line-height: 1.75;
 }
@@ -1322,15 +1336,25 @@ html.light .console-shell [data-slot='sidebar-menu-button'][data-active='true'] 
 
 /* Closing banner */
 .home-closing-banner {
-  background: linear-gradient(110deg, #edf5ff 0%, #ebf7f6 100%);
+  background: linear-gradient(
+    110deg,
+    color-mix(in srgb, var(--primary) 10%, var(--card)) 0%,
+    color-mix(in srgb, var(--chart-2) 10%, var(--card)) 100%
+  );
 }
 
 .dark .home-closing-banner {
-  background: linear-gradient(110deg, #203f58 0%, #244c4d 100%);
+  background: linear-gradient(
+    110deg,
+    color-mix(in srgb, var(--primary) 16%, var(--card)) 0%,
+    color-mix(in srgb, var(--chart-2) 14%, var(--card)) 100%
+  );
 }
 
 .home-closing-logo {
-  filter: drop-shadow(0 10px 16px rgba(36, 117, 232, 0.25));
+  filter: drop-shadow(
+    0 10px 16px color-mix(in srgb, var(--primary) 26%, transparent)
+  );
   animation: home-float 6s ease-in-out infinite;
 }
 

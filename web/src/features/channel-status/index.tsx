@@ -20,11 +20,14 @@ import { useQuery } from '@tanstack/react-query'
 import { Activity } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
+import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { formatNumber, formatPercent, formatTimestamp } from '@/lib/format'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 interface ChannelHealth {
   id: number
@@ -37,11 +40,13 @@ interface ChannelHealth {
 }
 
 async function getChannelStatus(): Promise<ChannelHealth[]> {
-  const res = await api.get<{ success: boolean; data?: ChannelHealth[] }>(
-    '/api/channels/status',
-    { disableDuplicate: true }
-  )
-  return res.data?.data ?? []
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: ChannelHealth[]
+  }>('/api/channels/status', { disableDuplicate: true })
+  const body = requireServerSuccess(res.data)
+  return body.data ?? []
 }
 
 function StatusCell(props: { status: number }) {
@@ -56,7 +61,8 @@ function StatusCell(props: { status: number }) {
 }
 
 export function ChannelStatus() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const query = useQuery({
     queryKey: ['channel-status'],
     queryFn: getChannelStatus,
@@ -72,6 +78,8 @@ export function ChannelStatus() {
         <Skeleton className='h-8 w-full' />
       </div>
     )
+  } else if (query.isError) {
+    body = <ErrorState onRetry={() => void query.refetch()} />
   } else if (rows.length === 0) {
     body = (
       <p className='text-muted-foreground px-4 py-16 text-center text-sm'>
@@ -130,7 +138,7 @@ export function ChannelStatus() {
                       >
                         {formatPercent(rate)}
                         <span className='text-muted-foreground ml-1 text-[11px]'>
-                          ({formatNumber(row.requests)})
+                          ({formatNumber(row.requests, locale)})
                         </span>
                       </span>
                     )}
@@ -148,7 +156,7 @@ export function ChannelStatus() {
   }
 
   return (
-    <SectionPageLayout fixedContent>
+    <SectionPageLayout>
       <SectionPageLayout.Title>{t('Channel Status')}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         <span className='text-muted-foreground flex items-center gap-1.5 text-xs'>

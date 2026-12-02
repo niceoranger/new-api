@@ -17,11 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 /** Returns the caller's affiliate code, creating one on first request */
 export async function getAffCode(): Promise<string> {
-  const res = await api.get<{ success: boolean; data?: string }>(
-    '/api/user/aff'
-  )
-  return res.data?.data ?? ''
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: string
+  }>('/api/user/aff')
+  const body = requireServerSuccess(res.data)
+  return body.data ?? ''
 }

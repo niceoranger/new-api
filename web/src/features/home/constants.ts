@@ -28,7 +28,7 @@ export const HOME_CONTAINER =
 export const HOME_WIDE_CONTAINER =
   'mx-auto w-[calc(100%-3rem)] md:w-[88%] md:max-w-[1200px]'
 
-export const DEFAULT_DOCS_URL = 'https://docs.newapi.pro'
+export const DEFAULT_DOCS_URL = '/docs'
 
 /** Figures shown in the hero metric strip. `stability` and `routingLatency` are
  * marketing claims the site owner asked to carry over from the reference

@@ -17,10 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 export interface InvoiceRequest {
   id: number
   user_id: number
+  username?: string
   amount: number
   title: string
   tax_no: string
@@ -31,9 +33,31 @@ export interface InvoiceRequest {
   updated_at: number
 }
 
+export interface InvoiceSummary {
+  total_paid: number
+  used_amount: number
+  available_amount: number
+}
+
 interface PagedInvoices {
   items: InvoiceRequest[]
   total: number
+}
+
+export async function getInvoiceSummary(): Promise<InvoiceSummary> {
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: InvoiceSummary
+  }>('/api/user/invoice/summary')
+  const body = requireServerSuccess(res.data)
+  return (
+    body.data ?? {
+      total_paid: 0,
+      used_amount: 0,
+      available_amount: 0,
+    }
+  )
 }
 
 export async function getInvoices(
@@ -46,11 +70,13 @@ export async function getInvoices(
     page_size: String(pageSize),
   })
   if (options.status) params.set('status', options.status)
-  const res = await api.get<{ success: boolean; data?: PagedInvoices }>(
-    options.all ? '/api/user/invoice-admin' : '/api/user/invoice',
-    { params }
-  )
-  return res.data?.data ?? { items: [], total: 0 }
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: PagedInvoices
+  }>(options.all ? '/api/user/invoice-admin' : '/api/user/invoice', { params })
+  const body = requireServerSuccess(res.data)
+  return body.data ?? { items: [], total: 0 }
 }
 
 export async function createInvoice(input: {
@@ -60,11 +86,25 @@ export async function createInvoice(input: {
   email: string
   remark: string
 }) {
-  const res = await api.post('/api/user/invoice', input)
-  return res.data
+  const res = await api.post<{
+    success: boolean
+    message?: string
+    data?: InvoiceRequest
+  }>('/api/user/invoice', input)
+  return requireServerSuccess(res.data)
+}
+
+export async function cancelInvoice(id: number) {
+  const res = await api.delete<{ success: boolean; message?: string }>(
+    `/api/user/invoice/${id}`
+  )
+  return requireServerSuccess(res.data)
 }
 
 export async function updateInvoiceStatus(id: number, status: string) {
-  const res = await api.put(`/api/user/invoice-admin/${id}/status`, { status })
-  return res.data
+  const res = await api.put<{ success: boolean; message?: string }>(
+    `/api/user/invoice-admin/${id}/status`,
+    { status }
+  )
+  return requireServerSuccess(res.data)
 }

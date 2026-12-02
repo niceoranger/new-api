@@ -40,7 +40,7 @@ export function Closing(props: ClosingProps) {
       <div className={HOME_WIDE_CONTAINER}>
         <AnimateInView
           animation='fade-up'
-          className='home-closing-banner relative flex flex-col items-start gap-5 overflow-hidden rounded-lg border py-6 pr-6 pl-6 sm:pr-[30%] md:min-h-[178px] md:flex-row md:items-center md:gap-6 md:py-7 md:pr-[20%] md:pl-12'
+          className='home-closing-banner relative flex flex-col items-start gap-5 overflow-hidden rounded-lg border px-6 py-6 md:min-h-[178px] md:flex-row md:items-center md:gap-6 md:py-7 md:pr-[24%] md:pl-12 lg:pr-[20%]'
         >
           <svg
             aria-hidden='true'

@@ -218,6 +218,34 @@ export function getMinTopupAmount(topupInfo: TopupInfo | null): number {
 }
 
 /**
+ * Get the minimum topup amount applicable to a specific selected payment method.
+ */
+export function getMinTopupForMethod(
+  topupInfo: TopupInfo | null,
+  method: PaymentMethod | null | undefined
+): number {
+  if (method?.min_topup && method.min_topup > 0) {
+    return method.min_topup
+  }
+  if (!topupInfo || !method) {
+    return getMinTopupAmount(topupInfo)
+  }
+  if (isSub2ApiMerchantPayment(method.type)) {
+    return topupInfo.sub2api_merchant_min_topup || DEFAULT_MIN_TOPUP
+  }
+  if (isStripePayment(method.type)) {
+    return topupInfo.stripe_min_topup || DEFAULT_MIN_TOPUP
+  }
+  if (isWaffoPayment(method.type)) {
+    return topupInfo.waffo_min_topup || DEFAULT_MIN_TOPUP
+  }
+  if (isWaffoPancakePayment(method.type)) {
+    return topupInfo.waffo_pancake_min_topup || DEFAULT_MIN_TOPUP
+  }
+  return getMinTopupAmount(topupInfo)
+}
+
+/**
  * Generate preset amounts based on minimum topup
  */
 export function generatePresetAmounts(minAmount: number): PresetAmount[] {

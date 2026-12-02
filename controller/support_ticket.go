@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 package controller
 
 import (
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -26,6 +27,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+)
+
+const (
+	maxTicketTitleLen    = 200
+	maxTicketCategoryLen = 32
+	maxTicketContentLen  = 10000
 )
 
 type createTicketRequest struct {
@@ -42,28 +49,36 @@ type ticketStatusRequest struct {
 	Status string `json:"status"`
 }
 
-// CreateSupportTicket creates a ticket and its first message for the caller
+// CreateSupportTicket creates a ticket and its first message for the caller.
 func CreateSupportTicket(c *gin.Context) {
 	var req createTicketRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorMsg(c, "invalid request")
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	title := strings.TrimSpace(req.Title)
+	category := strings.TrimSpace(req.Category)
 	content := strings.TrimSpace(req.Content)
 	if title == "" || content == "" {
-		common.ApiErrorMsg(c, "title and content are required")
+		common.ApiErrorT(c, "Title and content are required")
 		return
 	}
-	if len([]rune(title)) > 200 {
-		common.ApiErrorMsg(c, "title is too long")
+	if len([]rune(title)) > maxTicketTitleLen {
+		common.ApiErrorT(c, "Title is too long")
 		return
+	}
+	if len([]rune(category)) > maxTicketCategoryLen || len([]rune(content)) > maxTicketContentLen {
+		common.ApiErrorT(c, "Input exceeds maximum allowed length")
+		return
+	}
+	if category == "" {
+		category = "general"
 	}
 
 	ticket := &model.SupportTicket{
 		UserId:   c.GetInt("id"),
 		Title:    title,
-		Category: strings.TrimSpace(req.Category),
+		Category: category,
 		Status:   model.TicketStatusOpen,
 	}
 	if err := model.CreateSupportTicket(ticket, content); err != nil {
@@ -73,7 +88,7 @@ func CreateSupportTicket(c *gin.Context) {
 	common.ApiSuccess(c, ticket)
 }
 
-// ListSupportTickets returns the caller's tickets
+// ListSupportTickets returns the caller's tickets.
 func ListSupportTickets(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	tickets, total, err := model.ListUserSupportTickets(c.GetInt("id"), pageInfo)
@@ -87,11 +102,11 @@ func ListSupportTickets(c *gin.Context) {
 }
 
 // GetSupportTicket returns one ticket with its messages; users may only read
-// their own tickets, administrators may read any
+// their own tickets, administrators may read any.
 func GetSupportTicket(c *gin.Context) {
 	ticketId, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		common.ApiErrorMsg(c, "invalid ticket id")
+	if err != nil || ticketId <= 0 {
+		common.ApiErrorT(c, "Invalid ticket ID")
 		return
 	}
 	ticket, err := model.GetSupportTicket(ticketId)
@@ -100,7 +115,7 @@ func GetSupportTicket(c *gin.Context) {
 		return
 	}
 	if !isAdminContext(c) && ticket.UserId != c.GetInt("id") {
-		c.Status(403)
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Permission denied"))
 		return
 	}
 	messages, err := model.ListSupportTicketMessages(ticketId)
@@ -111,25 +126,29 @@ func GetSupportTicket(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"ticket": ticket, "messages": messages})
 }
 
-// ReplySupportTicket appends a user reply
+// ReplySupportTicket appends a user reply.
 func ReplySupportTicket(c *gin.Context) {
 	handleTicketReply(c, false)
 }
 
-// AdminReplySupportTicket appends an operator reply
+// AdminReplySupportTicket appends an operator reply.
 func AdminReplySupportTicket(c *gin.Context) {
 	handleTicketReply(c, true)
 }
 
 func handleTicketReply(c *gin.Context, isAdmin bool) {
 	ticketId, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		common.ApiErrorMsg(c, "invalid ticket id")
+	if err != nil || ticketId <= 0 {
+		common.ApiErrorT(c, "Invalid ticket ID")
 		return
 	}
 	var req ticketReplyRequest
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Content) == "" {
-		common.ApiErrorMsg(c, "content is required")
+		common.ApiErrorT(c, "Content is required")
+		return
+	}
+	if len([]rune(strings.TrimSpace(req.Content))) > maxTicketContentLen {
+		common.ApiErrorT(c, "Input exceeds maximum allowed length")
 		return
 	}
 	ticket, err := model.GetSupportTicket(ticketId)
@@ -138,11 +157,7 @@ func handleTicketReply(c *gin.Context, isAdmin bool) {
 		return
 	}
 	if !isAdmin && ticket.UserId != c.GetInt("id") {
-		c.Status(403)
-		return
-	}
-	if ticket.Status == model.TicketStatusClosed {
-		common.ApiErrorMsg(c, "ticket is closed")
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Permission denied"))
 		return
 	}
 	if err := model.AddSupportTicketMessage(ticketId, c.GetInt("id"), isAdmin, req.Content); err != nil {
@@ -152,10 +167,24 @@ func handleTicketReply(c *gin.Context, isAdmin bool) {
 	common.ApiSuccess(c, nil)
 }
 
-// ListAllSupportTickets returns every ticket for operators
+// CloseSupportTicket lets the ticket owner close their own ticket.
+func CloseSupportTicket(c *gin.Context) {
+	ticketId, err := strconv.Atoi(c.Param("id"))
+	if err != nil || ticketId <= 0 {
+		common.ApiErrorT(c, "Invalid ticket ID")
+		return
+	}
+	if err := model.CloseUserSupportTicket(ticketId, c.GetInt("id")); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
+// ListAllSupportTickets returns every ticket for operators.
 func ListAllSupportTickets(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	tickets, total, err := model.ListAllSupportTickets(pageInfo, c.Query("status"))
+	tickets, total, err := model.ListAllSupportTickets(pageInfo, strings.TrimSpace(c.Query("status")))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -165,19 +194,19 @@ func ListAllSupportTickets(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
-// UpdateSupportTicketStatus lets an operator close or reopen a ticket
+// UpdateSupportTicketStatus lets an operator close or reopen a ticket.
 func UpdateSupportTicketStatus(c *gin.Context) {
 	ticketId, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		common.ApiErrorMsg(c, "invalid ticket id")
+	if err != nil || ticketId <= 0 {
+		common.ApiErrorT(c, "Invalid ticket ID")
 		return
 	}
 	var req ticketStatusRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorMsg(c, "invalid request")
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if err := model.SetSupportTicketStatus(ticketId, req.Status); err != nil {
+	if err := model.SetSupportTicketStatus(ticketId, strings.TrimSpace(req.Status)); err != nil {
 		common.ApiError(c, err)
 		return
 	}

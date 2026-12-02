@@ -74,6 +74,10 @@ import { AmountOptionsVisualEditor } from './amount-options-visual-editor'
 import { CreemProductsVisualEditor } from './creem-products-visual-editor'
 import { PaymentMethodsVisualEditor } from './payment-methods-visual-editor'
 import {
+  Sub2ApiMerchantSettingsSection,
+  type Sub2ApiMerchantSettingsValues,
+} from './sub2api-merchant-settings-section'
+import {
   formatJsonForEditor,
   getJsonError,
   normalizeJsonForComparison,
@@ -85,10 +89,6 @@ import {
   type WaffoPancakeBinding,
   type WaffoPancakeSettingsValues,
 } from './waffo-pancake-settings-section'
-import {
-  Sub2ApiMerchantSettingsSection,
-  type Sub2ApiMerchantSettingsValues,
-} from './sub2api-merchant-settings-section'
 import {
   type PayMethod,
   WaffoSettingsSection,
@@ -818,6 +818,29 @@ export function PaymentSettingsSection({
       normalizeJsonForComparison(initial.WaffoPayMethods)
     ) {
       updates.push({ key: 'WaffoPayMethods', value: sanitized.WaffoPayMethods })
+    }
+
+    if (sanitized.Sub2ApiMerchantEnabled) {
+      if (!complianceConfirmed) {
+        toast.error(
+          t(
+            'Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them.'
+          )
+        )
+        return
+      }
+      if (
+        !sanitized.Sub2ApiMerchantBaseURL ||
+        !sanitized.Sub2ApiMerchantID ||
+        (!sanitized.Sub2ApiMerchantSecret && !sub2apiMerchantSecretConfigured)
+      ) {
+        toast.error(t('payment.sub2api.missingCredentials'))
+        return
+      }
+      if (!sanitized.Sub2ApiMerchantAlipay && !sanitized.Sub2ApiMerchantWxpay) {
+        toast.error(t('payment.sub2api.noMethodEnabled'))
+        return
+      }
     }
 
     if (sanitized.Sub2ApiMerchantEnabled !== initial.Sub2ApiMerchantEnabled) {

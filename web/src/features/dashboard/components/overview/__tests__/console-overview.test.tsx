@@ -25,19 +25,23 @@ import {
 } from '@tanstack/react-router'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { VChart } from '@visactor/react-vchart'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ThemeProvider } from '@/context/theme-provider'
 import { api } from '@/lib/api'
 import { formatQuota } from '@/lib/format'
+import { useThemeColor } from '@/lib/theme-color'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { ConsoleOverview } from '../console-overview'
 
-vi.mock('@visactor/react-vchart', () => ({ VChart: () => null }))
+vi.mock('@visactor/react-vchart', () => ({ VChart: vi.fn(() => null) }))
 vi.mock('@visactor/vchart', () => ({
   ThemeManager: { setCurrentTheme: vi.fn() },
 }))
+vi.mock('@/lib/theme-color', () => ({ useThemeColor: vi.fn() }))
 
 // Wednesday 2 December 2026, 14:30 local time.
 const NOW = new Date(2026, 11, 2, 14, 30, 0)
@@ -50,11 +54,22 @@ function at(year: number, month: number, day: number, hour = 0): number {
 let client: QueryClient
 let usageRequests: Array<{ start: number; end: number }>
 
+// Shape of the chart spec this overview renders, reduced to the inked parts.
+type TrendSpec = {
+  type: string
+  line: { style: { stroke: string } }
+  area: { style: { fill: { stops: Array<{ color: string }> } } }
+  axes: Array<{ label: { style: { fill: string } } }>
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
   window.localStorage.clear()
   usageRequests = []
+  vi.mocked(VChart).mockClear()
+  // What `useThemeColor` hands back for the clear-blue ink in light mode.
+  vi.mocked(useThemeColor).mockReturnValue('rgba(25, 53, 74, 1.00)')
   useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
   useAuthStore.getState().auth.setUser({
     id: 1,
@@ -103,7 +118,7 @@ beforeEach(() => {
       case '/api/channels/status':
         return { data: { success: true, data: [] } }
       case '/api/notice':
-        return { data: 'Welcome to the gateway' }
+        return { data: 'Welcome to **the gateway**' }
       default:
         throw new Error(`Unexpected overview request: ${url}`)
     }
@@ -117,16 +132,23 @@ afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true)
 })
 
-async function renderOverview() {
+async function renderOverview(theme?: 'light' | 'dark') {
   const router = createRouter({
     routeTree: createRootRoute({ component: ConsoleOverview }),
     history: createMemoryHistory({ initialEntries: ['/dashboard/overview'] }),
   })
   await router.load()
-  return render(
+  const content = (
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>
+  )
+  return render(
+    theme ? (
+      <ThemeProvider defaultTheme={theme}>{content}</ThemeProvider>
+    ) : (
+      content
+    )
   )
 }
 
@@ -175,15 +197,45 @@ describe('console overview', () => {
     )
   })
 
-  it('shows the empty trend message and wallet shortcuts without usage', async () => {
+  it('shows the empty trend message, markdown notice, and billing shortcuts without usage', async () => {
     await renderOverview()
 
     expect(await screen.findByText('No usage in this period')).toBeVisible()
     expect(screen.getAllByText(formatQuota(500000)).length).toBeGreaterThan(0)
-    for (const name of ['Recharge', 'View all']) {
-      const shortcut = screen.getByRole('button', { name })
-      expect(shortcut.tagName).toBe('A')
-      expect(shortcut).toHaveAttribute('href', '/wallet')
-    }
+    expect(screen.getByText('the gateway').tagName).toBe('STRONG')
+
+    const recharge = screen.getByRole('button', { name: 'Recharge' })
+    expect(recharge.tagName).toBe('A')
+    expect(recharge).toHaveAttribute('href', '/wallet')
+
+    const viewAll = screen.getByRole('button', { name: 'View all' })
+    expect(viewAll.tagName).toBe('A')
+    expect(viewAll).toHaveAttribute('href', '/orders')
+  })
+
+  it('inks the area trend chart, axis labels and gradient from the theme foreground', async () => {
+    await renderOverview()
+
+    await waitFor(() => expect(VChart).toHaveBeenCalled())
+    const spec = vi.mocked(VChart).mock.lastCall?.[0].spec as TrendSpec
+    expect(useThemeColor).toHaveBeenCalledWith('--foreground')
+    expect(spec.type).toBe('area')
+    expect(spec.line.style.stroke).toBe('rgba(25, 53, 74, 1)')
+    expect(spec.axes[0].label.style.fill).toBe('rgba(25, 53, 74, 0.45)')
+    expect(spec.area.style.fill.stops[0].color).toBe('rgba(25, 53, 74, 0.1)')
+  })
+
+  it('falls back to light ink in dark mode before CSS variables resolve', async () => {
+    vi.mocked(useThemeColor).mockReturnValue(undefined)
+    await renderOverview('dark')
+
+    await waitFor(() => expect(VChart).toHaveBeenCalled())
+    const spec = vi.mocked(VChart).mock.lastCall?.[0].spec as TrendSpec
+    expect(spec.type).toBe('area')
+    expect(spec.line.style.stroke).toBe('rgba(236, 235, 231, 1)')
+    expect(spec.axes[0].label.style.fill).toBe('rgba(236, 235, 231, 0.45)')
+    expect(spec.area.style.fill.stops[0].color).toBe(
+      'rgba(236, 235, 231, 0.14)'
+    )
   })
 })

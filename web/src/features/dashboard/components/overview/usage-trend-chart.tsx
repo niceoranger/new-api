@@ -30,6 +30,7 @@ import {
 } from '@/features/dashboard/lib/usage-series'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
+import { useThemeColor } from '@/lib/theme-color'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
 
@@ -67,13 +68,17 @@ export function UsageTrendChart(props: UsageTrendChartProps) {
   const [metric, setMetric] = useState<TrendMetric>('spend')
 
   const isDark = resolvedTheme === 'dark'
-  const axisTextColor = isDark
-    ? 'rgba(236, 235, 231, 0.5)'
-    : 'rgba(31, 30, 28, 0.45)'
-  const lineColor = isDark ? '#ecebe7' : '#1f1e1c'
-  const areaTopColor = isDark
-    ? 'rgba(236, 235, 231, 0.14)'
-    : 'rgba(31, 30, 28, 0.1)'
+  // A canvas chart cannot read CSS variables. The theme ink is resolved to an
+  // `rgba(r, g, b, a)` (or `rgb(r, g, b)`) string, and its channels are re-mixed
+  // at the alphas the axis and the area need, so the chart follows the active
+  // theme preset. The fallback respects dark/light mode before hydration.
+  const ink = useThemeColor('--foreground')
+  const inkRgb =
+    ink?.match(/^rgba?\((\d+,\s*\d+,\s*\d+)/)?.[1] ??
+    (isDark ? '236, 235, 231' : '31, 30, 28')
+  const lineColor = `rgba(${inkRgb}, 1)`
+  const axisTextColor = `rgba(${inkRgb}, 0.45)`
+  const areaTopColor = `rgba(${inkRgb}, ${isDark ? 0.14 : 0.1})`
 
   const values = useMemo(() => {
     const labels = buildUsageAxisLabels(props.series, props.bucket)
@@ -114,7 +119,7 @@ export function UsageTrendChart(props: UsageTrendChartProps) {
 
   const spec = useMemo(
     () => ({
-      type: 'line' as const,
+      type: 'area' as const,
       data: [{ id: 'usage', values }],
       xField: 'label',
       yField: 'value',
@@ -197,6 +202,7 @@ export function UsageTrendChart(props: UsageTrendChartProps) {
     metric,
     props.bucket,
     resolvedTheme,
+    lineColor,
     hasData,
     values.map((item) => item.value).join(','),
   ].join('|')

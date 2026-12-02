@@ -11,10 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -33,11 +36,17 @@ const (
 	sub2ApiMerchantMaxMoney          = 3999.0
 	sub2ApiMerchantMaxSkewSeconds    = 300
 	sub2ApiMerchantMaxNotifyBodySize = 1 << 20
+	sub2ApiMerchantPollCooldown      = 2 * time.Second
 )
 
-var sub2ApiMerchantHTTPClient = &http.Client{
-	Timeout: 15 * time.Second,
-}
+var (
+	sub2ApiMerchantHTTPClient = &http.Client{
+		Timeout: 15 * time.Second,
+	}
+	sub2ApiMerchantPollMu      sync.Mutex
+	sub2ApiMerchantLastPolled  = map[string]time.Time{}
+	sub2ApiMerchantMoneyTolDec = decimal.NewFromFloat(0.01)
+)
 
 type Sub2ApiMerchantPayRequest struct {
 	Amount        int64  `json:"amount"`
@@ -124,6 +133,75 @@ func VerifySub2ApiMerchantSignature(secret, timestamp, signature string, body []
 	return nil
 }
 
+func validateSub2ApiMerchantHTTPURL(raw string, allowEmpty bool) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		if allowEmpty {
+			return "", nil
+		}
+		return "", common.NewMessage("Gateway base URL is required")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", common.NewMessage("URL must be a valid http(s) address")
+	}
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
+		return "", common.NewMessage("Private or loopback URLs are not allowed")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return "", common.NewMessage("Private or loopback URLs are not allowed")
+		}
+	}
+	return trimmed, nil
+}
+
+func normalizeSub2ApiMerchantTopUpAmount(rawAmount int64) (billableAmount int64, storedAmount int64) {
+	if operation_setting.GetQuotaDisplayType() != operation_setting.QuotaDisplayTypeTokens {
+		return rawAmount, rawAmount
+	}
+	quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
+	if !quotaPerUnit.IsPositive() {
+		return rawAmount, rawAmount
+	}
+	units := decimal.NewFromInt(rawAmount).Div(quotaPerUnit).IntPart()
+	billable := decimal.NewFromInt(units).Mul(quotaPerUnit).IntPart()
+	return billable, units
+}
+
+func sub2ApiMerchantAmountMatches(expectedMoney, reportedAmount float64) bool {
+	if math.IsNaN(reportedAmount) || math.IsInf(reportedAmount, 0) || reportedAmount <= 0 {
+		return false
+	}
+	expected := decimal.NewFromFloat(expectedMoney).Round(2)
+	reported := decimal.NewFromFloat(reportedAmount).Round(2)
+	return expected.Sub(reported).Abs().LessThanOrEqual(sub2ApiMerchantMoneyTolDec)
+}
+
+func allowSub2ApiMerchantUpstreamPoll(tradeNo string, now time.Time) bool {
+	sub2ApiMerchantPollMu.Lock()
+	defer sub2ApiMerchantPollMu.Unlock()
+	if last, ok := sub2ApiMerchantLastPolled[tradeNo]; ok && now.Sub(last) < sub2ApiMerchantPollCooldown {
+		return false
+	}
+	if len(sub2ApiMerchantLastPolled) > 4096 {
+		for k, v := range sub2ApiMerchantLastPolled {
+			if now.Sub(v) >= time.Minute {
+				delete(sub2ApiMerchantLastPolled, k)
+			}
+		}
+	}
+	sub2ApiMerchantLastPolled[tradeNo] = now
+	return true
+}
+
+func resetSub2ApiMerchantPollThrottle() {
+	sub2ApiMerchantPollMu.Lock()
+	clear(sub2ApiMerchantLastPolled)
+	sub2ApiMerchantPollMu.Unlock()
+}
+
 func getSub2ApiMerchantMinTopup() int64 {
 	minTopup := max(operation_setting.GetPaymentSetting().Sub2ApiMerchantMinTopUp, 1)
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
@@ -151,15 +229,7 @@ func resolveSub2ApiMerchantPayMethod(paymentMethod string) (string, bool) {
 }
 
 func resolveSub2ApiMerchantBaseURL() (string, error) {
-	raw := strings.TrimRight(strings.TrimSpace(operation_setting.GetPaymentSetting().Sub2ApiMerchantBaseURL), "/")
-	if raw == "" {
-		return "", errors.New("gateway base URL is empty")
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", errors.New("gateway base URL must be a valid http(s) URL")
-	}
-	return raw, nil
+	return validateSub2ApiMerchantHTTPURL(operation_setting.GetPaymentSetting().Sub2ApiMerchantBaseURL, false)
 }
 
 func resolveSub2ApiMerchantNotifyURL() string {
@@ -225,14 +295,14 @@ func doSub2ApiMerchantRequest[T any](ctx context.Context, method, path string, r
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var errEnv sub2ApiMerchantEnvelope[json.RawMessage]
-		if json.Unmarshal(respBytes, &errEnv) == nil && strings.TrimSpace(errEnv.Message) != "" {
+		if common.Unmarshal(respBytes, &errEnv) == nil && strings.TrimSpace(errEnv.Message) != "" {
 			return nil, fmt.Errorf("upstream status %d: %s", resp.StatusCode, errEnv.Message)
 		}
 		return nil, fmt.Errorf("upstream status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
 	}
 
 	var env sub2ApiMerchantEnvelope[T]
-	if err := json.Unmarshal(respBytes, &env); err != nil {
+	if err := common.Unmarshal(respBytes, &env); err != nil {
 		return nil, fmt.Errorf("decode upstream response: %w", err)
 	}
 	if env.Code != 0 {
@@ -262,8 +332,13 @@ func RequestSub2ApiMerchantAmount(c *gin.Context) {
 		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minTopup}))
 		return
 	}
+	billableAmount, storedAmount := normalizeSub2ApiMerchantTopUpAmount(req.Amount)
+	if storedAmount <= 0 || billableAmount < minTopup {
+		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minTopup}))
+		return
+	}
 	id := c.GetInt("id")
-	if rejectInvalidTopUpQuota(c, id, req.Amount) {
+	if rejectInvalidTopUpQuota(c, id, billableAmount) {
 		return
 	}
 	group, err := model.GetUserGroup(id, true)
@@ -271,13 +346,13 @@ func RequestSub2ApiMerchantAmount(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	payMoney := getPayMoney(req.Amount, group)
+	payMoney := getPayMoney(billableAmount, group)
 	if payMoney < sub2ApiMerchantMinMoney {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
 	}
 	if payMoney > sub2ApiMerchantMaxMoney {
-		paymentError(c, common.NewMessage("Top-up amount cannot exceed {{max}}", map[string]any{"max": int(sub2ApiMerchantMaxMoney)}))
+		paymentError(c, common.NewMessage("Payment amount cannot exceed {{max}}", map[string]any{"max": int(sub2ApiMerchantMaxMoney)}))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "success", "data": strconv.FormatFloat(payMoney, 'f', 2, 64)})
@@ -306,8 +381,13 @@ func RequestSub2ApiMerchantPay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minTopup}))
 		return
 	}
+	billableAmount, amount := normalizeSub2ApiMerchantTopUpAmount(req.Amount)
+	if amount <= 0 || billableAmount < minTopup {
+		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minTopup}))
+		return
+	}
 	id := c.GetInt("id")
-	if rejectInvalidTopUpQuota(c, id, req.Amount) {
+	if rejectInvalidTopUpQuota(c, id, billableAmount) {
 		return
 	}
 	group, err := model.GetUserGroup(id, true)
@@ -315,13 +395,13 @@ func RequestSub2ApiMerchantPay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	payMoney := getPayMoney(req.Amount, group)
+	payMoney := getPayMoney(billableAmount, group)
 	if payMoney < sub2ApiMerchantMinMoney {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
 	}
 	if payMoney > sub2ApiMerchantMaxMoney {
-		paymentError(c, common.NewMessage("Top-up amount cannot exceed {{max}}", map[string]any{"max": int(sub2ApiMerchantMaxMoney)}))
+		paymentError(c, common.NewMessage("Payment amount cannot exceed {{max}}", map[string]any{"max": int(sub2ApiMerchantMaxMoney)}))
 		return
 	}
 	roundedMoney, _ := decimal.NewFromFloat(payMoney).Round(2).Float64()
@@ -331,12 +411,12 @@ func RequestSub2ApiMerchantPay(c *gin.Context) {
 	if siteName == "" {
 		siteName = "API"
 	}
-	subject := fmt.Sprintf("%s 余额充值 (%d)", siteName, req.Amount)
+	subject := fmt.Sprintf("%s 余额充值 (%d)", siteName, billableAmount)
 	if subjectRunes := []rune(subject); len(subjectRunes) > 100 {
 		subject = string(subjectRunes[:100])
 	}
 
-	payloadBytes, err := json.Marshal(sub2ApiMerchantCreateOrderPayload{
+	payloadBytes, err := common.Marshal(sub2ApiMerchantCreateOrderPayload{
 		Amount:     roundedMoney,
 		Subject:    subject,
 		OutOrderID: outOrderID,
@@ -361,16 +441,9 @@ func RequestSub2ApiMerchantPay(c *gin.Context) {
 		if err != nil {
 			errMsg = err.Error()
 		}
-		logger.LogError(c.Request.Context(), common.LogText("Sub2API Merchant failed to create order user_id=%d out_order_id=%s pay_method=%s amount=%d money=%.2f error=%q", id, outOrderID, remotePayMethod, req.Amount, roundedMoney, errMsg))
+		logger.LogError(c.Request.Context(), common.LogText("Sub2API Merchant failed to create order user_id=%d out_order_id=%s pay_method=%s amount=%d money=%.2f error=%q", id, outOrderID, remotePayMethod, billableAmount, roundedMoney, errMsg))
 		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
-	}
-
-	amount := req.Amount
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		dAmount := decimal.NewFromInt(amount)
-		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-		amount = dAmount.Div(dQuotaPerUnit).IntPart()
 	}
 
 	topUp := &model.TopUp{
@@ -397,7 +470,7 @@ func RequestSub2ApiMerchantPay(c *gin.Context) {
 			"out_order_id":   outOrderID,
 			"qr_code":        remoteOrder.QRCode,
 			"pay_url":        remoteOrder.PayURL,
-			"amount":         req.Amount,
+			"amount":         billableAmount,
 			"money":          roundedMoney,
 			"payment_method": req.PaymentMethod,
 			"status":         topUp.Status,
@@ -430,7 +503,7 @@ func GetSub2ApiMerchantOrderStatus(c *gin.Context) {
 		return
 	}
 
-	if !isSub2ApiMerchantConfigured() {
+	if !isSub2ApiMerchantConfigured() || !allowSub2ApiMerchantUpstreamPoll(tradeNo, time.Now()) {
 		common.ApiSuccess(c, gin.H{
 			"trade_no": topUp.TradeNo,
 			"status":   topUp.Status,
@@ -456,22 +529,34 @@ func GetSub2ApiMerchantOrderStatus(c *gin.Context) {
 	localStatus := topUp.Status
 	switch strings.ToUpper(strings.TrimSpace(remote.Status)) {
 	case "COMPLETED":
-		LockOrder(tradeNo)
-		alreadyDone, rechargeErr := model.RechargeSub2ApiMerchant(tradeNo, c.ClientIP())
-		UnlockOrder(tradeNo)
-		if rechargeErr != nil {
-			logger.LogError(c.Request.Context(), common.LogText("Sub2API Merchant polling fulfillment failed trade_no=%s user_id=%d error=%q", tradeNo, userId, rechargeErr.Error()))
+		paidAmount := remote.PayAmount
+		if paidAmount <= 0 {
+			paidAmount = remote.Amount
+		}
+		if !sub2ApiMerchantAmountMatches(topUp.Money, paidAmount) {
+			logger.LogError(c.Request.Context(), common.LogText("Sub2API Merchant polling amount mismatch trade_no=%s user_id=%d expected=%.2f got=%.2f", tradeNo, userId, topUp.Money, paidAmount))
 		} else {
-			localStatus = common.TopUpStatusSuccess
-			if !alreadyDone {
-				logger.LogInfo(c.Request.Context(), common.LogText("Sub2API Merchant top-up fulfilled via polling trade_no=%s user_id=%d", tradeNo, userId))
+			LockOrder(tradeNo)
+			alreadyDone, rechargeErr := model.RechargeSub2ApiMerchant(tradeNo, c.ClientIP())
+			UnlockOrder(tradeNo)
+			if rechargeErr != nil {
+				logger.LogError(c.Request.Context(), common.LogText("Sub2API Merchant polling fulfillment failed trade_no=%s user_id=%d error=%q", tradeNo, userId, rechargeErr.Error()))
+			} else {
+				localStatus = common.TopUpStatusSuccess
+				if !alreadyDone {
+					logger.LogInfo(c.Request.Context(), common.LogText("Sub2API Merchant top-up fulfilled via polling trade_no=%s user_id=%d", tradeNo, userId))
+				}
 			}
 		}
 	case "EXPIRED", "FAILED", "CANCELLED":
 		LockOrder(tradeNo)
-		_ = model.UpdatePendingTopUpStatus(tradeNo, model.PaymentProviderSub2ApiMerchant, common.TopUpStatusExpired)
+		updateErr := model.UpdatePendingTopUpStatus(tradeNo, model.PaymentProviderSub2ApiMerchant, common.TopUpStatusExpired)
 		UnlockOrder(tradeNo)
-		localStatus = common.TopUpStatusExpired
+		if updateErr == nil {
+			localStatus = common.TopUpStatusExpired
+		} else if refreshed := model.GetTopUpByTradeNo(tradeNo); refreshed != nil {
+			localStatus = refreshed.Status
+		}
 	}
 
 	common.ApiSuccess(c, gin.H{
@@ -518,7 +603,7 @@ func Sub2ApiMerchantNotify(c *gin.Context) {
 	}
 
 	var payload sub2ApiMerchantNotifyPayload
-	if err := json.Unmarshal(rawBody, &payload); err != nil {
+	if err := common.Unmarshal(rawBody, &payload); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "invalid json payload"})
 		return
 	}
@@ -527,12 +612,29 @@ func Sub2ApiMerchantNotify(c *gin.Context) {
 		return
 	}
 
-	if payload.Event != "payment.succeeded" || strings.ToUpper(strings.TrimSpace(payload.Status)) != "COMPLETED" {
+	tradeNo := strings.TrimSpace(payload.OutTradeNo)
+	statusUpper := strings.ToUpper(strings.TrimSpace(payload.Status))
+
+	if statusUpper == "EXPIRED" || statusUpper == "FAILED" || statusUpper == "CANCELLED" {
+		if tradeNo == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "missing out_trade_no"})
+			return
+		}
+		LockOrder(tradeNo)
+		updateErr := model.UpdatePendingTopUpStatus(tradeNo, model.PaymentProviderSub2ApiMerchant, common.TopUpStatusExpired)
+		UnlockOrder(tradeNo)
+		if updateErr != nil && !errors.Is(updateErr, model.ErrTopUpStatusInvalid) && !errors.Is(updateErr, model.ErrTopUpNotFound) {
+			logger.LogWarn(c.Request.Context(), common.LogText("Sub2API Merchant webhook expire update skipped trade_no=%s client_ip=%s error=%q", tradeNo, c.ClientIP(), updateErr.Error()))
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true})
+		return
+	}
+
+	if payload.Event != "payment.succeeded" || statusUpper != "COMPLETED" {
 		c.JSON(http.StatusOK, gin.H{"success": true, "ignored": true})
 		return
 	}
 
-	tradeNo := strings.TrimSpace(payload.OutTradeNo)
 	if tradeNo == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "missing out_trade_no"})
 		return
@@ -540,6 +642,23 @@ func Sub2ApiMerchantNotify(c *gin.Context) {
 
 	LockOrder(tradeNo)
 	defer UnlockOrder(tradeNo)
+
+	topUp := model.GetTopUpByTradeNo(tradeNo)
+	if topUp == nil {
+		logger.LogWarn(c.Request.Context(), common.LogText("Sub2API Merchant webhook order not found trade_no=%s client_ip=%s", tradeNo, c.ClientIP()))
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "order not found"})
+		return
+	}
+	if topUp.PaymentProvider != model.PaymentProviderSub2ApiMerchant {
+		logger.LogWarn(c.Request.Context(), common.LogText("Sub2API Merchant webhook provider mismatch trade_no=%s client_ip=%s", tradeNo, c.ClientIP()))
+		c.JSON(http.StatusConflict, gin.H{"success": false, "message": model.ErrPaymentMethodMismatch.Error()})
+		return
+	}
+	if topUp.Status != common.TopUpStatusSuccess && !sub2ApiMerchantAmountMatches(topUp.Money, payload.Amount) {
+		logger.LogError(c.Request.Context(), common.LogText("Sub2API Merchant webhook amount mismatch trade_no=%s expected=%.2f got=%.2f client_ip=%s", tradeNo, topUp.Money, payload.Amount, c.ClientIP()))
+		c.JSON(http.StatusConflict, gin.H{"success": false, "message": "amount mismatch"})
+		return
+	}
 
 	alreadyDone, err := model.RechargeSub2ApiMerchant(tradeNo, c.ClientIP())
 	if err != nil {

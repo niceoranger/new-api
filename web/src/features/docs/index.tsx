@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { PublicLayout } from '@/components/layout'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { usePricingData } from '@/features/pricing/hooks'
+import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 
 import { FaqPanel } from './components/faq-panel'
@@ -37,6 +38,7 @@ type DocTab = 'guide' | 'faq'
 
 export function Docs() {
   const { t } = useTranslation()
+  const { status } = useStatus()
   const { systemName } = useSystemConfig()
   const { models } = usePricingData()
   const [tab, setTab] = useState<DocTab>('guide')
@@ -52,7 +54,11 @@ export function Docs() {
 
   // Fall back to the first published model so samples are never empty
   const model = selectedModel || modelOptions[0] || MODEL_PLACEHOLDER
-  const base = window.location.origin
+  const base =
+    typeof status?.server_address === 'string' &&
+    status.server_address.trim() !== ''
+      ? status.server_address.trim().replace(/\/+$/, '')
+      : window.location.origin
 
   const guides = useMemo(
     () => buildGuides({ base, model, site: systemName }),

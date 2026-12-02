@@ -216,7 +216,7 @@ export function Observatory() {
                 </span>
                 {t('home.observatory.status')}
               </span>
-              <span className='home-obs-chip rounded-full px-2.5 py-0.5 text-[11px]'>
+              <span className='home-obs-chip rounded-full border px-2.5 py-0.5 text-[11px]'>
                 {t('home.observatory.sync')}
               </span>
             </div>
@@ -233,7 +233,7 @@ export function Observatory() {
                 return (
                   <div
                     key={stat.labelKey}
-                    className='flex flex-col gap-1 px-4 py-4 first:pl-0'
+                    className='flex flex-col gap-1 py-4 pr-4 odd:pl-0 even:pl-4 lg:px-4 lg:first:pl-0 lg:odd:pl-4'
                   >
                     <dt className='home-obs-muted flex items-center gap-1.5 text-[12px]'>
                       <Icon

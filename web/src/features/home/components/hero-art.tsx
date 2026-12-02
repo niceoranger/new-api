@@ -144,7 +144,7 @@ export function HeroArt(props: HeroArtProps) {
         <img
           src={props.logo}
           alt=''
-          className='size-[62% rounded-[22%] object-contain'
+          className='size-[62%] rounded-[22%] object-contain'
         />
       </div>
 

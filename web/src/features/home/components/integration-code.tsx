@@ -49,9 +49,18 @@ export function IntegrationCode() {
     const syncWithHash = () => {
       if (window.location.hash === PANEL_HASH) setOpen(true)
     }
+    const handleAnchorClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      const anchor = target?.closest('a[href="#integration"]')
+      if (anchor) setOpen(true)
+    }
     syncWithHash()
     window.addEventListener('hashchange', syncWithHash)
-    return () => window.removeEventListener('hashchange', syncWithHash)
+    document.addEventListener('click', handleAnchorClick)
+    return () => {
+      window.removeEventListener('hashchange', syncWithHash)
+      document.removeEventListener('click', handleAnchorClick)
+    }
   }, [])
 
   const example =

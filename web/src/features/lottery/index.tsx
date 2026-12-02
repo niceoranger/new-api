@@ -22,18 +22,22 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { getUserProfile } from '@/features/profile/api'
 import { formatQuota, formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { drawLottery, getLotteryStatus } from './api'
 
 export function Lottery() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const setUser = useAuthStore((state) => state.auth.setUser)
   const query = useQuery({
     queryKey: ['lottery'],
     queryFn: getLotteryStatus,
@@ -46,21 +50,31 @@ export function Lottery() {
         toast.success(
           t('lottery.won', { prize: formatQuota(record.prize_quota) })
         )
+        void getUserProfile()
+          .then((profileRes) => {
+            if (profileRes.success && profileRes.data) {
+              setUser(profileRes.data)
+            }
+          })
+          .catch(() => undefined)
       } else {
         toast(t('lottery.prize.thanks'))
       }
-      queryClient.invalidateQueries({ queryKey: ['lottery'] })
+      void queryClient.invalidateQueries({ queryKey: ['lottery'] })
     },
     onError: (error) => handleServerError(error),
   })
 
   const data = query.data
+  const lotteryEnabled = data?.enabled !== false
   const prizes = data?.prizes ?? []
   const history = data?.history ?? []
 
   let historyContent: ReactNode
   if (query.isLoading) {
     historyContent = <Skeleton className='mt-3 h-20 w-full' />
+  } else if (query.isError) {
+    historyContent = <ErrorState onRetry={() => void query.refetch()} />
   } else if (history.length === 0) {
     historyContent = (
       <p className='text-muted-foreground mt-3 text-sm'>
@@ -101,14 +115,18 @@ export function Lottery() {
                   {t('lottery.headline')}
                 </h2>
                 <p className='text-muted-foreground mt-1 text-sm'>
-                  {t('lottery.desc')}
+                  {lotteryEnabled
+                    ? t('lottery.desc')
+                    : t('Daily lottery is currently disabled')}
                 </p>
               </div>
               <Button
                 size='lg'
                 className='gap-2'
                 disabled={
+                  !lotteryEnabled ||
                   query.isLoading ||
+                  query.isError ||
                   drawMutation.isPending ||
                   data?.drawn_today === true
                 }

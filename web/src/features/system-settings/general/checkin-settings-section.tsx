@@ -47,6 +47,7 @@ const schema = z.object({
   enabled: z.boolean(),
   minQuota: z.coerce.number().int().min(0),
   maxQuota: z.coerce.number().int().min(0),
+  lotteryEnabled: z.boolean(),
 })
 
 type Values = z.infer<typeof schema>
@@ -58,10 +59,12 @@ export function CheckinSettingsSection({
     enabled: boolean
     minQuota: number
     maxQuota: number
+    lotteryEnabled?: boolean
   }
 }) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
+  const initialLotteryEnabled = defaultValues.lotteryEnabled ?? true
 
   const form = useForm<Values>({
     resolver: zodResolver(schema) as unknown as Resolver<Values>,
@@ -69,6 +72,7 @@ export function CheckinSettingsSection({
       enabled: defaultValues.enabled,
       minQuota: defaultValues.minQuota,
       maxQuota: defaultValues.maxQuota,
+      lotteryEnabled: initialLotteryEnabled,
     },
   })
 
@@ -96,6 +100,13 @@ export function CheckinSettingsSection({
       updates.push({
         key: 'checkin_setting.max_quota',
         value: String(values.maxQuota),
+      })
+    }
+
+    if (values.lotteryEnabled !== initialLotteryEnabled) {
+      updates.push({
+        key: 'lottery_setting.enabled',
+        value: String(values.lotteryEnabled),
       })
     }
 
@@ -192,6 +203,29 @@ export function CheckinSettingsSection({
               />
             </div>
           )}
+          <FormField
+            control={form.control}
+            name='lotteryEnabled'
+            render={({ field }) => (
+              <SettingsSwitchItem>
+                <SettingsSwitchContent>
+                  <FormLabel>{t('Enable daily lottery')}</FormLabel>
+                  <FormDescription>
+                    {t(
+                      'Allow users to spin the daily lottery once per day for quota rewards'
+                    )}
+                  </FormDescription>
+                </SettingsSwitchContent>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                    disabled={updateOption.isPending || isSubmitting}
+                  />
+                </FormControl>
+              </SettingsSwitchItem>
+            )}
+          />
         </SettingsForm>
       </Form>
     </SettingsSection>

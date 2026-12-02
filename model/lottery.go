@@ -21,10 +21,13 @@ package model
 import (
 	"errors"
 	"math/rand"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"gorm.io/gorm"
 )
 
 // LotteryPrize is one possible outcome of the daily draw. Quota is expressed in
@@ -35,16 +38,22 @@ type LotteryPrize struct {
 	Weight int    `json:"-"`
 }
 
-// DefaultLotteryPrizes is the fixed prize table; a zero-quota prize means "no
-// win today" and still consumes the daily attempt.
+// DefaultLotteryPrizes is the fixed prize table (total weight = 10000:
+// 45%, 30%, 15%, 7%, 2.5%, 0.5%). A zero-quota prize means "no win today"
+// and still consumes the daily attempt.
 var DefaultLotteryPrizes = []LotteryPrize{
-	{Label: "lottery.prize.thanks", Quota: 0, Weight: 45},
-	{Label: "lottery.prize.small", Quota: 1000, Weight: 30},
-	{Label: "lottery.prize.medium", Quota: 5000, Weight: 15},
-	{Label: "lottery.prize.large", Quota: 20000, Weight: 7},
+	{Label: "lottery.prize.thanks", Quota: 0, Weight: 4500},
+	{Label: "lottery.prize.small", Quota: 1000, Weight: 3000},
+	{Label: "lottery.prize.medium", Quota: 5000, Weight: 1500},
+	{Label: "lottery.prize.large", Quota: 20000, Weight: 700},
 	{Label: "lottery.prize.rare", Quota: 100000, Weight: 250},
 	{Label: "lottery.prize.jackpot", Quota: 500000, Weight: 50},
 }
+
+var (
+	ErrLotteryDisabled     error = common.NewMessage("Daily lottery is currently disabled")
+	ErrLotteryAlreadyDrawn error = common.NewMessage("Already drawn today")
+)
 
 // LotteryRecord stores one draw per user per day.
 type LotteryRecord struct {
@@ -56,8 +65,25 @@ type LotteryRecord struct {
 	CreatedAt  int64  `json:"created_at" gorm:"bigint"`
 }
 
-// DrawLottery performs today's draw for the user, if unused.
+func isDuplicateKeyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique constraint") ||
+		strings.Contains(msg, "duplicate entry") ||
+		strings.Contains(msg, "duplicate key")
+}
+
+// DrawLottery performs today's draw for the user, if enabled and unused.
 func DrawLottery(userId int) (*LotteryRecord, error) {
+	if !operation_setting.IsLotteryEnabled() {
+		return nil, ErrLotteryDisabled
+	}
+
 	today := time.Now().Format("2006-01-02")
 	var existing int64
 	if err := DB.Model(&LotteryRecord{}).
@@ -66,7 +92,7 @@ func DrawLottery(userId int) (*LotteryRecord, error) {
 		return nil, err
 	}
 	if existing > 0 {
-		return nil, errors.New("already drawn today")
+		return nil, ErrLotteryAlreadyDrawn
 	}
 
 	prize := pickLotteryPrize()
@@ -77,13 +103,42 @@ func DrawLottery(userId int) (*LotteryRecord, error) {
 		PrizeQuota: prize.Quota,
 		CreatedAt:  time.Now().Unix(),
 	}
-	if err := DB.Create(record).Error; err != nil {
-		return nil, err
-	}
-	if prize.Quota > 0 {
-		if err := IncreaseUserQuota(userId, prize.Quota, false); err != nil {
+
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		if err := DB.Create(record).Error; err != nil {
+			if isDuplicateKeyError(err) {
+				return nil, ErrLotteryAlreadyDrawn
+			}
 			return nil, err
 		}
+		if prize.Quota > 0 {
+			if err := IncreaseUserQuota(userId, prize.Quota, true); err != nil {
+				DB.Delete(record)
+				return nil, err
+			}
+		}
+	} else {
+		err := DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(record).Error; err != nil {
+				if isDuplicateKeyError(err) {
+					return ErrLotteryAlreadyDrawn
+				}
+				return err
+			}
+			if prize.Quota > 0 {
+				return creditTopUpQuota(tx, userId, prize.Quota, nil)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if prize.Quota > 0 {
+			syncCreditUserQuotaCache(userId, prize.Quota, common.LogText("daily lottery"))
+		}
+	}
+
+	if prize.Quota > 0 {
 		RecordLog(userId, LogTypeSystem, common.NewMessage("Daily draw prize {{quota}}", map[string]any{
 			"quota": logger.FormatQuota(prize.Quota),
 		}))
@@ -112,7 +167,10 @@ func GetTodayLotteryRecord(userId int) (*LotteryRecord, error) {
 	var record LotteryRecord
 	err := DB.Where("user_id = ? AND draw_date = ?", userId, today).First(&record).Error
 	if err != nil {
-		return nil, nil
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	return &record, nil
 }

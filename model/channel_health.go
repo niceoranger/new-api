@@ -20,8 +20,42 @@ package model
 
 import (
 	"errors"
+	"math"
+	"slices"
+	"sync"
 	"time"
+
+	"github.com/QuantumNous/new-api/common"
 )
+
+const (
+	channelHealthCacheTTL = 30 * time.Second
+	modelHealthCacheTTL   = 15 * time.Second
+)
+
+type cachedChannelHealth struct {
+	expiresAt time.Time
+	items     []ChannelHealth
+}
+
+type cachedModelHealth struct {
+	expiresAt time.Time
+	items     []ModelHealth
+}
+
+var (
+	healthCacheMu      sync.RWMutex
+	channelHealthCache = map[string]cachedChannelHealth{}
+	modelHealthCache   = map[int]cachedModelHealth{}
+)
+
+// ResetHealthCaches clears in-memory health aggregation caches (primarily for tests).
+func ResetHealthCaches() {
+	healthCacheMu.Lock()
+	clear(channelHealthCache)
+	clear(modelHealthCache)
+	healthCacheMu.Unlock()
+}
 
 // ChannelHealth is the sanitized, user-facing view of a channel: no key, base
 // URL, or upstream provider details leave the server.
@@ -36,17 +70,26 @@ type ChannelHealth struct {
 	Successes int64 `json:"successes"`
 }
 
-// GetChannelHealthForGroup returns the enabled channels serving a group with a
-// rolling success rate derived from consume and error logs.
+// GetChannelHealthForGroup returns all channels configured for a group (including
+// currently disabled or auto-disabled ones) with a rolling success rate derived
+// from consume and error logs.
 func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHealth, error) {
 	if group == "" {
 		return nil, errors.New("group is required")
 	}
 
+	now := time.Now()
+	healthCacheMu.RLock()
+	if entry, ok := channelHealthCache[group]; ok && now.Before(entry.expiresAt) {
+		items := slices.Clone(entry.items)
+		healthCacheMu.RUnlock()
+		return items, nil
+	}
+	healthCacheMu.RUnlock()
+
 	var channelIds []int
 	if err := DB.Model(&Ability{}).
 		Where(commonGroupCol+" = ?", group).
-		Where("enabled = ?", true).
 		Distinct("channel_id").
 		Pluck("channel_id", &channelIds).Error; err != nil {
 		return nil, err
@@ -59,11 +102,15 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 	if err := DB.
 		Select("id", "name", "status", "response_time", "test_time").
 		Where("id IN ?", channelIds).
+		Order("id asc").
 		Find(&channels).Error; err != nil {
 		return nil, err
 	}
+	if len(channels) == 0 {
+		return []ChannelHealth{}, nil
+	}
 
-	since := time.Now().Add(-window).Unix()
+	since := now.Add(-window).Unix()
 	type aggregate struct {
 		ChannelId int
 		Requests  int64
@@ -98,30 +145,58 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 			Successes:    row.Successes,
 		})
 	}
+
+	healthCacheMu.Lock()
+	channelHealthCache[group] = cachedChannelHealth{
+		expiresAt: now.Add(channelHealthCacheTTL),
+		items:     slices.Clone(health),
+	}
+	healthCacheMu.Unlock()
 	return health, nil
 }
 
 // ModelHealth is the per-model health derived from the user's own traffic.
 type ModelHealth struct {
-	ModelName    string  `json:"model_name"`
-	Requests     int64   `json:"requests"`
-	Successes    int64   `json:"successes"`
-	AvgLatencyMs float64 `json:"avg_latency_ms"`
+	ModelName         string  `json:"model_name"`
+	Requests          int64   `json:"requests"`
+	Successes         int64   `json:"successes"`
+	AvgLatencySeconds float64 `json:"avg_latency_seconds"`
+	AvgLatencyMs      float64 `json:"avg_latency_ms"`
 }
 
 // GetUserModelHealth aggregates the caller's recent traffic per model.
 func GetUserModelHealth(userId int, window time.Duration) ([]ModelHealth, error) {
-	since := time.Now().Add(-window).Unix()
+	now := time.Now()
+	healthCacheMu.RLock()
+	if entry, ok := modelHealthCache[userId]; ok && now.Before(entry.expiresAt) {
+		items := slices.Clone(entry.items)
+		healthCacheMu.RUnlock()
+		return items, nil
+	}
+	healthCacheMu.RUnlock()
+
+	since := now.Add(-window).Unix()
 	type row struct {
-		ModelName    string
-		Requests     int64
-		Successes    int64
-		AvgLatencyMs float64
+		ModelName         string
+		Requests          int64
+		Successes         int64
+		AvgLatencySeconds float64
 	}
 	var rows []row
-	err := LOG_DB.Model(&Log{}).
-		Select("model_name, COUNT(*) AS requests, SUM(CASE WHEN type = ? THEN 1 ELSE 0 END) AS successes, COALESCE(AVG(CASE WHEN type = ? THEN use_time ELSE NULL END), 0) AS avg_latency_ms", LogTypeConsume, LogTypeConsume).
+	selectClause := "model_name, COUNT(*) AS requests, SUM(CASE WHEN type = ? THEN 1 ELSE 0 END) AS successes, COALESCE(AVG(CASE WHEN type = ? THEN use_time ELSE NULL END), 0) AS avg_latency_seconds"
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		// ClickHouse AVG over an all-filtered group returns NaN rather than NULL.
+		selectClause = "model_name, COUNT(*) AS requests, SUM(CASE WHEN type = ? THEN 1 ELSE 0 END) AS successes, if(isNaN(avgIf(use_time, type = ?)), 0, avgIf(use_time, type = ?)) AS avg_latency_seconds"
+	}
+	query := LOG_DB.Model(&Log{})
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		query = query.Select(selectClause, LogTypeConsume, LogTypeConsume, LogTypeConsume)
+	} else {
+		query = query.Select(selectClause, LogTypeConsume, LogTypeConsume)
+	}
+	err := query.
 		Where("user_id = ?", userId).
+		Where("model_name != ?", "").
 		Where("created_at >= ?", since).
 		Where("type IN ?", []int{LogTypeConsume, LogTypeError}).
 		Group("model_name").
@@ -133,12 +208,24 @@ func GetUserModelHealth(userId int, window time.Duration) ([]ModelHealth, error)
 	}
 	out := make([]ModelHealth, 0, len(rows))
 	for _, r := range rows {
+		avgSec := r.AvgLatencySeconds
+		if math.IsNaN(avgSec) || math.IsInf(avgSec, 0) || avgSec < 0 {
+			avgSec = 0
+		}
 		out = append(out, ModelHealth{
-			ModelName:    r.ModelName,
-			Requests:     r.Requests,
-			Successes:    r.Successes,
-			AvgLatencyMs: r.AvgLatencyMs,
+			ModelName:         r.ModelName,
+			Requests:          r.Requests,
+			Successes:         r.Successes,
+			AvgLatencySeconds: avgSec,
+			AvgLatencyMs:      avgSec * 1000,
 		})
 	}
+
+	healthCacheMu.Lock()
+	modelHealthCache[userId] = cachedModelHealth{
+		expiresAt: now.Add(modelHealthCacheTTL),
+		items:     slices.Clone(out),
+	}
+	healthCacheMu.Unlock()
 	return out, nil
 }

@@ -221,6 +221,27 @@ func UpdateOption(c *gin.Context) {
 			common.ApiErrorT(c, "Request plugin instances cannot be changed through the general settings API")
 			return
 		}
+		if option.Key == "payment_setting.sub2api_merchant_secret_configured" {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+	}
+	switch option.Key {
+	case "payment_setting.sub2api_merchant_base_url":
+		if _, err := validateSub2ApiMerchantHTTPURL(option.Value.(string), false); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	case "payment_setting.sub2api_merchant_notify_url", "payment_setting.sub2api_merchant_return_url":
+		if _, err := validateSub2ApiMerchantHTTPURL(option.Value.(string), true); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	case "payment_setting.sub2api_merchant_min_topup":
+		if !isPositiveOptionValue(option.Value.(string)) {
+			common.ApiErrorT(c, "Minimum top-up amount must be greater than 0")
+			return
+		}
 	}
 	if option.Key == "TaskPublicAddress" && option.Value.(string) != "" {
 		if err := service.ValidateTaskArtifactBaseURL(option.Value.(string)); err != nil {

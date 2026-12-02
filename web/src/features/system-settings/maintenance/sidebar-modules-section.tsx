@@ -122,11 +122,39 @@ export function SidebarModulesSection({
         title: t('Task logs'),
         description: t('Background job tracker for queued work.'),
       },
+      channel_status: {
+        title: t('Channel Status'),
+        description: t('Live availability and latency of serving channels.'),
+      },
+      model_monitor: {
+        title: t('Model Monitor'),
+        description: t('Per-model request success rate and latency.'),
+      },
     },
     personal: {
       topup: {
         title: t('Wallet'),
         description: t('Top up balance and view billing history.'),
+      },
+      orders: {
+        title: t('My Orders'),
+        description: t('Review top-up orders and payment status.'),
+      },
+      affiliate: {
+        title: t('Affiliate'),
+        description: t('Invite links and affiliate reward transfers.'),
+      },
+      tickets: {
+        title: t('Support Tickets'),
+        description: t('Submit and track support tickets.'),
+      },
+      lottery: {
+        title: t('Daily Lottery'),
+        description: t('Daily draw for random quota rewards.'),
+      },
+      invoices: {
+        title: t('Invoice Requests'),
+        description: t('Submit and manage invoice requests.'),
       },
       personal: {
         title: t('Profile'),

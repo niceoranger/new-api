@@ -16,20 +16,43 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Search } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  RefreshCw,
+  Search,
+} from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { CopyButton } from '@/components/copy-button'
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { getUserBillingHistory } from '@/features/wallet/api'
+import { getUserProfile } from '@/features/profile/api'
+import {
+  getSub2ApiMerchantOrderStatus,
+  getUserBillingHistory,
+} from '@/features/wallet/api'
+import { isSub2ApiMerchantPayment } from '@/features/wallet/lib'
+import { getPaymentMethodName } from '@/features/wallet/lib/billing'
 import type { TopupRecord } from '@/features/wallet/types'
-import { formatQuota, formatTimestamp } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import {
+  formatCurrencyFromUSD,
+  formatLocalCurrencyAmount,
+} from '@/lib/currency'
+import { formatTimestamp } from '@/lib/format'
+import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 const PAGE_SIZE = 20
 
@@ -57,17 +80,17 @@ function StatusBadge(props: { status: string }) {
   return <Badge variant='secondary'>{label}</Badge>
 }
 
-function formatMoney(money: number | undefined): string {
-  if (typeof money !== 'number' || Number.isNaN(money)) return '-'
-  return `¥${money.toFixed(2)}`
-}
-
-function OrderTable(props: { rows: TopupRecord[] }) {
+function OrderTable(props: {
+  rows: TopupRecord[]
+  locale: string
+  syncingTradeNo: string | null
+  onSyncOrder: (tradeNo: string) => void
+}) {
   const { t } = useTranslation()
 
   return (
     <div className='overflow-x-auto'>
-      <table className='w-full min-w-[820px] border-collapse text-sm'>
+      <table className='w-full min-w-[880px] border-collapse text-sm'>
         <thead>
           <tr className='text-muted-foreground border-border border-b text-left text-xs'>
             <th className='px-4 py-2.5 font-medium'>
@@ -89,47 +112,90 @@ function OrderTable(props: { rows: TopupRecord[] }) {
             <th className='px-4 py-2.5 font-medium'>
               {t('orders.column.completed')}
             </th>
+            <th className='px-4 py-2.5 font-medium'>{t('Actions')}</th>
           </tr>
         </thead>
         <tbody>
-          {props.rows.map((row) => (
-            <tr
-              key={row.id}
-              className='border-border/60 hover:bg-muted/30 border-b last:border-0'
-            >
-              <td className='px-4 py-2.5'>
-                <div className='flex items-center gap-1.5'>
-                  <span className='text-foreground font-mono text-xs'>
-                    {row.trade_no}
-                  </span>
-                  <CopyButton
-                    value={row.trade_no}
-                    variant='ghost'
-                    size='icon'
-                    className='text-muted-foreground size-6 shrink-0'
-                  />
-                </div>
-              </td>
-              <td className='text-foreground px-4 py-2.5 font-medium tabular-nums'>
-                {formatMoney(row.money)}
-              </td>
-              <td className='text-muted-foreground px-4 py-2.5 tabular-nums'>
-                {formatQuota(row.amount)}
-              </td>
-              <td className='text-muted-foreground px-4 py-2.5 text-xs'>
-                {row.payment_method || '-'}
-              </td>
-              <td className='px-4 py-2.5'>
-                <StatusBadge status={row.status} />
-              </td>
-              <td className='text-muted-foreground px-4 py-2.5 text-xs whitespace-nowrap'>
-                {row.create_time ? formatTimestamp(row.create_time) : '-'}
-              </td>
-              <td className='text-muted-foreground px-4 py-2.5 text-xs whitespace-nowrap'>
-                {row.complete_time ? formatTimestamp(row.complete_time) : '-'}
-              </td>
-            </tr>
-          ))}
+          {props.rows.map((row) => {
+            const canSync =
+              row.status === 'pending' &&
+              isSub2ApiMerchantPayment(row.payment_method)
+            const syncing = props.syncingTradeNo === row.trade_no
+            return (
+              <tr
+                key={row.id}
+                className='border-border/60 hover:bg-muted/30 border-b last:border-0'
+              >
+                <td className='px-4 py-2.5'>
+                  <div className='flex items-center gap-1.5'>
+                    <span className='text-foreground font-mono text-xs'>
+                      {row.trade_no}
+                    </span>
+                    <CopyButton
+                      value={row.trade_no}
+                      variant='ghost'
+                      size='icon'
+                      className='text-muted-foreground size-6 shrink-0'
+                    />
+                  </div>
+                </td>
+                <td className='text-foreground px-4 py-2.5 font-medium tabular-nums'>
+                  {typeof row.money === 'number' && !Number.isNaN(row.money)
+                    ? formatLocalCurrencyAmount(row.money, {
+                        digitsLarge: 2,
+                        digitsSmall: 2,
+                        abbreviate: false,
+                        locale: props.locale,
+                      })
+                    : '-'}
+                </td>
+                <td className='text-muted-foreground px-4 py-2.5 tabular-nums'>
+                  {formatCurrencyFromUSD(row.amount, {
+                    digitsLarge: 2,
+                    digitsSmall: 2,
+                    abbreviate: false,
+                    locale: props.locale,
+                  })}
+                </td>
+                <td className='text-muted-foreground px-4 py-2.5 text-xs'>
+                  {row.payment_method
+                    ? getPaymentMethodName(row.payment_method, t)
+                    : '-'}
+                </td>
+                <td className='px-4 py-2.5'>
+                  <StatusBadge status={row.status} />
+                </td>
+                <td className='text-muted-foreground px-4 py-2.5 text-xs whitespace-nowrap'>
+                  {row.create_time ? formatTimestamp(row.create_time) : '-'}
+                </td>
+                <td className='text-muted-foreground px-4 py-2.5 text-xs whitespace-nowrap'>
+                  {row.complete_time ? formatTimestamp(row.complete_time) : '-'}
+                </td>
+                <td className='px-4 py-2.5'>
+                  {canSync ? (
+                    <Button
+                      size='sm'
+                      variant='ghost'
+                      disabled={syncing}
+                      onClick={() => props.onSyncOrder(row.trade_no)}
+                    >
+                      {syncing ? (
+                        <Loader2
+                          className='size-3.5 animate-spin'
+                          aria-hidden='true'
+                        />
+                      ) : (
+                        <RefreshCw className='size-3.5' aria-hidden='true' />
+                      )}
+                      {t('payment.sub2api.checkNow')}
+                    </Button>
+                  ) : (
+                    <span className='text-muted-foreground text-xs'>—</span>
+                  )}
+                </td>
+              </tr>
+            )
+          })}
         </tbody>
       </table>
     </div>
@@ -137,14 +203,48 @@ function OrderTable(props: { rows: TopupRecord[] }) {
 }
 
 export function Orders() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const queryClient = useQueryClient()
+  const setUser = useAuthStore((state) => state.auth.setUser)
   const [page, setPage] = useState(1)
   const [keyword, setKeyword] = useState('')
   const [searchInput, setSearchInput] = useState('')
+  const [syncingTradeNo, setSyncingTradeNo] = useState<string | null>(null)
 
   const query = useQuery({
     queryKey: ['orders', page, keyword],
-    queryFn: () => getUserBillingHistory(page, PAGE_SIZE, keyword || undefined),
+    queryFn: async () =>
+      requireServerSuccess(
+        await getUserBillingHistory(page, PAGE_SIZE, keyword || undefined)
+      ),
+  })
+
+  const syncMutation = useMutation({
+    mutationFn: async (tradeNo: string) => {
+      setSyncingTradeNo(tradeNo)
+      return requireServerSuccess(await getSub2ApiMerchantOrderStatus(tradeNo))
+    },
+    onSuccess: (res) => {
+      const nextStatus = res.data?.status
+      if (nextStatus === 'success') {
+        toast.success(t('payment.sub2api.paySuccess'))
+        void getUserProfile()
+          .then((profileRes) => {
+            if (profileRes.success && profileRes.data) {
+              setUser(profileRes.data)
+            }
+          })
+          .catch(() => undefined)
+      } else if (nextStatus === 'expired') {
+        toast.info(t('payment.sub2api.orderExpired'))
+      } else {
+        toast.info(t('payment.sub2api.stillPending'))
+      }
+      void queryClient.invalidateQueries({ queryKey: ['orders'] })
+    },
+    onError: (error) => handleServerError(error),
+    onSettled: () => setSyncingTradeNo(null),
   })
 
   const rows = query.data?.data?.items ?? []
@@ -160,17 +260,26 @@ export function Orders() {
         <Skeleton className='h-8 w-full' />
       </div>
     )
+  } else if (query.isError) {
+    body = <ErrorState onRetry={() => void query.refetch()} />
   } else if (rows.length === 0) {
     body = (
       <div className='text-muted-foreground flex flex-col items-center justify-center gap-2 px-4 py-16 text-sm'>
         <span>{t('orders.empty')}</span>
-        <Button size='sm' variant='outline' render={<a href='/wallet' />}>
+        <Button size='sm' variant='outline' render={<Link to='/wallet' />}>
           {t('Recharge')}
         </Button>
       </div>
     )
   } else {
-    body = <OrderTable rows={rows} />
+    body = (
+      <OrderTable
+        rows={rows}
+        locale={locale}
+        syncingTradeNo={syncingTradeNo}
+        onSyncOrder={(tradeNo) => syncMutation.mutate(tradeNo)}
+      />
+    )
   }
 
   const submitSearch = () => {
@@ -179,7 +288,7 @@ export function Orders() {
   }
 
   return (
-    <SectionPageLayout fixedContent>
+    <SectionPageLayout>
       <SectionPageLayout.Title>{t('My Orders')}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         <div className='flex items-center gap-2'>

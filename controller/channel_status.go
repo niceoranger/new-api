@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 package controller
 
 import (
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -37,8 +38,12 @@ func GetChannelStatus(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	group := strings.TrimSpace(user.Group)
+	if group == "" {
+		group = "default"
+	}
 
-	health, err := model.GetChannelHealthForGroup(user.Group, 24*time.Hour)
+	health, err := model.GetChannelHealthForGroup(group, 24*time.Hour)
 	if err != nil {
 		common.ApiError(c, err)
 		return

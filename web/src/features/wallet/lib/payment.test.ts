@@ -19,8 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { describe, expect, test } from 'vitest'
 
 import { PAYMENT_TYPES } from '../constants'
+import type { TopupInfo } from '../types'
+import { getPaymentMethodName } from './billing'
 import {
   dispatchSelectedPayment,
+  getMinTopupForMethod,
   isStripePayment,
   isSub2ApiMerchantPayment,
   isWaffoPayment,
@@ -109,5 +112,46 @@ describe('payment dispatch', () => {
 
     expect(success).toBe(true)
     expect(calls).toEqual(['sub2api:50:sub2api_alipay'])
+  })
+})
+
+describe('payment method helpers', () => {
+  test('resolves per-method minimum top-up amounts', () => {
+    const info = {
+      enable_online_topup: true,
+      min_topup: 10,
+      stripe_min_topup: 20,
+      enable_sub2api_merchant_topup: true,
+      sub2api_merchant_min_topup: 5,
+      waffo_min_topup: 15,
+      waffo_pancake_min_topup: 25,
+    } as TopupInfo
+
+    expect(
+      getMinTopupForMethod(info, {
+        name: 'Alipay',
+        type: PAYMENT_TYPES.SUB2API_ALIPAY,
+      })
+    ).toBe(5)
+    expect(
+      getMinTopupForMethod(info, {
+        name: 'Stripe',
+        type: PAYMENT_TYPES.STRIPE,
+      })
+    ).toBe(20)
+    expect(
+      getMinTopupForMethod(info, {
+        name: 'Custom',
+        type: PAYMENT_TYPES.SUB2API_WXPAY,
+        min_topup: 8,
+      })
+    ).toBe(8)
+  })
+
+  test('maps sub2api and newer payment methods to display labels', () => {
+    expect(getPaymentMethodName('sub2api_alipay')).toBe('Alipay')
+    expect(getPaymentMethodName('sub2api_wxpay')).toBe('WeChat Pay')
+    expect(getPaymentMethodName('waffo_pancake')).toBe('Waffo Pancake')
+    expect(getPaymentMethodName('balance')).toBe('Balance')
   })
 })

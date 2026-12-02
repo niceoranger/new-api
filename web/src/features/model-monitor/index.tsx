@@ -20,29 +20,46 @@ import { useQuery } from '@tanstack/react-query'
 import { Radar } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
+import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { formatNumber, formatPercent } from '@/lib/format'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 interface ModelHealth {
   model_name: string
   requests: number
   successes: number
+  avg_latency_seconds?: number
   avg_latency_ms: number
 }
 
 async function getModelHealth(): Promise<ModelHealth[]> {
-  const res = await api.get<{ success: boolean; data?: ModelHealth[] }>(
-    '/api/channels/model-status',
-    { disableDuplicate: true }
-  )
-  return res.data?.data ?? []
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: ModelHealth[]
+  }>('/api/channels/model-status', { disableDuplicate: true })
+  const body = requireServerSuccess(res.data)
+  return body.data ?? []
+}
+
+function formatModelLatency(row: ModelHealth): string {
+  const seconds =
+    typeof row.avg_latency_seconds === 'number'
+      ? row.avg_latency_seconds
+      : row.avg_latency_ms / 1000
+  if (row.successes <= 0) return '—'
+  if (seconds <= 0) return '< 1 s'
+  return `${seconds.toFixed(1)} s`
 }
 
 export function ModelMonitor() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const query = useQuery({
     queryKey: ['model-monitor'],
     queryFn: getModelHealth,
@@ -58,6 +75,8 @@ export function ModelMonitor() {
         <Skeleton className='h-8 w-full' />
       </div>
     )
+  } else if (query.isError) {
+    body = <ErrorState onRetry={() => void query.refetch()} />
   } else if (rows.length === 0) {
     body = (
       <p className='text-muted-foreground px-4 py-16 text-center text-sm'>
@@ -95,7 +114,7 @@ export function ModelMonitor() {
                     {row.model_name}
                   </td>
                   <td className='text-muted-foreground px-4 py-2.5 tabular-nums'>
-                    {formatNumber(row.requests)}
+                    {formatNumber(row.requests, locale)}
                   </td>
                   <td className='px-4 py-2.5'>
                     {rate === null ? (
@@ -107,9 +126,7 @@ export function ModelMonitor() {
                     )}
                   </td>
                   <td className='text-muted-foreground px-4 py-2.5 tabular-nums'>
-                    {row.avg_latency_ms > 0
-                      ? `${row.avg_latency_ms.toFixed(1)} s`
-                      : '—'}
+                    {formatModelLatency(row)}
                   </td>
                 </tr>
               )
@@ -121,7 +138,7 @@ export function ModelMonitor() {
   }
 
   return (
-    <SectionPageLayout fixedContent>
+    <SectionPageLayout>
       <SectionPageLayout.Title>{t('Model Monitor')}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         <span className='text-muted-foreground flex items-center gap-1.5 text-xs'>

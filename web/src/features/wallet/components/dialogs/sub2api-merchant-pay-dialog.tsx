@@ -16,15 +16,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { CheckCircle2, ExternalLink, Loader2, RefreshCw, XCircle } from 'lucide-react'
+import {
+  CheckCircle2,
+  ExternalLink,
+  Loader2,
+  RefreshCw,
+  XCircle,
+} from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatLocalCurrencyAmount } from '@/lib/currency'
 
 import { getSub2ApiMerchantOrderStatus } from '../../api'
 import { PAYMENT_TYPES } from '../../constants'
@@ -37,31 +44,56 @@ interface Sub2ApiMerchantPayDialogProps {
   onPaid: () => void
 }
 
+function getSafeHttpUrl(raw: string | undefined): string {
+  if (!raw) return ''
+  try {
+    const parsed = new URL(raw.trim())
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString()
+    }
+  } catch {
+    return ''
+  }
+  return ''
+}
+
 export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
   const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [status, setStatus] = useState<'pending' | 'success' | 'expired'>(
     'pending'
   )
   const [checking, setChecking] = useState(false)
 
+  const onPaidRef = useRef(props.onPaid)
+  onPaidRef.current = props.onPaid
+  const inFlightRef = useRef(false)
+  const settledRef = useRef(false)
+
   const order = props.order
+  const tradeNo = order?.trade_no ?? ''
   const open = !!order
   const isAlipay = order?.payment_method === PAYMENT_TYPES.SUB2API_ALIPAY
-  const qrValue = order?.qr_code || order?.pay_url || ''
-  const payUrl = order?.pay_url || ''
+  const safePayUrl = getSafeHttpUrl(order?.pay_url)
+  const qrValue = order?.qr_code || safePayUrl
 
   const pollStatus = useCallback(
     async (manual: boolean) => {
-      if (!order?.trade_no) return
+      if (!tradeNo || settledRef.current || inFlightRef.current) return
+      inFlightRef.current = true
       try {
         if (manual) setChecking(true)
-        const res = await getSub2ApiMerchantOrderStatus(order.trade_no)
+        const res = await getSub2ApiMerchantOrderStatus(tradeNo)
         const nextStatus = res.data?.status
         if (nextStatus === 'success') {
-          setStatus('success')
-          toast.success(t('payment.sub2api.paySuccess'))
-          props.onPaid()
+          if (!settledRef.current) {
+            settledRef.current = true
+            setStatus('success')
+            toast.success(t('payment.sub2api.paySuccess'))
+            onPaidRef.current()
+          }
         } else if (nextStatus === 'expired') {
+          settledRef.current = true
           setStatus('expired')
         } else if (manual) {
           toast.info(t('payment.sub2api.stillPending'))
@@ -71,30 +103,37 @@ export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
           toast.error(t('payment.sub2api.queryFailed'))
         }
       } finally {
+        inFlightRef.current = false
         if (manual) setChecking(false)
       }
     },
-    [order?.trade_no, props, t]
+    [tradeNo, t]
   )
 
   useEffect(() => {
+    settledRef.current = false
+    inFlightRef.current = false
     setStatus('pending')
-  }, [order?.trade_no])
+  }, [tradeNo])
 
   useEffect(() => {
-    if (!order?.trade_no || status !== 'pending') return
+    if (!tradeNo || status !== 'pending') return
     const timer = window.setInterval(() => {
       void pollStatus(false)
     }, 3000)
     return () => window.clearInterval(timer)
-  }, [order?.trade_no, status, pollStatus])
+  }, [tradeNo, status, pollStatus])
 
-  const formattedExpiry = order?.expires_at
-    ? new Date(order.expires_at).toLocaleTimeString(
-        toIntlLocale(i18n.language),
-        { hour: '2-digit', minute: '2-digit' }
-      )
-    : null
+  let formattedExpiry: string | null = null
+  if (order?.expires_at) {
+    const parsedExpiry = new Date(order.expires_at)
+    if (!Number.isNaN(parsedExpiry.getTime())) {
+      formattedExpiry = parsedExpiry.toLocaleTimeString(locale, {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    }
+  }
 
   const renderStatusContent = () => {
     if (status === 'success') {
@@ -128,15 +167,19 @@ export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
               includeMargin={false}
             />
           </div>
-        ) : null}
+        ) : (
+          <p className='text-muted-foreground py-4 text-center text-sm'>
+            {t('payment.sub2api.missingPayTarget')}
+          </p>
+        )}
 
-        {payUrl ? (
+        {safePayUrl ? (
           <Button
             type='button'
             variant='outline'
             size='sm'
             onClick={() => {
-              window.open(payUrl, '_blank', 'noopener,noreferrer')
+              window.open(safePayUrl, '_blank', 'noopener,noreferrer')
             }}
           >
             <ExternalLink className='mr-1.5 h-3.5 w-3.5' />
@@ -199,7 +242,14 @@ export function Sub2ApiMerchantPayDialog(props: Sub2ApiMerchantPayDialogProps) {
         <div className='flex flex-col items-center gap-4 py-2'>
           <div className='flex items-center gap-2 text-2xl font-bold tracking-tight'>
             {getPaymentIcon(order.payment_method, 'h-6 w-6')}
-            <span>¥{order.money.toFixed(2)}</span>
+            <span>
+              {formatLocalCurrencyAmount(order.money, {
+                digitsLarge: 2,
+                digitsSmall: 2,
+                abbreviate: false,
+                locale,
+              })}
+            </span>
           </div>
 
           {renderStatusContent()}

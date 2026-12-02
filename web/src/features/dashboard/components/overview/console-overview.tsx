@@ -23,12 +23,14 @@ import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { RichContent } from '@/components/rich-content'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { getApiKeys } from '@/features/keys/api'
 import { usePricingData } from '@/features/pricing/hooks'
+import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
@@ -82,11 +84,13 @@ interface ChannelHealthRow {
 }
 
 async function fetchChannelHealth(): Promise<ChannelHealthRow[]> {
-  const res = await api.get<{ success: boolean; data?: ChannelHealthRow[] }>(
-    '/api/channels/status',
-    { disableDuplicate: true }
-  )
-  return res.data?.data ?? []
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: ChannelHealthRow[]
+  }>('/api/channels/status', { disableDuplicate: true })
+  const body = requireServerSuccess(res.data)
+  return body.data ?? []
 }
 
 async function fetchNotice(): Promise<string> {
@@ -131,6 +135,8 @@ export function ConsoleOverview() {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const user = useAuthStore((state) => state.auth.user)
   const { systemName } = useSystemConfig()
+  const walletVisible = useIsSidebarModuleVisible('/wallet')
+  const ordersVisible = useIsSidebarModuleVisible('/orders')
   const { usableGroup, groupRatio } = usePricingData()
   const [rangeDays, setRangeDays] = useState<UsageRangeDays>(7)
 
@@ -215,9 +221,9 @@ export function ConsoleOverview() {
     noticeContent = <Skeleton className='h-16 w-full' />
   } else if (noticeText) {
     noticeContent = (
-      <p className='text-muted-foreground mt-3 line-clamp-[12] text-sm leading-relaxed whitespace-pre-line'>
-        {noticeText}
-      </p>
+      <div className='text-muted-foreground mt-3 max-h-72 overflow-y-auto text-sm leading-relaxed'>
+        <RichContent mode='markdown' content={noticeText} />
+      </div>
     )
   } else {
     noticeContent = (
@@ -258,12 +264,15 @@ export function ConsoleOverview() {
           <div className='grid gap-4 xl:grid-cols-[20rem_minmax(0,1fr)] xl:gap-6'>
             <section
               aria-label={t('Balance')}
-              className='border-border flex flex-col rounded-2xl border bg-[linear-gradient(135deg,color-mix(in_oklch,var(--chart-1)_14%,var(--card))_0%,var(--card)_55%,color-mix(in_oklch,var(--chart-3)_8%,var(--card))_100%)] p-5'
+              className='border-border flex min-w-0 flex-col rounded-2xl border bg-[linear-gradient(135deg,color-mix(in_oklch,var(--chart-1)_14%,var(--card))_0%,var(--card)_55%,color-mix(in_oklch,var(--chart-3)_8%,var(--card))_100%)] p-5'
             >
               <p className='text-muted-foreground text-xs'>
                 {t('Current balance')}
               </p>
-              <p className='mt-2 text-4xl font-medium tracking-tight tabular-nums'>
+              <p
+                className='mt-2 truncate text-3xl font-medium tracking-tight tabular-nums sm:text-4xl'
+                title={formatQuota(remainQuota)}
+              >
                 {formatQuota(remainQuota)}
               </p>
               <p className='text-muted-foreground mt-6 text-xs'>
@@ -277,16 +286,22 @@ export function ConsoleOverview() {
                   {formatQuota(monthUsage)}
                 </AsyncValue>
               </div>
-              <div className='mt-auto flex items-center gap-2 pt-8'>
-                <Button render={<Link to='/wallet' />}>{t('Recharge')}</Button>
-                <Button
-                  variant='ghost'
-                  className='text-foreground'
-                  render={<Link to='/wallet' />}
-                >
-                  {t('View all')}
-                </Button>
-              </div>
+              {walletVisible && (
+                <div className='mt-auto flex items-center gap-2 pt-8'>
+                  <Button render={<Link to='/wallet' />}>
+                    {t('Recharge')}
+                  </Button>
+                  <Button
+                    variant='ghost'
+                    className='text-foreground'
+                    render={
+                      <Link to={ordersVisible ? '/orders' : '/usage-logs'} />
+                    }
+                  >
+                    {t('View all')}
+                  </Button>
+                </div>
+              )}
             </section>
 
             <Suspense
@@ -311,12 +326,12 @@ export function ConsoleOverview() {
             >
               {t('Usage data')}
             </h3>
-            <div className='mt-6 grid gap-8 md:grid-cols-3 md:gap-0'>
-              <div className='md:pr-8'>
+            <div className='mt-6 grid gap-8 xl:grid-cols-3 xl:gap-0'>
+              <div className='xl:pr-8'>
                 <p className='mb-4 text-sm font-medium'>
                   {t(RANGE_LABEL_KEY[rangeDays])}
                 </p>
-                <div className='grid grid-cols-3 gap-4'>
+                <div className='grid grid-cols-2 gap-4 sm:grid-cols-3'>
                   <MetricValue
                     label={t('Spending')}
                     value={
@@ -355,9 +370,9 @@ export function ConsoleOverview() {
                 </div>
               </div>
 
-              <div className='border-t pt-8 md:border-t-0 md:border-l md:pr-8 md:pl-8'>
+              <div className='border-t pt-8 xl:border-t-0 xl:border-l xl:pr-8 xl:pl-8'>
                 <p className='mb-4 text-sm font-medium'>{t('Cumulative')}</p>
-                <div className='grid grid-cols-3 gap-4'>
+                <div className='grid grid-cols-2 gap-4 sm:grid-cols-3'>
                   <MetricValue
                     label={t('Total spend')}
                     value={formatQuota(usedQuota)}
@@ -380,11 +395,11 @@ export function ConsoleOverview() {
                 </div>
               </div>
 
-              <div className='border-t pt-8 md:border-t-0 md:border-l md:pl-8'>
+              <div className='border-t pt-8 xl:border-t-0 xl:border-l xl:pl-8'>
                 <p className='mb-4 text-sm font-medium'>
                   {t('Channel health')}
                 </p>
-                <div className='grid grid-cols-3 gap-4'>
+                <div className='grid grid-cols-2 gap-4 sm:grid-cols-3'>
                   <MetricValue
                     label={t('console.health.serving')}
                     value={

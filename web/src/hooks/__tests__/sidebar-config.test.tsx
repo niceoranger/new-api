@@ -100,16 +100,57 @@ describe('security sidebar visibility', () => {
       { personal: { enabled: true, personal: true, topup: true } },
       { personal: { enabled: true, personal: true } }
     )
-    expect(
+    const titles =
       result.current
         .find((group) => group.id === 'personal')
-        ?.items.map((item) => item.title)
-    ).toEqual(['Wallet', 'Profile', 'Security & Access'])
+        ?.items.map((item) => item.title) ?? []
+    expect(titles).toEqual([
+      'Wallet',
+      'My Orders',
+      'Affiliate',
+      'Support Tickets',
+      'Daily Lottery',
+      'Invoice Requests',
+      'Profile',
+      'Security & Access',
+    ])
     expect(
       result.current
         .flatMap((group) => group.items)
         .some((item) => item.title === 'API Keys')
     ).toBe(true)
+  })
+  it('admin and user settings can hide the newly mapped console and personal modules', () => {
+    const { result } = sidebarFor(
+      {
+        console: { enabled: true, channel_status: false, model_monitor: false },
+        personal: { enabled: true, lottery: false, invoices: false },
+      },
+      {
+        personal: {
+          enabled: true,
+          orders: false,
+          affiliate: false,
+          tickets: false,
+        },
+      }
+    )
+    const titles = result.current
+      .flatMap((group) => group.items)
+      .map((item) => item.title)
+    for (const hidden of [
+      'Channel Status',
+      'Model Monitor',
+      'My Orders',
+      'Affiliate',
+      'Support Tickets',
+      'Daily Lottery',
+      'Invoice Requests',
+    ]) {
+      expect(titles).not.toContain(hidden)
+    }
+    expect(titles).toContain('Wallet')
+    expect(titles).toContain('Profile')
   })
   it.each([
     [{ personal: { enabled: true, security: false } }, undefined],

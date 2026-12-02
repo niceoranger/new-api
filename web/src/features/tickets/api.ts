@@ -17,10 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 export interface SupportTicket {
   id: number
   user_id: number
+  username?: string
   title: string
   category: string
   status: string
@@ -54,19 +56,23 @@ export async function getTickets(
   })
   if (options.status) params.set('status', options.status)
   const endpoint = options.all ? '/api/user/ticket-admin' : '/api/user/ticket'
-  const res = await api.get<{ success: boolean; data?: PagedTickets }>(
-    endpoint,
-    { params }
-  )
-  return res.data?.data ?? { items: [], total: 0 }
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: PagedTickets
+  }>(endpoint, { params })
+  const body = requireServerSuccess(res.data)
+  return body.data ?? { items: [], total: 0 }
 }
 
 export async function getTicketDetail(ticketId: number) {
   const res = await api.get<{
     success: boolean
+    message?: string
     data?: { ticket: SupportTicket; messages: SupportTicketMessage[] }
   }>(`/api/user/ticket/${ticketId}`)
-  return res.data?.data
+  const body = requireServerSuccess(res.data)
+  return body.data
 }
 
 export async function createTicket(input: {
@@ -74,25 +80,41 @@ export async function createTicket(input: {
   category: string
   content: string
 }) {
-  const res = await api.post('/api/user/ticket', input)
-  return res.data
+  const res = await api.post<{
+    success: boolean
+    message?: string
+    data?: SupportTicket
+  }>('/api/user/ticket', input)
+  return requireServerSuccess(res.data)
 }
 
 export async function replyTicket(ticketId: number, content: string) {
-  const res = await api.post(`/api/user/ticket/${ticketId}/reply`, { content })
-  return res.data
+  const res = await api.post<{ success: boolean; message?: string }>(
+    `/api/user/ticket/${ticketId}/reply`,
+    { content }
+  )
+  return requireServerSuccess(res.data)
+}
+
+export async function closeTicket(ticketId: number) {
+  const res = await api.put<{ success: boolean; message?: string }>(
+    `/api/user/ticket/${ticketId}/close`
+  )
+  return requireServerSuccess(res.data)
 }
 
 export async function adminReplyTicket(ticketId: number, content: string) {
-  const res = await api.post(`/api/user/ticket-admin/${ticketId}/reply`, {
-    content,
-  })
-  return res.data
+  const res = await api.post<{ success: boolean; message?: string }>(
+    `/api/user/ticket-admin/${ticketId}/reply`,
+    { content }
+  )
+  return requireServerSuccess(res.data)
 }
 
 export async function updateTicketStatus(ticketId: number, status: string) {
-  const res = await api.put(`/api/user/ticket-admin/${ticketId}/status`, {
-    status,
-  })
-  return res.data
+  const res = await api.put<{ success: boolean; message?: string }>(
+    `/api/user/ticket-admin/${ticketId}/status`,
+    { status }
+  )
+  return requireServerSuccess(res.data)
 }

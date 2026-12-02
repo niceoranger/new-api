@@ -19,7 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 package controller
 
 import (
-	"errors"
+	"math"
+	"net/mail"
 	"strconv"
 	"strings"
 
@@ -27,11 +28,18 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 )
 
-const lotteryHistoryLimit = 20
+const (
+	lotteryHistoryLimit = 20
+	maxInvoiceTitleLen  = 200
+	maxInvoiceTaxNoLen  = 64
+	maxInvoiceEmailLen  = 128
+	maxInvoiceRemarkLen = 1000
+)
 
-// GetLotteryStatus returns whether today's draw is available plus recent draws
+// GetLotteryStatus returns whether today's draw is available plus recent draws.
 func GetLotteryStatus(c *gin.Context) {
 	userId := c.GetInt("id")
 	today, err := model.GetTodayLotteryRecord(userId)
@@ -45,6 +53,7 @@ func GetLotteryStatus(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, gin.H{
+		"enabled":     operation_setting.IsLotteryEnabled(),
 		"drawn_today": today != nil,
 		"today":       today,
 		"history":     history,
@@ -52,12 +61,16 @@ func GetLotteryStatus(c *gin.Context) {
 	})
 }
 
-// DrawLottery performs today's draw
+// DrawLottery performs today's draw.
 func DrawLottery(c *gin.Context) {
+	if !operation_setting.IsLotteryEnabled() {
+		common.ApiError(c, model.ErrLotteryDisabled)
+		return
+	}
 	userId := c.GetInt("id")
 	record, err := model.DrawLottery(userId)
 	if err != nil {
-		common.ApiErrorMsg(c, err.Error())
+		common.ApiError(c, err)
 		return
 	}
 	common.ApiSuccess(c, record)
@@ -75,25 +88,55 @@ type invoiceStatusRequest struct {
 	Status string `json:"status"`
 }
 
-// CreateInvoiceRequest records a user's invoice request
+// GetInvoiceSummary returns the caller's paid, already-claimed, and available
+// invoiceable amounts.
+func GetInvoiceSummary(c *gin.Context) {
+	summary, err := model.GetUserInvoiceSummary(c.GetInt("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, summary)
+}
+
+// CreateInvoiceRequest records a user's invoice request.
 func CreateInvoiceRequest(c *gin.Context) {
 	var req createInvoiceRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorMsg(c, "invalid request")
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	title := strings.TrimSpace(req.Title)
-	if req.Amount <= 0 || title == "" {
-		common.ApiErrorMsg(c, "amount and title are required")
+	taxNo := strings.TrimSpace(req.TaxNo)
+	email := strings.TrimSpace(req.Email)
+	remark := strings.TrimSpace(req.Remark)
+
+	if math.IsNaN(req.Amount) || math.IsInf(req.Amount, 0) || req.Amount <= 0 || title == "" {
+		common.ApiErrorT(c, "Amount and title are required")
 		return
 	}
+	if len([]rune(title)) > maxInvoiceTitleLen {
+		common.ApiErrorT(c, "Title is too long")
+		return
+	}
+	if len([]rune(taxNo)) > maxInvoiceTaxNoLen || len([]rune(email)) > maxInvoiceEmailLen || len([]rune(remark)) > maxInvoiceRemarkLen {
+		common.ApiErrorT(c, "Input exceeds maximum allowed length")
+		return
+	}
+	if email != "" {
+		if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email {
+			common.ApiErrorT(c, "Invalid email address")
+			return
+		}
+	}
+
 	record := &model.InvoiceRequest{
 		UserId: c.GetInt("id"),
 		Amount: req.Amount,
 		Title:  title,
-		TaxNo:  strings.TrimSpace(req.TaxNo),
-		Email:  strings.TrimSpace(req.Email),
-		Remark: strings.TrimSpace(req.Remark),
+		TaxNo:  taxNo,
+		Email:  email,
+		Remark: remark,
 		Status: model.InvoiceStatusPending,
 	}
 	if err := model.CreateInvoiceRequest(record); err != nil {
@@ -103,7 +146,21 @@ func CreateInvoiceRequest(c *gin.Context) {
 	common.ApiSuccess(c, record)
 }
 
-// ListInvoiceRequests returns the caller's invoice requests
+// CancelInvoiceRequest lets the caller cancel their own pending invoice request.
+func CancelInvoiceRequest(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, "Invalid invoice ID")
+		return
+	}
+	if err := model.CancelUserInvoiceRequest(id, c.GetInt("id")); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
+// ListInvoiceRequests returns the caller's invoice requests.
 func ListInvoiceRequests(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	records, total, err := model.ListUserInvoiceRequests(c.GetInt("id"), pageInfo)
@@ -116,10 +173,10 @@ func ListInvoiceRequests(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
-// ListAllInvoiceRequests returns every invoice request for operators
+// ListAllInvoiceRequests returns every invoice request for operators.
 func ListAllInvoiceRequests(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	records, total, err := model.ListAllInvoiceRequests(pageInfo, c.Query("status"))
+	records, total, err := model.ListAllInvoiceRequests(pageInfo, strings.TrimSpace(c.Query("status")))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -129,23 +186,19 @@ func ListAllInvoiceRequests(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
-// UpdateInvoiceRequestStatus lets an operator mark a request issued or rejected
+// UpdateInvoiceRequestStatus lets an operator mark a pending request issued or rejected.
 func UpdateInvoiceRequestStatus(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		common.ApiErrorMsg(c, "invalid invoice id")
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, "Invalid invoice ID")
 		return
 	}
 	var req invoiceStatusRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorMsg(c, "invalid request")
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if err := model.SetInvoiceRequestStatus(id, req.Status); err != nil {
-		if errors.Is(err, model.ErrInvoiceStatusInvalid) {
-			common.ApiErrorMsg(c, err.Error())
-			return
-		}
+	if err := model.SetInvoiceRequestStatus(id, strings.TrimSpace(req.Status)); err != nil {
 		common.ApiError(c, err)
 		return
 	}

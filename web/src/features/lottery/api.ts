@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 export interface LotteryRecord {
   id: number
@@ -33,6 +34,7 @@ export interface LotteryPrize {
 }
 
 export interface LotteryStatus {
+  enabled?: boolean
   drawn_today: boolean
   today: LotteryRecord | null
   history: LotteryRecord[]
@@ -40,11 +42,15 @@ export interface LotteryStatus {
 }
 
 export async function getLotteryStatus(): Promise<LotteryStatus> {
-  const res = await api.get<{ success: boolean; data?: LotteryStatus }>(
-    '/api/user/lottery'
-  )
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: LotteryStatus
+  }>('/api/user/lottery')
+  const body = requireServerSuccess(res.data)
   return (
-    res.data?.data ?? {
+    body.data ?? {
+      enabled: true,
       drawn_today: false,
       today: null,
       history: [],
@@ -54,8 +60,14 @@ export async function getLotteryStatus(): Promise<LotteryStatus> {
 }
 
 export async function drawLottery(): Promise<LotteryRecord> {
-  const res = await api.post<{ success: boolean; data?: LotteryRecord }>(
-    '/api/user/lottery/draw'
-  )
-  return res.data?.data as LotteryRecord
+  const res = await api.post<{
+    success: boolean
+    message?: string
+    data?: LotteryRecord
+  }>('/api/user/lottery/draw')
+  const body = requireServerSuccess(res.data)
+  if (!body.data) {
+    throw new Error('Missing lottery draw record')
+  }
+  return body.data
 }

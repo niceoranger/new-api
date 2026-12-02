@@ -112,6 +112,16 @@ export function SidebarModulesCard() {
           title: t('Task Logs'),
           description: t('System task records'),
         },
+        {
+          key: 'channel_status',
+          title: t('Channel Status'),
+          description: t('Live availability and latency of serving channels.'),
+        },
+        {
+          key: 'model_monitor',
+          title: t('Model Monitor'),
+          description: t('Per-model request success rate and latency.'),
+        },
       ],
     },
     {
@@ -123,6 +133,31 @@ export function SidebarModulesCard() {
           key: 'topup',
           title: t('Wallet Management'),
           description: t('Balance and top-up management'),
+        },
+        {
+          key: 'orders',
+          title: t('My Orders'),
+          description: t('Review top-up orders and payment status.'),
+        },
+        {
+          key: 'affiliate',
+          title: t('Affiliate'),
+          description: t('Invite links and affiliate reward transfers.'),
+        },
+        {
+          key: 'tickets',
+          title: t('Support Tickets'),
+          description: t('Submit and track support tickets.'),
+        },
+        {
+          key: 'lottery',
+          title: t('Daily Lottery'),
+          description: t('Daily draw for random quota rewards.'),
+        },
+        {
+          key: 'invoices',
+          title: t('Invoice Requests'),
+          description: t('Submit and manage invoice requests.'),
         },
         {
           key: 'personal',

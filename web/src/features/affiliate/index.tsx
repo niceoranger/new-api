@@ -18,11 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Gift, Link2, Users } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { CopyButton } from '@/components/copy-button'
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -30,17 +31,32 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { getAffCode } from '@/features/affiliate/api'
 import { getUserProfile } from '@/features/profile/api'
 import { transferAffiliateQuota } from '@/features/wallet/api'
-import { formatNumber, formatQuota } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import {
+  formatNumber,
+  formatQuota,
+  parseQuotaFromDollars,
+  quotaUnitsToDollars,
+} from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 export function Affiliate() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
+  const setUser = useAuthStore((state) => state.auth.setUser)
+  const currencyConfig = useSystemConfigStore((state) => state.config.currency)
   const [amount, setAmount] = useState('')
 
   const profileQuery = useQuery({
     queryKey: ['affiliate', 'profile'],
-    queryFn: getUserProfile,
+    queryFn: async () => requireServerSuccess(await getUserProfile()),
   })
   // Creating the code is idempotent server-side: it returns the existing code
   // or generates one on first visit.
@@ -55,18 +71,70 @@ export function Affiliate() {
     : ''
 
   const transferMutation = useMutation({
-    mutationFn: (quota: number) => transferAffiliateQuota({ quota }),
+    mutationFn: async (quota: number) =>
+      requireServerSuccess(await transferAffiliateQuota({ quota })),
     onSuccess: () => {
       toast.success(t('affiliate.transferred'))
       setAmount('')
-      queryClient.invalidateQueries({ queryKey: ['affiliate'] })
-      queryClient.invalidateQueries({ queryKey: ['user-profile'] })
+      void queryClient.invalidateQueries({ queryKey: ['affiliate'] })
+      void queryClient.invalidateQueries({ queryKey: ['user-profile'] })
+      void getUserProfile()
+        .then((profileRes) => {
+          if (profileRes.success && profileRes.data) {
+            setUser(profileRes.data)
+          }
+        })
+        .catch(() => undefined)
     },
     onError: (error) => handleServerError(error),
   })
 
   const transferableQuota = profile?.aff_quota ?? 0
-  const parsedAmount = Math.floor(Number(amount) || 0)
+  const minimumQuota = Math.ceil(
+    currencyConfig.quotaPerUnit > 0
+      ? currencyConfig.quotaPerUnit
+      : DEFAULT_CURRENCY_CONFIG.quotaPerUnit
+  )
+  const parsedDollars = Number(amount)
+  const transferQuota =
+    Number.isFinite(parsedDollars) && parsedDollars > 0
+      ? parseQuotaFromDollars(parsedDollars)
+      : 0
+  const canTransfer =
+    transferQuota >= minimumQuota && transferQuota <= transferableQuota
+
+  let inviteContent: ReactNode
+  if (codeQuery.isLoading && !inviteLink) {
+    inviteContent = <Skeleton className='mt-3 h-10 w-full' />
+  } else if (inviteLink) {
+    inviteContent = (
+      <div className='border-border bg-muted/40 mt-3 flex items-center gap-2 rounded-lg border px-3 py-2'>
+        <Link2
+          className='text-muted-foreground size-4 shrink-0'
+          aria-hidden='true'
+        />
+        <code className='text-foreground min-w-0 flex-1 truncate font-mono text-xs'>
+          {inviteLink}
+        </code>
+        <CopyButton
+          value={inviteLink}
+          variant='ghost'
+          size='icon'
+          className='text-muted-foreground size-7 shrink-0'
+        />
+      </div>
+    )
+  } else {
+    inviteContent = (
+      <ErrorState
+        className='mt-3'
+        onRetry={() => {
+          void codeQuery.refetch()
+          void profileQuery.refetch()
+        }}
+      />
+    )
+  }
 
   return (
     <SectionPageLayout>
@@ -78,7 +146,7 @@ export function Affiliate() {
               {
                 icon: Users,
                 label: t('affiliate.invited'),
-                value: formatNumber(profile?.aff_count ?? 0),
+                value: formatNumber(profile?.aff_count ?? 0, locale),
               },
               {
                 icon: Gift,
@@ -117,25 +185,7 @@ export function Affiliate() {
             <p className='text-muted-foreground mt-1 text-xs'>
               {t('affiliate.linkDesc')}
             </p>
-            {inviteLink ? (
-              <div className='border-border bg-muted/40 mt-3 flex items-center gap-2 rounded-lg border px-3 py-2'>
-                <Link2
-                  className='text-muted-foreground size-4 shrink-0'
-                  aria-hidden='true'
-                />
-                <code className='text-foreground min-w-0 flex-1 truncate font-mono text-xs'>
-                  {inviteLink}
-                </code>
-                <CopyButton
-                  value={inviteLink}
-                  variant='ghost'
-                  size='icon'
-                  className='text-muted-foreground size-7 shrink-0'
-                />
-              </div>
-            ) : (
-              <Skeleton className='mt-3 h-10 w-full' />
-            )}
+            {inviteContent}
           </section>
 
           <section className='bg-card border-border rounded-xl border p-5'>
@@ -143,24 +193,21 @@ export function Affiliate() {
               {t('affiliate.transferTitle')}
             </h2>
             <p className='text-muted-foreground mt-1 text-xs'>
-              {t('affiliate.transferDesc')}
+              {t('affiliate.transferDesc')} ({t('Minimum:')}{' '}
+              {formatQuota(minimumQuota)})
             </p>
             <div className='mt-3 flex flex-wrap items-center gap-2'>
               <Input
                 value={amount}
                 onChange={(event) => setAmount(event.target.value)}
-                inputMode='numeric'
-                placeholder={t('affiliate.amountPlaceholder')}
+                inputMode='decimal'
+                placeholder={t('Transfer Amount')}
                 aria-label={t('affiliate.transferTitle')}
                 className='w-48'
               />
               <Button
-                disabled={
-                  transferMutation.isPending ||
-                  parsedAmount <= 0 ||
-                  parsedAmount > transferableQuota
-                }
-                onClick={() => transferMutation.mutate(parsedAmount)}
+                disabled={transferMutation.isPending || !canTransfer}
+                onClick={() => transferMutation.mutate(transferQuota)}
               >
                 {t('affiliate.transferAction')}
                 <ArrowRight className='size-4' aria-hidden='true' />
@@ -168,8 +215,10 @@ export function Affiliate() {
               <Button
                 variant='ghost'
                 size='sm'
-                onClick={() => setAmount(String(transferableQuota))}
-                disabled={transferableQuota <= 0}
+                onClick={() =>
+                  setAmount(String(quotaUnitsToDollars(transferableQuota)))
+                }
+                disabled={transferableQuota < minimumQuota}
               >
                 {t('affiliate.transferAll')}
               </Button>
