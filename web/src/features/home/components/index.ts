@@ -16,9 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-export { CTA } from './sections/cta'
+export { Closing } from './sections/closing'
 export { FAQ } from './sections/faq'
-export { Features } from './sections/features'
 export { Hero } from './sections/hero'
-export { HowItWorks } from './sections/how-it-works'
-export { Stats } from './sections/stats'
+export { Observatory } from './sections/observatory'
+export { Pricing } from './sections/pricing'
+export { ProviderBand } from './sections/provider-band'
+export { Services } from './sections/services'
+export { Why } from './sections/why'

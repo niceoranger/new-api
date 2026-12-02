@@ -18,130 +18,165 @@ For commercial licensing, please contact support@quantumnous.com
 */
 /**
  * Home page constants
- * All hardcoded data for home page sections
+ * Layout tokens and provider data that carries no translatable copy.
+ * Section copy lives next to its component so `t('...')` keys stay scannable.
  */
-import { type TFunction } from 'i18next'
 
-// Layout - Main base classes
-export const MAIN_BASE_CLASSES = 'bg-background text-foreground w-full'
+// Reference layout: 82% of the viewport, capped at 1120px (wide: 88% / 1200px)
+export const HOME_CONTAINER =
+  'mx-auto w-[calc(100%-3rem)] md:w-[82%] md:max-w-[1120px]'
+export const HOME_WIDE_CONTAINER =
+  'mx-auto w-[calc(100%-3rem)] md:w-[88%] md:max-w-[1200px]'
 
-// Hero section - AI Applications (Left side)
-export const AI_APPLICATIONS = [
-  'LobeHub.Color',
-  'Dify.Color',
-  'OpenWebUI',
-  'Cline',
-] as const
+export const DEFAULT_DOCS_URL = 'https://docs.newapi.pro'
 
-// Hero section - AI Models (Right side)
-export const AI_MODELS = [
-  'Qwen.Color',
-  'DeepSeek.Color',
-  'Doubao.Color',
-  'OpenAI',
-  'Claude.Color',
-  'Gemini.Color',
-] as const
+/** Figures shown in the hero metric strip. `stability` and `routingLatency` are
+ * marketing claims the site owner asked to carry over from the reference
+ * landing page — confirm them against this deployment before going live. */
+export const HERO_CLAIMS = {
+  stability: '99.9%',
+  routingLatency: '<200ms',
+  models: 'Codex / Claude / ChatGPT',
+} as const
 
-// Hero section - Gateway Features
-export const GATEWAY_FEATURES = [
-  'Cost Tracking',
-  'Model Access',
-  'Guardrails',
-  'Observability',
-  'Budgets',
-  'Load Balancing',
-  'Rate Limiting',
-  'Token Mgmt',
-  'Prompt Caching',
-  'Pass-Through',
-] as const
-
-// Stats section - Default statistics
-export const DEFAULT_STATS = [
-  {
-    value: '50',
-    suffix: '+',
-    description: 'upstream services integrated',
-  },
-  {
-    value: '100',
-    suffix: '+',
-    description: 'model billing support',
-  },
-  {
-    value: '50',
-    suffix: '+',
-    description: 'compatible API routes',
-  },
-  {
-    value: '10',
-    suffix: '+',
-    description: 'scheduling controls',
-  },
-] as const
-
-// Features section - Default features
-export const DEFAULT_FEATURES = [
-  {
-    title: 'Lightning Fast',
-    description:
-      'Optimized network architecture ensures millisecond response times',
-    iconName: 'Zap',
-  },
-  {
-    title: 'Secure & Reliable',
-    description:
-      'Enterprise-grade security with comprehensive permission management',
-    iconName: 'Shield',
-  },
-  {
-    title: 'Global Coverage',
-    description: 'Multi-region deployment for stable global access',
-    iconName: 'Globe',
-  },
-  {
-    title: 'Developer Friendly',
-    description: 'Compatible API routes for common AI application workflows',
-    iconName: 'Code',
-  },
-  {
-    title: 'High Performance',
-    description: 'Support for high concurrency with automatic load balancing',
-    iconName: 'Gauge',
-  },
-  {
-    title: 'Transparent Billing',
-    description: 'Pay-as-you-go with real-time usage monitoring',
-    iconName: 'DollarSign',
-  },
-  {
-    title: 'Team Collaboration',
-    description: 'Multi-user management with flexible permission allocation',
-    iconName: 'Users',
-  },
-  {
-    title: 'Open Source',
-    description: 'Community driven, self-hosted, and extensible',
-    iconName: 'HeartHandshake',
-  },
-] as const
-
-export function getGatewayFeatures(t: TFunction) {
-  return GATEWAY_FEATURES.map((feature) => t(feature))
+export type EcosystemProvider = {
+  name: string
+  icon: string
 }
 
-export function getDefaultStats(t: TFunction) {
-  return DEFAULT_STATS.map((stat) => ({
-    ...stat,
-    description: stat.description ? t(stat.description) : undefined,
-  }))
+// Provider band under the hero; names are brands and stay untranslated
+export const ECOSYSTEM_PROVIDERS: EcosystemProvider[] = [
+  { name: 'OpenAI', icon: 'OpenAI' },
+  { name: 'Claude', icon: 'Claude' },
+  { name: 'Anthropic', icon: 'Anthropic' },
+  { name: 'Gemini', icon: 'Gemini' },
+  { name: 'DeepSeek', icon: 'DeepSeek' },
+  { name: 'Qwen', icon: 'Qwen' },
+  { name: 'Meta', icon: 'Meta' },
+  { name: 'Mistral', icon: 'Mistral' },
+  { name: 'xAI', icon: 'Grok' },
+]
+
+export const CAPABILITY_KEYS = {
+  streaming: 'home.capability.streaming',
+  tools: 'home.capability.tools',
+  vision: 'home.capability.vision',
+  json: 'home.capability.json',
+  reasoning: 'home.capability.reasoning',
+} as const
+
+export type ObservatoryChannel = {
+  code: string
+  /** Protocol endpoint name; a technical term that stays untranslated */
+  title: string
+  route: string
+  /** First request line shown in the mini terminal */
+  authLine: string
+  /** Second request line shown in the mini terminal */
+  bodyLine: string
+  /** SDKs and clients that can call this endpoint unchanged (product names) */
+  clients: string
+  capabilities: Array<keyof typeof CAPABILITY_KEYS>
+  /** Upstream protocol families this endpoint can be translated to */
+  upstream: string[]
 }
 
-export function getDefaultFeatures(t: TFunction) {
-  return DEFAULT_FEATURES.map((feature) => ({
-    ...feature,
-    title: t(feature.title),
-    description: t(feature.description),
-  }))
+export const OBSERVATORY_CHANNELS: ObservatoryChannel[] = [
+  {
+    code: 'CH.01',
+    title: 'Chat Completions',
+    route: '/v1/chat/completions',
+    authLine: 'Authorization: Bearer sk-•••••••',
+    bodyLine: '{ "model": "…", "stream": true }',
+    clients: 'openai SDK · LangChain · LobeChat',
+    capabilities: ['streaming', 'tools', 'vision', 'json'],
+    upstream: ['OpenAI', 'Claude', 'Gemini', 'DeepSeek', 'Qwen', 'Mistral'],
+  },
+  {
+    code: 'CH.02',
+    title: 'Responses API',
+    route: '/v1/responses',
+    authLine: 'Authorization: Bearer sk-•••••••',
+    bodyLine: '{ "model": "…", "input": "…" }',
+    clients: 'openai SDK · Codex · Agents SDK',
+    capabilities: ['streaming', 'tools', 'reasoning'],
+    upstream: ['OpenAI', 'Claude', 'Gemini'],
+  },
+  {
+    code: 'CH.03',
+    title: 'Anthropic Messages',
+    route: '/v1/messages',
+    authLine: 'x-api-key: sk-•••••••',
+    bodyLine: '{ "model": "…", "max_tokens": 1024 }',
+    clients: 'anthropic SDK · Claude Code',
+    capabilities: ['streaming', 'tools', 'vision'],
+    upstream: ['Claude', 'OpenAI', 'Gemini'],
+  },
+  {
+    code: 'CH.04',
+    title: 'Gemini Native',
+    route: '/v1beta/models/{model}:generateContent',
+    authLine: 'x-goog-api-key: sk-•••••••',
+    bodyLine: '{ "contents": [{ "parts": [{ "text": "…" }] }] }',
+    clients: 'google-genai SDK · AI Studio',
+    capabilities: ['streaming', 'tools', 'vision', 'json'],
+    upstream: ['Gemini', 'OpenAI', 'Claude'],
+  },
+]
+
+export type IntegrationExample = {
+  id: 'python' | 'node' | 'curl'
+  label: string
+  code: (baseUrl: string) => string
 }
+
+// Snippets target the OpenAI-compatible endpoint of the current deployment
+export const INTEGRATION_EXAMPLES: IntegrationExample[] = [
+  {
+    id: 'python',
+    label: 'Python',
+    code: (baseUrl) => `from openai import OpenAI
+
+client = OpenAI(
+    base_url="${baseUrl}/v1",
+    api_key="YOUR_API_KEY",
+)
+
+response = client.chat.completions.create(
+    model="YOUR_MODEL_ID",
+    messages=[
+        {"role": "user", "content": "Hello, gateway!"}
+    ],
+)
+
+print(response.choices[0].message.content)`,
+  },
+  {
+    id: 'node',
+    label: 'Node.js',
+    code: (baseUrl) => `import OpenAI from "openai";
+
+const client = new OpenAI({
+  baseURL: "${baseUrl}/v1",
+  apiKey: "YOUR_API_KEY",
+});
+
+const response = await client.chat.completions.create({
+  model: "YOUR_MODEL_ID",
+  messages: [{ role: "user", content: "Hello, gateway!" }],
+});
+
+console.log(response.choices[0].message.content);`,
+  },
+  {
+    id: 'curl',
+    label: 'cURL',
+    code: (baseUrl) => `curl ${baseUrl}/v1/chat/completions \\
+  -H "Authorization: Bearer YOUR_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "YOUR_MODEL_ID",
+    "messages": [{"role": "user", "content": "Hello, gateway!"}]
+  }'`,
+  },
+]

@@ -17,73 +17,68 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { ArrowDown, ArrowRight, BookOpen, CheckCircle2 } from 'lucide-react'
-import { useTranslation } from 'react-i18next'
+import {
+  ArrowDown,
+  ArrowRight,
+  Plug,
+  ShieldCheck,
+  Waypoints,
+  Zap,
+} from 'lucide-react'
+import { Trans, useTranslation } from 'react-i18next'
 
+import { AnimateInView } from '@/components/animate-in-view'
 import { Button } from '@/components/ui/button'
-import { useStatus } from '@/hooks/use-status'
+import { usePricingData } from '@/features/pricing/hooks'
+import { cn } from '@/lib/utils'
 
-import { HeroTerminalDemo } from '../hero-terminal-demo'
+import { HERO_CLAIMS, HOME_CONTAINER } from '../../constants'
+import { HeroArt } from '../hero-art'
 
 interface HeroProps {
-  className?: string
   isAuthenticated?: boolean
+  systemName: string
+  logo: string
 }
+
+interface HeroMetric {
+  /** Fixed figure; omitted for the plan count, which follows the published groups */
+  value?: string
+  labelKey: string
+}
+
+const HERO_METRICS: HeroMetric[] = [
+  { labelKey: 'home.metric.plansLabel' },
+  { value: HERO_CLAIMS.stability, labelKey: 'home.metric.stability' },
+  { value: HERO_CLAIMS.routingLatency, labelKey: 'home.metric.routing' },
+  { value: HERO_CLAIMS.models, labelKey: 'home.metric.chatgpt' },
+]
+
+const PROOF_ICONS = [ShieldCheck, Waypoints, Plug] as const
+const PROOF_KEYS = [
+  'home.hero.proof.billing',
+  'home.hero.proof.protocols',
+  'home.hero.proof.tools',
+] as const
 
 export function Hero(props: HeroProps) {
   const { t } = useTranslation()
-  const { status } = useStatus()
-  const docsUrl =
-    (status?.docs_link as string | undefined) || 'https://docs.newapi.pro'
-
-  const trustHighlights = [
-    t('Multi-protocol Compatible'),
-    t('Transparent Billing'),
-    t('home.hero.highAvailability'),
-  ]
-
-  const renderDocsButton = () => {
-    const isExternal = docsUrl.startsWith('http')
-    const buttonClassName =
-      'group inline-flex h-11 items-center gap-1.5 rounded-[10px] border-border bg-card px-5 text-sm font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-accent hover:text-primary'
-
-    if (isExternal) {
-      return (
-        <Button
-          variant='outline'
-          className={buttonClassName}
-          render={
-            <a href={docsUrl} target='_blank' rel='noopener noreferrer' />
-          }
-        >
-          <BookOpen className='size-4' aria-hidden='true' />
-          <span>{t('Docs')}</span>
-        </Button>
-      )
-    }
-    return (
-      <Button
-        variant='outline'
-        className={buttonClassName}
-        render={<Link to={docsUrl} />}
-      >
-        <BookOpen className='size-4' aria-hidden='true' />
-        <span>{t('Docs')}</span>
-      </Button>
-    )
-  }
+  // Shares the pricing query with the pricing section, so this costs no extra request
+  const { usableGroup } = usePricingData()
+  const planCount = Object.keys(usableGroup).length
+  const primaryTo = props.isAuthenticated ? '/dashboard' : '/sign-up'
+  const systemName = props.systemName
 
   return (
     <section
       id='top'
-      className='jiji-hero-bg relative z-10 overflow-hidden pt-28 pb-16 md:pt-32 md:pb-20'
+      className='home-hero-bg relative overflow-hidden pt-24 pb-0 md:pt-28'
     >
-      {/* Subtle curved atmospheric orbital line art inspired by jiji.cc */}
       <svg
         aria-hidden='true'
         viewBox='0 0 1440 720'
         fill='none'
-        className='pointer-events-none absolute inset-x-0 top-0 -z-10 h-full w-full opacity-55 dark:opacity-25'
+        className='pointer-events-none absolute inset-x-0 top-0 h-full w-full'
         preserveAspectRatio='xMidYMid slice'
       >
         <ellipse
@@ -112,111 +107,208 @@ export function Hero(props: HeroProps) {
         />
       </svg>
 
-      <div className='mx-auto grid max-w-[1180px] grid-cols-1 items-center gap-12 px-6 lg:grid-cols-12 lg:gap-10'>
-        {/* Left Column: Segmented eyebrow, crystal-blue Hero title, CTAs, trust checks */}
-        <div className='flex flex-col items-start text-left lg:col-span-6'>
+      <div className={cn(HOME_CONTAINER, 'relative lg:min-h-[470px]')}>
+        <div className='flex flex-col lg:block'>
           <div
-            className='landing-animate-fade-up border-border bg-card text-muted-foreground mb-6 inline-flex items-center gap-2.5 rounded-full border px-3.5 py-1.5 text-xs opacity-0 shadow-[0_2px_10px_rgba(25,53,74,0.04)]'
+            className='landing-animate-fade-up @container relative z-10 lg:w-[54%]'
             style={{ animationDelay: '0ms' }}
           >
-            <span className='inline-flex items-center gap-1.5 font-semibold text-[#2475E8] dark:text-[#82BFF8]'>
-              <span className='size-1.5 rounded-full bg-[#199D95] dark:bg-teal-400' />
-              <span>AI API Gateway</span>
-            </span>
-            <span className='text-border' aria-hidden='true'>
-              |
-            </span>
-            <span>{t('AI Application Infrastructure Foundation')}</span>
-          </div>
+            <p className='home-hero-eyebrow mb-4 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[12px] leading-[1.7] font-medium sm:px-3.5 sm:text-[13px]'>
+              <Zap className='size-3.5' strokeWidth={2.2} aria-hidden='true' />
+              <span>{t('home.hero.eyebrow')}</span>
+              <span
+                aria-hidden='true'
+                className='home-hero-eyebrow-divider h-3 w-px'
+              />
+              <span className='home-hero-eyebrow-tag'>
+                {t('home.hero.eyebrowTag')}
+              </span>
+            </p>
 
-          <h1
-            className='landing-animate-fade-up text-[clamp(2.25rem,3.8vw,3.35rem)] leading-[1.14] font-bold tracking-[-0.025em] text-balance opacity-0'
-            style={{ animationDelay: '60ms' }}
-          >
-            <span className='text-foreground block'>
-              {t('Unified API Gateway for')}
-            </span>
-            <span className='jiji-crystal-text mt-1 inline-block pb-1 tracking-[-0.03em] sm:-skew-x-3'>
-              {t('Vast Range of AI Models')}
-            </span>
-          </h1>
-
-          <p
-            className='landing-animate-fade-up text-muted-foreground mt-5 max-w-xl text-[15.5px] leading-[1.8] text-pretty opacity-0'
-            style={{ animationDelay: '120ms' }}
-          >
-            {t(
-              'Access a vast selection of models via a standard, unified API protocol. Power AI applications, manage digital assets, and connect the Future.'
-            )}
-          </p>
-
-          <div
-            className='landing-animate-fade-up mt-8 flex flex-wrap items-center gap-3 opacity-0'
-            style={{ animationDelay: '180ms' }}
-          >
-            {props.isAuthenticated ? (
-              <>
-                <Button
-                  className='group h-11 rounded-[10px] px-6 text-sm font-semibold shadow-xs transition-all duration-200 hover:-translate-y-0.5'
-                  render={<Link to='/dashboard' />}
+            <h1 className='text-foreground text-[clamp(2rem,4.3vw,3.5rem)] leading-[1.23] font-semibold tracking-[-0.015em]'>
+              <span className='block'>
+                {t('home.hero.intro', { name: systemName })}
+              </span>
+              <span className='home-hero-focus my-1 block'>
+                <svg
+                  aria-hidden='true'
+                  viewBox='0 0 520 150'
+                  fill='none'
+                  className='pointer-events-none absolute -inset-x-8 -inset-y-2 h-[calc(100%+1rem)] w-[calc(100%+4rem)]'
+                  preserveAspectRatio='none'
                 >
-                  {t('Go to Dashboard')}
-                  <ArrowRight
-                    className='ml-1.5 size-4 transition-transform duration-200 group-hover:translate-x-0.5'
-                    aria-hidden='true'
+                  <ellipse
+                    cx='260'
+                    cy='78'
+                    rx='236'
+                    ry='54'
+                    transform='rotate(-7 260 78)'
+                    stroke='var(--primary)'
+                    strokeOpacity='0.45'
+                    strokeWidth='1.2'
                   />
-                </Button>
-                {renderDocsButton()}
-              </>
-            ) : (
-              <>
-                <Button
-                  className='group h-11 rounded-[10px] px-6 text-sm font-semibold shadow-xs transition-all duration-200 hover:-translate-y-0.5'
-                  render={<Link to='/sign-up' />}
-                >
-                  {t('Get Started')}
-                  <ArrowRight
-                    className='ml-1.5 size-4 transition-transform duration-200 group-hover:translate-x-0.5'
-                    aria-hidden='true'
+                  <circle
+                    cx='30'
+                    cy='92'
+                    r='3'
+                    fill='var(--primary)'
+                    fillOpacity='0.7'
                   />
-                </Button>
-                <Button
-                  variant='outline'
-                  className='border-border bg-card text-foreground hover:border-primary/60 hover:bg-accent hover:text-primary h-11 rounded-[10px] px-5 text-sm font-medium transition-colors'
-                  render={<a href='#observatory' />}
+                  <path
+                    d='M470 18 l3.2 9.3 9.3 3.2 -9.3 3.2 -3.2 9.3 -3.2 -9.3 -9.3 -3.2 9.3 -3.2z'
+                    fill='var(--primary)'
+                  />
+                </svg>
+                <span
+                  className='home-hero-quote home-hero-quote-open'
+                  aria-hidden='true'
                 >
-                  <span>{t('Core Features')}</span>
-                  <ArrowDown className='ml-1 size-3.5' aria-hidden='true' />
-                </Button>
-                {renderDocsButton()}
-              </>
-            )}
-          </div>
+                  {t('home.hero.quoteOpen')}
+                </span>
+                <span
+                  className='home-crystal-word'
+                  // Longer Latin phrases get the smaller, column-relative size
+                  data-long={
+                    t('home.hero.focus').length >= 6 ? 'true' : 'false'
+                  }
+                >
+                  {t('home.hero.focus')}
+                </span>
+                <span
+                  className='home-hero-quote home-hero-quote-close'
+                  aria-hidden='true'
+                >
+                  {t('home.hero.quoteClose')}
+                </span>
+                <span className='text-muted-foreground ml-3 text-[0.55em] font-normal'>
+                  {t('home.hero.connector')}
+                </span>
+              </span>
+              <span className='block'>
+                {t('home.hero.tail')}{' '}
+                <span className='text-primary'>
+                  {t('home.hero.tailAccent')}
+                </span>{' '}
+                {t('home.hero.tailEnd')}
+              </span>
+            </h1>
 
-          {/* Three concise micro-trust indicators */}
-          <div
-            className='landing-animate-fade-up text-muted-foreground mt-8 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs opacity-0'
-            style={{ animationDelay: '240ms' }}
-          >
-            {trustHighlights.map((label) => (
-              <span key={label} className='inline-flex items-center gap-1.5'>
-                <CheckCircle2
-                  className='size-3.5 shrink-0 text-[#199D95] dark:text-teal-400'
+            <p className='text-foreground/90 mt-5 text-[16px] leading-[1.75]'>
+              <Trans
+                i18nKey='home.hero.headline'
+                components={{
+                  strong: (
+                    <strong className='decoration-primary/40 underline underline-offset-4' />
+                  ),
+                }}
+              />
+            </p>
+            <p className='text-muted-foreground mt-1.5 text-[15px] leading-[1.8]'>
+              <Trans
+                i18nKey='home.hero.headlineDetail'
+                components={{
+                  strong: <strong className='text-foreground font-semibold' />,
+                }}
+              />
+            </p>
+            <p className='text-muted-foreground mt-4 text-[14px] leading-[1.8]'>
+              <Trans
+                i18nKey='home.hero.description'
+                components={{
+                  strong: <strong className='text-foreground font-semibold' />,
+                }}
+              />
+            </p>
+
+            <div className='mt-7 flex flex-wrap gap-3'>
+              <Button
+                className='group home-pill-button h-[46px] rounded-full px-6 text-[14px] font-medium'
+                render={<Link to={primaryTo} />}
+              >
+                {t('home.hero.ctaPrimary')}
+                <ArrowRight
+                  className='transition-transform duration-200 group-hover:translate-x-0.5'
                   aria-hidden='true'
                 />
-                <span>{label}</span>
-              </span>
-            ))}
+              </Button>
+              <Button
+                variant='outline'
+                className='home-pill-button-secondary h-[46px] rounded-full px-6 text-[14px] font-medium'
+                render={<a href='#observatory' />}
+              >
+                {t('home.hero.ctaSecondary')}
+                <ArrowDown className='size-4' aria-hidden='true' />
+              </Button>
+            </div>
+
+            <ul className='text-muted-foreground mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-[12px]'>
+              {PROOF_KEYS.map((key, index) => {
+                const Icon = PROOF_ICONS[index]
+                return (
+                  <li key={key} className='inline-flex items-center gap-1.5'>
+                    <Icon
+                      className='text-primary size-3.5'
+                      strokeWidth={2}
+                      aria-hidden='true'
+                    />
+                    <span>{t(key)}</span>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+
+          <div
+            className='landing-animate-fade-up relative z-0 mt-6 lg:absolute lg:top-2 lg:right-[-4%] lg:mt-0 lg:w-[52%]'
+            style={{ animationDelay: '120ms' }}
+          >
+            <HeroArt logo={props.logo} />
           </div>
         </div>
 
-        {/* Right Column: Light-harmonized interactive API Workbench */}
-        <div
-          className='landing-animate-fade-up opacity-0 lg:col-span-6'
-          style={{ animationDelay: '200ms' }}
-        >
-          <HeroTerminalDemo />
+        <div className='home-launch' aria-hidden='true'>
+          <div className='mb-2.5 flex items-center justify-between text-[12px]'>
+            <span className='text-muted-foreground'>
+              {t('home.hero.launch.label')}
+            </span>
+            <span className='text-primary font-semibold tabular-nums'>
+              100%
+            </span>
+          </div>
+          <div className='home-launch-track'>
+            <span className='home-launch-fill' />
+            <span className='home-launch-rider'>
+              <img
+                src={props.logo}
+                alt=''
+                className='size-full object-contain'
+              />
+            </span>
+          </div>
         </div>
+      </div>
+
+      <div className={cn(HOME_CONTAINER, 'relative z-10')}>
+        <AnimateInView animation='fade-up'>
+          <div className='grid grid-cols-2 border-t md:grid-cols-4 lg:grid-cols-[1fr_1fr_1fr_1.18fr] lg:divide-x'>
+            {HERO_METRICS.map((metric) => (
+              <div
+                key={metric.labelKey}
+                className='flex flex-col items-center gap-0.5 py-5 text-center lg:py-6'
+              >
+                <strong className='text-foreground text-[20px] leading-tight font-bold md:text-[25px] lg:text-[22px]'>
+                  {metric.value ??
+                    (planCount > 0
+                      ? t('home.metric.plansValue', { count: planCount })
+                      : '—')}
+                </strong>
+                <span className='text-muted-foreground text-[11.5px] md:text-xs'>
+                  {t(metric.labelKey)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </AnimateInView>
       </div>
     </section>
   )

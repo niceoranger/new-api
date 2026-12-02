@@ -16,17 +16,32 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
-import { Footer } from '@/components/layout/components/footer'
+import {
+  Footer,
+  type FooterColumnProps,
+} from '@/components/layout/components/footer'
 import { RichContent } from '@/components/rich-content'
 import { useTheme } from '@/context/theme-provider'
+import { useStatus } from '@/hooks/use-status'
+import { useSystemConfig } from '@/hooks/use-system-config'
 import { isLikelyHtml } from '@/lib/content-format'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { CTA, FAQ, Features, Hero, HowItWorks, Stats } from './components'
+import {
+  Closing,
+  FAQ,
+  Hero,
+  Observatory,
+  Pricing,
+  ProviderBand,
+  Services,
+  Why,
+} from './components'
+import { DEFAULT_DOCS_URL } from './constants'
 import { useHomePageContent } from './hooks'
 
 export function Home() {
@@ -36,6 +51,43 @@ export function Home() {
   const { auth } = useAuthStore()
   const isAuthenticated = !!auth.user
   const { content, isLoaded, isUrl } = useHomePageContent()
+  const { status } = useStatus()
+  const docsUrl = (status?.docs_link as string | undefined) || DEFAULT_DOCS_URL
+
+  // Link text is passed as the i18n key; the shared Footer translates it
+  const footerColumns = useMemo<FooterColumnProps[]>(
+    () => [
+      {
+        title: 'home.footer.product',
+        links: [
+          { text: 'home.footer.models', href: '/pricing' },
+          { text: 'home.footer.plans', href: '#pricing' },
+          { text: 'home.footer.integration', href: '#integration' },
+        ],
+      },
+      {
+        title: 'home.footer.support',
+        links: [
+          { text: 'home.footer.faq', href: '#faq' },
+          { text: 'home.footer.contact', href: '/about' },
+          { text: 'home.footer.guide', href: docsUrl },
+        ],
+      },
+      {
+        title: 'home.footer.about',
+        links: [
+          { text: 'home.footer.aboutUs', href: '/about' },
+          ...(status?.user_agreement_enabled
+            ? [{ text: 'User Agreement', href: '/user-agreement' }]
+            : []),
+          ...(status?.privacy_policy_enabled
+            ? [{ text: 'Privacy Policy', href: '/privacy-policy' }]
+            : []),
+        ],
+      },
+    ],
+    [docsUrl, status?.user_agreement_enabled, status?.privacy_policy_enabled]
+  )
 
   const syncIframePreferences = useCallback(() => {
     try {
@@ -122,13 +174,38 @@ export function Home() {
 
   return (
     <PublicLayout showMainContainer={false}>
-      <Hero isAuthenticated={isAuthenticated} />
-      <Stats />
-      <Features />
-      <HowItWorks />
-      <FAQ />
-      <CTA isAuthenticated={isAuthenticated} />
-      <Footer />
+      <HomeSections isAuthenticated={isAuthenticated} />
+      <Footer columns={footerColumns} />
     </PublicLayout>
+  )
+}
+
+interface HomeSectionsProps {
+  isAuthenticated?: boolean
+}
+
+/** Default landing page: the branded section stack, without the shared layout */
+export function HomeSections(props: HomeSectionsProps) {
+  const { systemName, logo } = useSystemConfig()
+
+  return (
+    <main id='main'>
+      <Hero
+        isAuthenticated={props.isAuthenticated}
+        systemName={systemName}
+        logo={logo}
+      />
+      <ProviderBand />
+      <Observatory />
+      <Why systemName={systemName} />
+      <Services />
+      <Pricing />
+      <FAQ />
+      <Closing
+        isAuthenticated={props.isAuthenticated}
+        systemName={systemName}
+        logo={logo}
+      />
+    </main>
   )
 }

@@ -644,50 +644,6 @@ For commercial licensing, please contact support@quantumnous.com
   contain-intrinsic-size: 0 80px;
 }
 
-/* ── Hero terminal demo animations ── */
-@keyframes terminal-demo-blink {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0;
-  }
-}
-.terminal-demo-blink {
-  animation: terminal-demo-blink 1s step-end infinite;
-}
-
-@keyframes terminal-demo-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.terminal-demo-spin {
-  animation: terminal-demo-spin 0.8s linear infinite;
-}
-
-@keyframes terminal-demo-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.3;
-  }
-}
-.terminal-demo-pulse {
-  animation: terminal-demo-pulse 1.5s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .terminal-demo-blink,
-  .terminal-demo-spin,
-  .terminal-demo-pulse {
-    animation: none !important;
-  }
-}
-
 /* ── Auto group flowing border ── */
 @property --auto-group-flow-angle {
   syntax: '<angle>';
@@ -746,86 +702,406 @@ For commercial licensing, please contact support@quantumnous.com
   }
 }
 
-/* ── Cool Ice-White & Ocean-Slate landing surfaces ─────────────────────── */
-.jiji-hero-bg {
+/* ── Console shell (reference console palette) ──────────────────────────
+ * Scoped to the authenticated layout so every console page shares the
+ * reference console's dark green-grey surfaces; the public site keeps the
+ * theme preset chosen in settings.
+ */
+.console-shell {
+  --radius: 0.625rem;
+  --background: #121513;
+  --foreground: #f0f1ec;
+  --card: #202c27;
+  --card-foreground: #f0f1ec;
+  --popover: #1c201e;
+  --popover-foreground: #f0f1ec;
+  --primary: #32866e;
+  --primary-foreground: #ffffff;
+  --secondary: #242c26;
+  --secondary-foreground: #f0f1ec;
+  --muted: #242c26;
+  --muted-foreground: #a4aba6;
+  --accent: #253330;
+  --accent-foreground: #abd9ba;
+  --border: #343935;
+  --input: #343935;
+  --ring: #32866e;
+  --sidebar: #1c201e;
+  --sidebar-foreground: #c1cbc3;
+  --sidebar-primary: #32866e;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #253330;
+  --sidebar-accent-foreground: #abd9ba;
+  --sidebar-border: #343935;
+  --sidebar-ring: #32866e;
+}
+
+html.light .console-shell {
+  --background: #f8faf9;
+  --foreground: #1b2420;
+  --card: #ffffff;
+  --card-foreground: #1b2420;
+  --popover: #ffffff;
+  --popover-foreground: #1b2420;
+  --primary: #2f7d66;
+  --primary-foreground: #ffffff;
+  --secondary: #eef3f0;
+  --secondary-foreground: #1b2420;
+  --muted: #eef3f0;
+  --muted-foreground: #6b7671;
+  --accent: #e4efe9;
+  --accent-foreground: #1f5d4a;
+  --border: #dbe4df;
+  --input: #dbe4df;
+  --ring: #2f7d66;
+  --sidebar: #1c201e;
+  --sidebar-foreground: #c1cbc3;
+  --sidebar-primary: #32866e;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #253330;
+  --sidebar-accent-foreground: #abd9ba;
+  --sidebar-border: #343935;
+  --sidebar-ring: #32866e;
+}
+
+/* Glass header, like the reference console */
+.console-shell > header {
+  background: color-mix(in srgb, var(--sidebar) 94%, transparent);
+  border-bottom: 1px solid var(--sidebar-border);
+  backdrop-filter: blur(10px);
+}
+
+.console-shell > header,
+.console-shell > header * {
+  color: var(--sidebar-foreground);
+}
+
+/* Sidebar typography: section titles stay sentence-case at 12px */
+.console-shell [data-slot='sidebar-group-label'] {
+  height: auto;
+  padding: 0.75rem 0.5rem 0.375rem;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--muted-foreground);
+}
+
+.console-shell [data-slot='sidebar-menu-button'] {
+  height: 2.5rem;
+  border-radius: 7px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--sidebar-foreground);
+}
+
+.console-shell [data-slot='sidebar-menu-button'][data-active='true'] {
+  background: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
+  font-weight: 500;
+}
+
+.console-shell [data-slot='sidebar-menu-button']:hover {
+  background: color-mix(in srgb, var(--sidebar-accent) 60%, transparent);
+  color: var(--sidebar-accent-foreground);
+}
+
+/* ── Home landing surfaces ─────────────────────────────────────────────
+ * Colour tokens come from the theme (primary / card / border) so the page
+ * follows every theme preset; only the illustration accents are fixed.
+ */
+.home-hero-bg {
   background:
     radial-gradient(
       760px 420px at 82% 20%,
-      rgba(36, 117, 232, 0.08),
+      color-mix(in srgb, var(--primary) 9%, transparent),
       transparent 66%
     ),
     radial-gradient(
       540px 360px at 12% 16%,
-      rgba(25, 157, 149, 0.065),
+      rgba(25, 157, 149, 0.06),
       transparent 64%
     ),
-    var(--background);
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--primary) 7%, var(--background)) 0%,
+      var(--background) 100%
+    );
 }
 
-.dark .jiji-hero-bg {
+.dark .home-hero-bg {
   background:
     radial-gradient(
-      ellipse 56% 52% at 80% 24%,
-      rgba(34, 81, 107, 0.45),
+      56% 52% at 80% 24%,
+      color-mix(in srgb, var(--primary) 22%, transparent),
       transparent 70%
     ),
     radial-gradient(
-      ellipse 44% 40% at 14% 20%,
-      rgba(25, 157, 149, 0.16),
+      44% 40% at 14% 20%,
+      rgba(25, 157, 149, 0.14),
       transparent 68%
     ),
-    var(--background);
+    color-mix(in srgb, var(--primary) 8%, var(--background));
 }
 
-.jiji-crystal-text {
+.home-hero-eyebrow {
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+  background: color-mix(in srgb, var(--card) 45%, transparent);
+  color: var(--primary);
+  backdrop-filter: blur(6px);
+}
+
+.home-hero-eyebrow-divider {
+  background: color-mix(in srgb, var(--primary) 30%, transparent);
+}
+
+.home-hero-eyebrow-tag {
+  color: color-mix(in srgb, var(--primary) 55%, var(--muted-foreground));
+}
+
+/* Headline focus word: glossy blue lettering with an extruded drop shadow.
+ * The copy column is an inline-size container, so the word scales with the
+ * column (cqi) and never wraps. Compact scripts (zh, zh-TW) keep the large
+ * reference size; longer Latin phrases use the smaller tier so the closing
+ * quote and the connector still fit on the same line. */
+.home-hero-focus {
+  position: relative;
+  width: fit-content;
+}
+
+.home-crystal-word {
+  position: relative;
+  z-index: 1;
+  display: inline-block;
+  white-space: nowrap;
+  font-size: clamp(3.25rem, min(6.8vw, 20cqi), 6rem);
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  transform: skewX(-7deg);
   background: linear-gradient(
-    174deg,
-    #58b4ff 0%,
-    #1c80eb 34%,
-    #0e5ad9 64%,
-    #199d95 100%
+    180deg,
+    #8fd0ff 0%,
+    #3d95f7 36%,
+    #146ce7 68%,
+    #1b5fd8 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  filter:
+    drop-shadow(0 3px 0 rgba(18, 80, 180, 0.35)),
+    drop-shadow(0 10px 18px rgba(36, 117, 232, 0.22));
 }
 
-.dark .jiji-crystal-text {
+.home-crystal-word[data-long='true'] {
+  font-size: clamp(2.5rem, min(6.8vw, 11.2cqi), 6rem);
+}
+
+.dark .home-crystal-word {
   background: linear-gradient(
-    174deg,
-    #e2f3ff 0%,
-    #8bc8ff 36%,
-    #5ba8f6 70%,
-    #5eead4 100%
+    180deg,
+    #f2fbff 0%,
+    #a8d6ff 40%,
+    #6fb6ff 72%,
+    #8ab6ff 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  filter:
+    drop-shadow(0 3px 0 rgba(10, 30, 70, 0.6)),
+    drop-shadow(0 10px 20px rgba(130, 191, 248, 0.25));
 }
 
-.jiji-soft-band {
-  background-color: var(--surface-soft, var(--muted));
+.home-hero-quote {
+  color: var(--primary);
+  opacity: 0.55;
+  font-size: 0.5em;
+  font-weight: 500;
+  line-height: 1;
 }
 
-.jiji-card {
-  background-color: var(--card);
+.home-hero-quote-open {
+  margin-right: 0.1em;
+  vertical-align: top;
+}
+
+.home-hero-quote-close {
+  margin-left: 0.1em;
+  vertical-align: bottom;
+}
+
+/* Pill call-to-action buttons */
+.home-pill-button {
+  box-shadow:
+    0 5px 12px color-mix(in srgb, var(--primary) 14%, transparent),
+    inset 0 1px 2px rgba(255, 255, 255, 0.2);
+}
+
+.home-pill-button-secondary {
+  border-color: color-mix(in srgb, var(--primary) 14%, var(--border));
+  background: var(--card);
+  box-shadow: 0 3px 8px rgba(36, 69, 133, 0.04);
+}
+
+/* Launch card: progress bar rides to 100% with the site logo on its tail */
+.home-launch {
+  position: absolute;
+  right: 7%;
+  bottom: 65px;
+  z-index: 10;
+  width: 27%;
+  max-width: 310px;
+  padding: 12px 16px 15px;
   border: 1px solid var(--border);
-  transition:
-    border-color 0.22s ease,
-    box-shadow 0.22s ease,
-    transform 0.22s ease;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card) 85%, transparent);
+  backdrop-filter: blur(8px);
 }
 
-.jiji-card:hover {
-  border-color: var(
-    --border-accent-soft,
-    color-mix(in srgb, var(--primary) 34%, var(--border))
+.home-launch-track {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 22%, var(--card));
+}
+
+.home-launch-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--primary) 60%, #9cc4ff),
+    var(--primary)
   );
-  box-shadow: var(--card-hover-shadow, 0 10px 28px rgba(25, 53, 74, 0.06));
+  transform-origin: left;
+  animation: home-launch-fill 1.8s cubic-bezier(0.16, 1, 0.3, 1) 0.4s both;
 }
 
-/* Subtle top-down pastel washes for the 3-column comparison cards */
-.jiji-wash-mint {
+.home-launch-rider {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 28px;
+  height: 28px;
+  margin-top: -14px;
+  filter: drop-shadow(0 4px 6px rgba(36, 117, 232, 0.3));
+  animation: home-launch-rider 1.8s cubic-bezier(0.16, 1, 0.3, 1) 0.4s both;
+}
+
+@keyframes home-launch-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes home-launch-rider {
+  from {
+    left: 0;
+  }
+  to {
+    left: calc(100% - 28px);
+  }
+}
+
+/* Hero illustration: the site logo on a lit stage with floating chips */
+.home-logo-stage {
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  background: linear-gradient(180deg, #ffffff, #eef4fb);
+  box-shadow:
+    0 24px 48px -18px rgba(36, 117, 232, 0.35),
+    0 8px 20px -10px rgba(25, 53, 74, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.dark .home-logo-stage {
+  border-color: var(--border);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--card) 88%, white),
+    var(--card)
+  );
+}
+
+@keyframes home-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+.home-float {
+  animation: home-float 6s ease-in-out infinite;
+}
+
+/* Observatory panel carries its own ink palette for both themes */
+.home-observatory {
+  --obs-ink: #10365a;
+  --obs-muted: #4f6f88;
+  --obs-accent: #2f78c9;
+  --obs-stream: rgba(21, 152, 142, 0.18);
+  --obs-card-border: rgba(80, 135, 160, 0.22);
+  border-color: #d0e7ed;
+  background:
+    radial-gradient(ellipse at 95% 0, rgba(210, 243, 237, 0.52), transparent 40%),
+    linear-gradient(130deg, #f0f8ff, #f6fcfc 60%, #eef9f6);
+  box-shadow: 0 18px 60px rgba(47, 124, 147, 0.03);
+}
+
+.dark .home-observatory {
+  --obs-ink: #e6f3fb;
+  --obs-muted: #a2bdcb;
+  --obs-accent: #7fd0e8;
+  --obs-stream: rgba(118, 247, 232, 0.14);
+  --obs-card-border: rgba(66, 103, 121, 0.6);
+  border-color: #426779;
+  background: linear-gradient(135deg, #1c3b4c, #214a4c);
+  box-shadow: 0 24px 58px rgba(22, 62, 99, 0.08);
+}
+
+.home-obs-muted {
+  color: var(--obs-muted);
+}
+
+.home-obs-accent {
+  color: var(--obs-accent);
+}
+
+.home-obs-card {
+  border-color: var(--obs-card-border);
+}
+
+.home-obs-chip {
+  border-color: var(--obs-card-border);
+  color: var(--obs-ink);
+}
+
+.home-obs-terminal {
+  background: #202b32;
+  color: #edf0f3;
+}
+
+.home-obs-action {
+  border-color: var(--obs-card-border);
+  color: var(--obs-ink);
+  background: color-mix(in srgb, var(--card) 70%, transparent);
+}
+
+.home-obs-action:hover {
+  border-color: var(--obs-accent);
+  color: var(--obs-accent);
+}
+
+/* Top-down pastel washes for the comparison and plan cards */
+.home-wash-mint {
   background: linear-gradient(
     180deg,
     rgba(25, 157, 149, 0.075) 0%,
@@ -833,15 +1109,7 @@ For commercial licensing, please contact support@quantumnous.com
   );
 }
 
-.jiji-wash-slate {
-  background: linear-gradient(
-    180deg,
-    rgba(97, 122, 137, 0.07) 0%,
-    var(--card) 58%
-  );
-}
-
-.jiji-wash-blue {
+.home-wash-blue {
   background: linear-gradient(
     180deg,
     rgba(36, 117, 232, 0.08) 0%,
@@ -849,7 +1117,7 @@ For commercial licensing, please contact support@quantumnous.com
   );
 }
 
-.dark .jiji-wash-mint {
+.dark .home-wash-mint {
   background: linear-gradient(
     180deg,
     rgba(45, 212, 191, 0.1) 0%,
@@ -857,15 +1125,7 @@ For commercial licensing, please contact support@quantumnous.com
   );
 }
 
-.dark .jiji-wash-slate {
-  background: linear-gradient(
-    180deg,
-    rgba(148, 163, 184, 0.08) 0%,
-    var(--card) 62%
-  );
-}
-
-.dark .jiji-wash-blue {
+.dark .home-wash-blue {
   background: linear-gradient(
     180deg,
     rgba(130, 191, 248, 0.11) 0%,
@@ -873,46 +1133,121 @@ For commercial licensing, please contact support@quantumnous.com
   );
 }
 
-/* Native <details> FAQ card matching jiji.cc/#faq */
-.jiji-faq-item {
+.home-soft-band {
+  background-color: color-mix(in srgb, var(--primary) 6%, var(--background));
+}
+
+/* Plan cards keep the four-column card width however many groups exist */
+.home-plans {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 40rem) {
+  .home-plans {
+    grid-template-columns: repeat(var(--plan-cols-sm), minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 64rem) {
+  .home-plans {
+    grid-template-columns: repeat(var(--plan-cols-lg), minmax(0, 1fr));
+    max-width: calc(
+      (100% - 36px) / 4 * var(--plan-cols-lg) + 12px * (var(--plan-cols-lg) - 1)
+    );
+  }
+}
+
+.home-plan-featured {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  border-radius: 12px;
+  box-shadow: 0 10px 28px -18px
+    color-mix(in srgb, var(--primary) 45%, transparent);
+}
+
+.home-plan-badge {
+  position: absolute;
+  top: -11px;
+  right: 10px;
+  padding: 2px 12px;
+  border: 2px solid var(--background);
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 11px;
+  line-height: 1.5;
+  font-weight: 500;
+}
+
+.home-savings {
+  color: #1f9e8e;
+}
+
+.dark .home-savings {
+  color: #5eead4;
+}
+
+/* Quick-start code panel */
+.home-code-block {
+  overflow-x: auto;
+  padding: 18px 24px;
+  background: #202b32;
+  color: #edf0f3;
+  font-family: var(--font-mono), ui-monospace, 'Cascadia Code', Consolas,
+    monospace;
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.home-code-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 24px 15px;
+  background: #202b32;
+  color: #b2c2cc;
+  font-size: 11px;
+}
+
+/* FAQ accordion card */
+.home-faq-item {
   background-color: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 10px;
   transition:
     border-color 0.2s ease,
     box-shadow 0.2s ease;
 }
 
-.jiji-faq-item:hover {
-  border-color: var(
-    --border-accent-soft,
-    color-mix(in srgb, var(--primary) 38%, var(--border))
-  );
+.home-faq-item:hover {
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
 }
 
-.jiji-faq-item[open] {
-  border-color: var(
-    --border-accent-soft,
-    color-mix(in srgb, var(--primary) 50%, var(--border))
-  );
+.home-faq-item[data-open] {
+  border-color: color-mix(in srgb, var(--primary) 50%, var(--border));
   box-shadow: 0 8px 24px -14px rgba(36, 117, 232, 0.22);
 }
 
-.jiji-faq-summary::-webkit-details-marker {
-  display: none;
-}
-
-.jiji-faq-item[open] .jiji-faq-plus {
-  transform: rotate(45deg);
-  color: var(--primary);
-}
-
-.jiji-closing-banner {
+/* Closing banner */
+.home-closing-banner {
   background: linear-gradient(110deg, #edf5ff 0%, #ebf7f6 100%);
-  border: 1px solid var(--border);
 }
 
-.dark .jiji-closing-banner {
+.dark .home-closing-banner {
   background: linear-gradient(110deg, #203f58 0%, #244c4d 100%);
-  border-color: var(--border);
+}
+
+.home-closing-logo {
+  filter: drop-shadow(0 10px 16px rgba(36, 117, 232, 0.25));
+  animation: home-float 6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-float,
+  .home-launch-fill,
+  .home-launch-rider,
+  .home-closing-logo {
+    animation: none;
+  }
+
+  .home-launch-rider {
+    left: calc(100% - 28px);
+  }
 }

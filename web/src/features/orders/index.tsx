@@ -1,0 +1,254 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useQuery } from '@tanstack/react-query'
+import { ChevronLeft, ChevronRight, Search } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
+
+import { CopyButton } from '@/components/copy-button'
+import { SectionPageLayout } from '@/components/layout'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
+import { getUserBillingHistory } from '@/features/wallet/api'
+import type { TopupRecord } from '@/features/wallet/types'
+import { formatQuota, formatTimestamp } from '@/lib/format'
+
+const PAGE_SIZE = 20
+
+const STATUS_LABEL_KEYS: Record<string, string> = {
+  success: 'orders.status.success',
+  pending: 'orders.status.pending',
+  failed: 'orders.status.failed',
+  expired: 'orders.status.expired',
+}
+
+function StatusBadge(props: { status: string }) {
+  const { t } = useTranslation()
+  const key = STATUS_LABEL_KEYS[props.status]
+  const label = key ? t(key) : props.status || '-'
+
+  if (props.status === 'success') {
+    return <Badge>{label}</Badge>
+  }
+  if (props.status === 'pending') {
+    return <Badge variant='warning'>{label}</Badge>
+  }
+  if (props.status === 'failed') {
+    return <Badge variant='destructive'>{label}</Badge>
+  }
+  return <Badge variant='secondary'>{label}</Badge>
+}
+
+function formatMoney(money: number | undefined): string {
+  if (typeof money !== 'number' || Number.isNaN(money)) return '-'
+  return `¥${money.toFixed(2)}`
+}
+
+function OrderTable(props: { rows: TopupRecord[] }) {
+  const { t } = useTranslation()
+
+  return (
+    <div className='overflow-x-auto'>
+      <table className='w-full min-w-[820px] border-collapse text-sm'>
+        <thead>
+          <tr className='text-muted-foreground border-border border-b text-left text-xs'>
+            <th className='px-4 py-2.5 font-medium'>
+              {t('orders.column.number')}
+            </th>
+            <th className='px-4 py-2.5 font-medium'>
+              {t('orders.column.paid')}
+            </th>
+            <th className='px-4 py-2.5 font-medium'>
+              {t('orders.column.quota')}
+            </th>
+            <th className='px-4 py-2.5 font-medium'>
+              {t('orders.column.method')}
+            </th>
+            <th className='px-4 py-2.5 font-medium'>{t('Status')}</th>
+            <th className='px-4 py-2.5 font-medium'>
+              {t('orders.column.created')}
+            </th>
+            <th className='px-4 py-2.5 font-medium'>
+              {t('orders.column.completed')}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {props.rows.map((row) => (
+            <tr
+              key={row.id}
+              className='border-border/60 hover:bg-muted/30 border-b last:border-0'
+            >
+              <td className='px-4 py-2.5'>
+                <div className='flex items-center gap-1.5'>
+                  <span className='text-foreground font-mono text-xs'>
+                    {row.trade_no}
+                  </span>
+                  <CopyButton
+                    value={row.trade_no}
+                    variant='ghost'
+                    size='icon'
+                    className='text-muted-foreground size-6 shrink-0'
+                  />
+                </div>
+              </td>
+              <td className='text-foreground px-4 py-2.5 font-medium tabular-nums'>
+                {formatMoney(row.money)}
+              </td>
+              <td className='text-muted-foreground px-4 py-2.5 tabular-nums'>
+                {formatQuota(row.amount)}
+              </td>
+              <td className='text-muted-foreground px-4 py-2.5 text-xs'>
+                {row.payment_method || '-'}
+              </td>
+              <td className='px-4 py-2.5'>
+                <StatusBadge status={row.status} />
+              </td>
+              <td className='text-muted-foreground px-4 py-2.5 text-xs whitespace-nowrap'>
+                {row.create_time ? formatTimestamp(row.create_time) : '-'}
+              </td>
+              <td className='text-muted-foreground px-4 py-2.5 text-xs whitespace-nowrap'>
+                {row.complete_time ? formatTimestamp(row.complete_time) : '-'}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+export function Orders() {
+  const { t } = useTranslation()
+  const [page, setPage] = useState(1)
+  const [keyword, setKeyword] = useState('')
+  const [searchInput, setSearchInput] = useState('')
+
+  const query = useQuery({
+    queryKey: ['orders', page, keyword],
+    queryFn: () => getUserBillingHistory(page, PAGE_SIZE, keyword || undefined),
+  })
+
+  const rows = query.data?.data?.items ?? []
+  const total = query.data?.data?.total ?? 0
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE))
+
+  let body: ReactNode
+  if (query.isLoading) {
+    body = (
+      <div className='space-y-2 p-4'>
+        <Skeleton className='h-8 w-full' />
+        <Skeleton className='h-8 w-full' />
+        <Skeleton className='h-8 w-full' />
+      </div>
+    )
+  } else if (rows.length === 0) {
+    body = (
+      <div className='text-muted-foreground flex flex-col items-center justify-center gap-2 px-4 py-16 text-sm'>
+        <span>{t('orders.empty')}</span>
+        <Button size='sm' variant='outline' render={<a href='/wallet' />}>
+          {t('Recharge')}
+        </Button>
+      </div>
+    )
+  } else {
+    body = <OrderTable rows={rows} />
+  }
+
+  const submitSearch = () => {
+    setPage(1)
+    setKeyword(searchInput.trim())
+  }
+
+  return (
+    <SectionPageLayout fixedContent>
+      <SectionPageLayout.Title>{t('My Orders')}</SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        <div className='flex items-center gap-2'>
+          <div className='relative'>
+            <Search
+              className='text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2'
+              aria-hidden='true'
+            />
+            <Input
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') submitSearch()
+              }}
+              placeholder={t('orders.searchPlaceholder')}
+              aria-label={t('orders.searchPlaceholder')}
+              className='h-8 w-56 pl-8'
+            />
+          </div>
+          <Button
+            size='sm'
+            variant='outline'
+            className='h-8'
+            onClick={submitSearch}
+          >
+            {t('Search')}
+          </Button>
+        </div>
+      </SectionPageLayout.Actions>
+      <SectionPageLayout.Content>
+        <div className='bg-card border-border overflow-hidden rounded-xl border'>
+          {body}
+
+          <div className='border-border text-muted-foreground flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-xs'>
+            <span>
+              {t('orders.summary', {
+                from: total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1,
+                to: Math.min(page * PAGE_SIZE, total),
+                total,
+              })}
+            </span>
+            <div className='flex items-center gap-1'>
+              <Button
+                size='icon-sm'
+                variant='ghost'
+                disabled={page <= 1}
+                onClick={() => setPage((current) => Math.max(1, current - 1))}
+                aria-label={t('Previous page')}
+              >
+                <ChevronLeft aria-hidden='true' />
+              </Button>
+              <span className='px-2 tabular-nums'>
+                {page} / {pageCount}
+              </span>
+              <Button
+                size='icon-sm'
+                variant='ghost'
+                disabled={page >= pageCount}
+                onClick={() =>
+                  setPage((current) => Math.min(pageCount, current + 1))
+                }
+                aria-label={t('Next page')}
+              >
+                <ChevronRight aria-hidden='true' />
+              </Button>
+            </div>
+          </div>
+        </div>
+      </SectionPageLayout.Content>
+    </SectionPageLayout>
+  )
+}

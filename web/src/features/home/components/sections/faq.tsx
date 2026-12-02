@@ -21,181 +21,196 @@ import { ArrowRight, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { AnimateInView } from '@/components/animate-in-view'
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from '@/components/ui/accordion'
 import { useStatus } from '@/hooks/use-status'
+import { useSystemConfig } from '@/hooks/use-system-config'
+
+import { DEFAULT_DOCS_URL, HOME_CONTAINER } from '../../constants'
+import { SectionHeading } from '../section-heading'
+
+type FaqLinkTarget = 'pricing' | 'integration' | 'docs'
+
+interface FaqLink {
+  target: FaqLinkTarget
+  labelKey: string
+}
 
 interface FaqItem {
   id: string
-  question: string
-  answer: string
-  linkType?: 'pricing' | 'docs'
+  questionKey: string
+  answerKey: string
+  link?: FaqLink
+}
+
+// Same six questions as the reference FAQ, ordered left/right by column
+const FAQ_ITEMS: FaqItem[] = [
+  { id: 'what', questionKey: 'home.faq.q1', answerKey: 'home.faq.a1' },
+  {
+    id: 'reasoning',
+    questionKey: 'home.faq.q2',
+    answerKey: 'home.faq.a2',
+  },
+  {
+    id: 'models',
+    questionKey: 'home.faq.q3',
+    answerKey: 'home.faq.a3',
+    link: { target: 'pricing', labelKey: 'home.faq.viewModels' },
+  },
+  { id: 'judge', questionKey: 'home.faq.q4', answerKey: 'home.faq.a4' },
+  {
+    id: 'connect',
+    questionKey: 'home.faq.q5',
+    answerKey: 'home.faq.a5',
+    link: { target: 'integration', labelKey: 'home.faq.viewExamples' },
+  },
+  {
+    id: 'plan',
+    questionKey: 'home.faq.q6',
+    answerKey: 'home.faq.a6',
+    link: { target: 'pricing', labelKey: 'home.faq.viewPlans' },
+  },
+]
+
+const FAQ_TRIGGER_CLASSNAME =
+  'text-foreground hover:no-underline relative flex w-full cursor-pointer items-center justify-between gap-4 rounded-xl py-4 pr-4 pl-5 text-[14.5px] font-normal hover:bg-muted/40 **:data-[slot=accordion-trigger-icon]:hidden'
+
+function FaqAnswerLink(props: { link: FaqLink; docsUrl: string }) {
+  const { t } = useTranslation()
+  const label = t(props.link.labelKey)
+  const className =
+    'text-primary mt-3 inline-flex items-center gap-1 text-[13px] font-medium hover:underline'
+  const arrow = <ArrowRight className='size-3.5' aria-hidden='true' />
+
+  if (props.link.target === 'integration') {
+    return (
+      <a href='#integration' className={className}>
+        <span>{label}</span>
+        {arrow}
+      </a>
+    )
+  }
+
+  if (props.link.target === 'docs' && props.docsUrl.startsWith('http')) {
+    return (
+      <a
+        href={props.docsUrl}
+        target='_blank'
+        rel='noopener noreferrer'
+        className={className}
+      >
+        <span>{label}</span>
+        {arrow}
+      </a>
+    )
+  }
+
+  const to = props.link.target === 'pricing' ? '/pricing' : props.docsUrl
+  return (
+    <Link to={to} className={className}>
+      <span>{label}</span>
+      {arrow}
+    </Link>
+  )
+}
+
+function FaqColumn(props: {
+  items: FaqItem[]
+  docsUrl: string
+  values: { name: string; baseUrl: string }
+}) {
+  const { t } = useTranslation()
+
+  return (
+    <Accordion multiple className='gap-2.5'>
+      {props.items.map((item) => (
+        <AccordionItem
+          key={item.id}
+          value={item.id}
+          className='home-faq-item rounded-xl border'
+        >
+          <AccordionTrigger className={FAQ_TRIGGER_CLASSNAME}>
+            <span>{t(item.questionKey, props.values)}</span>
+            <Plus
+              className='text-muted-foreground group-aria-expanded/accordion-trigger:text-primary size-4 shrink-0 transition-transform duration-200 group-aria-expanded/accordion-trigger:rotate-45'
+              aria-hidden='true'
+            />
+          </AccordionTrigger>
+          <AccordionContent className='text-foreground'>
+            <div className='text-muted-foreground px-5 pb-5 text-[13.5px] leading-[1.85]'>
+              <p>{t(item.answerKey, props.values)}</p>
+              {item.link && (
+                <FaqAnswerLink link={item.link} docsUrl={props.docsUrl} />
+              )}
+            </div>
+          </AccordionContent>
+        </AccordionItem>
+      ))}
+    </Accordion>
+  )
 }
 
 export function FAQ() {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const docsUrl =
-    (status?.docs_link as string | undefined) || 'https://docs.newapi.pro'
+  const { systemName } = useSystemConfig()
+  const docsUrl = (status?.docs_link as string | undefined) || DEFAULT_DOCS_URL
+  // Questions and answers name the deployment; answers show its own base URL
+  const values = { name: systemName, baseUrl: window.location.origin }
   const isExternalDocs = docsUrl.startsWith('http')
-
-  const items: FaqItem[] = [
-    {
-      id: 'protocols',
-      question: t('home.faq.q1'),
-      answer: t('home.faq.a1'),
-    },
-    {
-      id: 'clients',
-      question: t('home.faq.q2'),
-      answer: t('home.faq.a2'),
-      linkType: 'docs',
-    },
-    {
-      id: 'providers',
-      question: t('home.faq.q3'),
-      answer: t('home.faq.a3'),
-    },
-    {
-      id: 'billing',
-      question: t('home.faq.q4'),
-      answer: t('home.faq.a4'),
-      linkType: 'pricing',
-    },
-    {
-      id: 'failover',
-      question: t('home.faq.q5'),
-      answer: t('home.faq.a5'),
-    },
-    {
-      id: 'security',
-      question: t('home.faq.q6'),
-      answer: t('home.faq.a6'),
-    },
-  ]
-
-  const renderInlineLink = (linkType: 'pricing' | 'docs' | undefined) => {
-    if (!linkType) return null
-    if (linkType === 'pricing') {
-      return (
-        <Link
-          to='/pricing'
-          className='text-primary mt-3 inline-flex items-center gap-1 text-[13px] font-medium hover:underline'
-        >
-          <span>{t('home.faq.viewPricing')}</span>
-          <ArrowRight className='size-3.5' aria-hidden='true' />
-        </Link>
-      )
-    }
-    if (isExternalDocs) {
-      return (
-        <a
-          href={docsUrl}
-          target='_blank'
-          rel='noopener noreferrer'
-          className='text-primary mt-3 inline-flex items-center gap-1 text-[13px] font-medium hover:underline'
-        >
-          <span>{t('home.faq.viewDocs')}</span>
-          <ArrowRight className='size-3.5' aria-hidden='true' />
-        </a>
-      )
-    }
-    return (
-      <Link
-        to={docsUrl}
-        className='text-primary mt-3 inline-flex items-center gap-1 text-[13px] font-medium hover:underline'
-      >
-        <span>{t('home.faq.viewDocs')}</span>
-        <ArrowRight className='size-3.5' aria-hidden='true' />
-      </Link>
-    )
-  }
+  const supportLinkClassName =
+    'text-primary inline-flex shrink-0 items-center gap-1 text-[13px] font-medium transition-opacity hover:opacity-80'
 
   return (
-    <section
-      id='faq'
-      className='bg-background relative z-10 scroll-mt-24 py-20 md:py-24'
-    >
-      <div className='mx-auto max-w-[1180px] px-6'>
-        <AnimateInView className='mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end'>
-          <div>
-            <div className='text-muted-foreground mb-2.5 flex items-center gap-2 font-mono text-[11px] font-medium tracking-[0.14em] uppercase'>
-              <span className='text-primary font-semibold'>05</span>
-              <span className='text-border' aria-hidden='true'>
-                |
-              </span>
-              <span>FAQ</span>
-            </div>
-            <h2 className='text-foreground text-[28px] leading-tight font-bold tracking-[-0.02em] md:text-[34px]'>
-              {t('home.faq.title')}
-            </h2>
-            <p className='text-muted-foreground mt-2.5 text-[14.5px] leading-relaxed'>
-              {t('home.faq.subtitle')}
-            </p>
-          </div>
-
-          {isExternalDocs ? (
-            <a
-              href={docsUrl}
-              target='_blank'
-              rel='noopener noreferrer'
-              className='text-primary inline-flex shrink-0 items-center gap-1 text-sm font-medium transition-opacity hover:opacity-80'
-            >
-              <span>{t('Docs')}</span>
-              <ArrowRight className='size-4' aria-hidden='true' />
-            </a>
-          ) : (
-            <Link
-              to={docsUrl}
-              className='text-primary inline-flex shrink-0 items-center gap-1 text-sm font-medium transition-opacity hover:opacity-80'
-            >
-              <span>{t('Docs')}</span>
-              <ArrowRight className='size-4' aria-hidden='true' />
-            </Link>
-          )}
+    <section id='faq' className='scroll-mt-24 pt-10 pb-2 md:pt-12'>
+      <div className={HOME_CONTAINER}>
+        <AnimateInView animation='fade-up'>
+          <SectionHeading
+            index='05'
+            label='FAQ'
+            title={t('home.faq.title')}
+            description={<p>{t('home.faq.subtitle')}</p>}
+            className='mb-4'
+            aside={
+              isExternalDocs ? (
+                <a
+                  href={docsUrl}
+                  target='_blank'
+                  rel='noopener noreferrer'
+                  className={supportLinkClassName}
+                >
+                  <span>{t('home.faq.support')}</span>
+                  <ArrowRight className='size-4' aria-hidden='true' />
+                </a>
+              ) : (
+                <Link to={docsUrl} className={supportLinkClassName}>
+                  <span>{t('home.faq.support')}</span>
+                  <ArrowRight className='size-4' aria-hidden='true' />
+                </Link>
+              )
+            }
+          />
         </AnimateInView>
 
-        {/* Two independent vertical columns so opening a card never creates cross-column gaps */}
+        {/* Two independent columns so opening a card never creates cross-column gaps */}
         <AnimateInView
           animation='fade-up'
-          className='grid grid-cols-1 gap-3.5 md:grid-cols-2'
+          className='grid gap-3.5 md:grid-cols-2'
         >
-          <div className='flex flex-col gap-2.5'>
-            {items
-              .filter((_item, idx) => idx % 2 === 0)
-              .map((item) => (
-                <details key={item.id} className='jiji-faq-item'>
-                  <summary className='jiji-faq-summary text-foreground flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-[14.5px] font-medium select-none'>
-                    <span>{item.question}</span>
-                    <Plus
-                      className='jiji-faq-plus text-muted-foreground size-4 shrink-0 transition-transform duration-200'
-                      aria-hidden='true'
-                    />
-                  </summary>
-                  <div className='text-muted-foreground px-5 pb-5 text-[13.5px] leading-[1.85]'>
-                    <p>{item.answer}</p>
-                    {renderInlineLink(item.linkType)}
-                  </div>
-                </details>
-              ))}
-          </div>
-          <div className='flex flex-col gap-2.5'>
-            {items
-              .filter((_item, idx) => idx % 2 === 1)
-              .map((item) => (
-                <details key={item.id} className='jiji-faq-item'>
-                  <summary className='jiji-faq-summary text-foreground flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-[14.5px] font-medium select-none'>
-                    <span>{item.question}</span>
-                    <Plus
-                      className='jiji-faq-plus text-muted-foreground size-4 shrink-0 transition-transform duration-200'
-                      aria-hidden='true'
-                    />
-                  </summary>
-                  <div className='text-muted-foreground px-5 pb-5 text-[13.5px] leading-[1.85]'>
-                    <p>{item.answer}</p>
-                    {renderInlineLink(item.linkType)}
-                  </div>
-                </details>
-              ))}
-          </div>
+          <FaqColumn
+            docsUrl={docsUrl}
+            values={values}
+            items={FAQ_ITEMS.filter((_item, index) => index % 2 === 0)}
+          />
+          <FaqColumn
+            docsUrl={docsUrl}
+            values={values}
+            items={FAQ_ITEMS.filter((_item, index) => index % 2 === 1)}
+          />
         </AnimateInView>
       </div>
     </section>

@@ -24,12 +24,15 @@ import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { cn } from '@/lib/utils'
 
-interface FooterLink {
+export interface FooterLink {
+  /** i18n key rendered as the link label */
   text: string
+  /** Route path, absolute URL, or `#anchor` for an in-page target */
   href: string
 }
 
-interface FooterColumnProps {
+export interface FooterColumnProps {
+  /** i18n key rendered as the column title */
   title: string
   links: FooterLink[]
 }
@@ -51,7 +54,11 @@ const NEW_API_FOOTER_ATTRIBUTION_KEY = [
 function FooterLinkItem(props: { link: FooterLink }) {
   const { t } = useTranslation()
   const isExternal = props.link.href.startsWith('http')
+  // `#...` targets a section on the current page and must not go through the router
+  const isAnchor = props.link.href.startsWith('#')
   const label = t(props.link.text)
+  const linkClassName =
+    'text-muted-foreground hover:text-foreground text-sm transition-colors duration-200'
 
   if (isExternal) {
     return (
@@ -59,18 +66,23 @@ function FooterLinkItem(props: { link: FooterLink }) {
         href={props.link.href}
         target='_blank'
         rel='noopener noreferrer'
-        className='text-muted-foreground hover:text-foreground text-sm transition-colors duration-200'
+        className={linkClassName}
       >
         {label}
       </a>
     )
   }
 
+  if (isAnchor) {
+    return (
+      <a href={props.link.href} className={linkClassName}>
+        {label}
+      </a>
+    )
+  }
+
   return (
-    <Link
-      to={props.link.href}
-      className='text-muted-foreground hover:text-foreground text-sm transition-colors duration-200'
-    >
+    <Link to={props.link.href} className={linkClassName}>
       {label}
     </Link>
   )
@@ -269,17 +281,18 @@ export function Footer(props: FooterProps) {
             </p>
           </div>
 
-          {/* Links columns */}
-          {isDemoSiteMode && (
+          {/* Links columns: admin-configured columns always render; the
+              project defaults only appear in demo-site mode */}
+          {(isDemoSiteMode || props.columns) && (
             <div className='grid grid-cols-3 gap-8 md:gap-16'>
-              {displayColumns.map((column, index) => (
-                <div key={index}>
+              {displayColumns.map((column) => (
+                <div key={column.title}>
                   <p className='text-muted-foreground/50 mb-3 text-xs font-medium tracking-wider uppercase'>
                     {t(column.title)}
                   </p>
                   <ul className='space-y-2.5'>
-                    {column.links.map((link, linkIndex) => (
-                      <li key={linkIndex}>
+                    {column.links.map((link) => (
+                      <li key={`${link.text}:${link.href}`}>
                         <FooterLinkItem link={link} />
                       </li>
                     ))}
