@@ -46,8 +46,8 @@ func init() {
 			},
 			{
 				Action:         ActionWrite,
-				LabelKey:       "Refund top-up orders",
-				DescriptionKey: "Record an offline refund and claw back the credited quota.",
+				LabelKey:       "Refund and complete top-up orders",
+				DescriptionKey: "Record an offline refund, or complete an unpaid order by hand. Both change the user's balance.",
 				DefaultRoles:   []string{BuiltInRoleAdmin},
 			},
 		},

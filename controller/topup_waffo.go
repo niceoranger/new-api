@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"github.com/thanhpk/randstr"
 	waffo "github.com/waffo-com/waffo-go"
 	"github.com/waffo-com/waffo-go/config"
@@ -49,8 +50,10 @@ func getWaffoSDK() (*waffo.Waffo, error) {
 	return waffo.New(cfg), nil
 }
 
+// getWaffoUserEmail is the address sent with an order. Waffo requires one; the
+// reserved example.com domain keeps these made-up addresses undeliverable.
 func getWaffoUserEmail(user *model.User) string {
-	return fmt.Sprintf("%d@examples.com", user.Id)
+	return fmt.Sprintf("%d@example.com", user.Id)
 }
 
 func getWaffoCurrency() string {
@@ -112,6 +115,13 @@ type WaffoPayRequest struct {
 }
 
 func RequestWaffoAmount(c *gin.Context) {
+	if !requirePaymentCompliance(c) {
+		return
+	}
+	if !isWaffoTopUpEnabled() {
+		paymentError(c, common.NewMessage("Waffo payment is not enabled"))
+		return
+	}
 	var req WaffoPayRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		paymentError(c, common.NewMessage("Invalid parameters"))
@@ -145,7 +155,12 @@ func RequestWaffoAmount(c *gin.Context) {
 
 // RequestWaffoPay 创建 Waffo 支付订单
 func RequestWaffoPay(c *gin.Context) {
-	if !setting.WaffoEnabled {
+	if !requirePaymentCompliance(c) {
+		return
+	}
+	// The webhook needs the key pair to verify its signature; without it an
+	// order could be paid but never credited.
+	if !isWaffoTopUpEnabled() {
 		paymentError(c, common.NewMessage("Waffo payment is not enabled"))
 		return
 	}
@@ -317,23 +332,7 @@ func RequestWaffoPay(c *gin.Context) {
 	})
 }
 
-// webhookPayloadWithSubInfo 扩展 PAYMENT_NOTIFICATION，包含 SDK 未定义的 subscriptionInfo 字段
-type webhookPayloadWithSubInfo struct {
-	EventType string `json:"eventType"`
-	Result    struct {
-		core.PaymentNotificationResult
-		SubscriptionInfo *webhookSubscriptionInfo `json:"subscriptionInfo,omitempty"`
-	} `json:"result"`
-}
-
-type webhookSubscriptionInfo struct {
-	Period              string `json:"period,omitempty"`
-	MerchantRequest     string `json:"merchantRequest,omitempty"`
-	SubscriptionID      string `json:"subscriptionId,omitempty"`
-	SubscriptionRequest string `json:"subscriptionRequest,omitempty"`
-}
-
-// WaffoWebhook 处理 Waffo 回调通知（支付/退款/订阅）
+// WaffoWebhook 处理 Waffo 回调通知（支付/退款）
 func WaffoWebhook(c *gin.Context) {
 	if !isWaffoWebhookEnabled() {
 		logger.LogWarn(c.Request.Context(), common.LogText("Waffo webhook rejected reason=webhook_disabled path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
@@ -356,44 +355,67 @@ func WaffoWebhook(c *gin.Context) {
 	}
 
 	wh := sdk.Webhook()
-	bodyStr := string(bodyBytes)
-	signature := c.GetHeader("X-SIGNATURE")
-	logger.LogInfo(c.Request.Context(), common.LogText("Waffo webhook received request path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, bodyStr))
+	// The body and signature stay out of the log: the payload carries the
+	// buyer's details.
+	logger.LogInfo(c.Request.Context(), common.LogText("Waffo webhook received request path=%q client_ip=%s body_bytes=%d", c.Request.RequestURI, c.ClientIP(), len(bodyBytes)))
 
 	// 验证请求签名
-	if !wh.VerifySignature(bodyStr, signature) {
-		logger.LogWarn(c.Request.Context(), common.LogText("Waffo webhook signature verification failed path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, bodyStr))
+	if !wh.VerifySignature(string(bodyBytes), c.GetHeader("X-SIGNATURE")) {
+		logger.LogWarn(c.Request.Context(), common.LogText("Waffo webhook signature verification failed path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
 
 	var event core.WebhookEvent
 	if err := common.Unmarshal(bodyBytes, &event); err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Waffo webhook failed to parse path=%q client_ip=%s error=%q body=%q", c.Request.RequestURI, c.ClientIP(), err.Error(), bodyStr))
+		logger.LogError(c.Request.Context(), common.LogText("Waffo webhook failed to parse path=%q client_ip=%s error=%q", c.Request.RequestURI, c.ClientIP(), err.Error()))
 		sendWaffoWebhookResponse(c, wh, false, "invalid payload")
 		return
 	}
 
 	switch event.EventType {
 	case core.EventPayment:
-		// 解析为扩展类型，区分普通支付和订阅支付
-		var payload webhookPayloadWithSubInfo
-		if err := common.Unmarshal(bodyBytes, &payload); err != nil {
-			logger.LogError(c.Request.Context(), common.LogText("Waffo failed to parse payment callback payload event_type=%s client_ip=%s error=%q body=%q", event.EventType, c.ClientIP(), err.Error(), bodyStr))
+		var notification core.PaymentNotification
+		if err := common.Unmarshal(bodyBytes, &notification); err != nil || notification.Result == nil {
+			logger.LogError(c.Request.Context(), common.LogText("Waffo failed to parse payment callback payload client_ip=%s", c.ClientIP()))
 			sendWaffoWebhookResponse(c, wh, false, "invalid payment payload")
 			return
 		}
-		logger.LogInfo(c.Request.Context(), common.LogText("Waffo webhook verified and parsed event_type=%s merchant_order_id=%s order_status=%s client_ip=%s", event.EventType, payload.Result.MerchantOrderID, payload.Result.OrderStatus, c.ClientIP()))
-		handleWaffoPayment(c, wh, &payload.Result.PaymentNotificationResult)
+		logger.LogInfo(c.Request.Context(), common.LogText("Waffo webhook verified and parsed event_type=%s merchant_order_id=%s order_status=%s client_ip=%s", event.EventType, notification.Result.MerchantOrderID, notification.Result.OrderStatus, c.ClientIP()))
+		handleWaffoPayment(c, wh, notification.Result)
+	case core.EventRefund:
+		var notification core.RefundNotification
+		if err := common.Unmarshal(bodyBytes, &notification); err != nil || notification.Result == nil {
+			logger.LogError(c.Request.Context(), common.LogText("Waffo failed to parse refund callback payload client_ip=%s", c.ClientIP()))
+			sendWaffoWebhookResponse(c, wh, false, "invalid refund payload")
+			return
+		}
+		handleWaffoRefund(c, wh, notification.Result)
 	default:
 		logger.LogInfo(c.Request.Context(), common.LogText("Waffo webhook ignored event event_type=%s client_ip=%s", event.EventType, c.ClientIP()))
 		sendWaffoWebhookResponse(c, wh, true, "")
 	}
 }
 
+// waffoPaidAmountMatches compares the amount and currency Waffo reports as paid
+// with the ones the order was created with. The order was sent to Waffo with its
+// money formatted for its currency, so that formatted value is the reference.
+func waffoPaidAmountMatches(topUp *model.TopUp, result *core.PaymentNotificationResult) bool {
+	expected, err := decimal.NewFromString(formatWaffoAmount(topUp.Money, topUp.Currency))
+	if err != nil {
+		return false
+	}
+	reported, err := decimal.NewFromString(strings.TrimSpace(result.OrderAmount))
+	if err != nil || !reported.IsPositive() || !reported.Round(2).Equal(expected.Round(2)) {
+		return false
+	}
+	orderCurrency := strings.TrimSpace(result.OrderCurrency)
+	return orderCurrency == "" || strings.EqualFold(orderCurrency, topUp.Currency)
+}
+
 // handleWaffoPayment 处理支付完成通知
 func handleWaffoPayment(c *gin.Context, wh *core.WebhookHandler, result *core.PaymentNotificationResult) {
-	if result.OrderStatus != "PAY_SUCCESS" {
+	if result.OrderStatus != core.OrderStatusPaySuccess {
 		logger.LogInfo(c.Request.Context(), common.LogText("Waffo order not successful, top-up skipped trade_no=%s order_status=%s client_ip=%s", result.MerchantOrderID, result.OrderStatus, c.ClientIP()))
 		// 终态失败订单标记为 failed，避免永远停在 pending
 		if result.MerchantOrderID != "" {
@@ -412,6 +434,17 @@ func handleWaffoPayment(c *gin.Context, wh *core.WebhookHandler, result *core.Pa
 	LockOrder(merchantOrderId)
 	defer UnlockOrder(merchantOrderId)
 
+	// A paid order has nothing left to check; a pending one must have been paid
+	// what it was created for.
+	if topUp := model.GetTopUpByTradeNo(merchantOrderId); topUp != nil &&
+		topUp.PaymentProvider == model.PaymentProviderWaffo &&
+		topUp.Status != common.TopUpStatusSuccess &&
+		!waffoPaidAmountMatches(topUp, result) {
+		logger.LogError(c.Request.Context(), common.LogText("Waffo top-up order amount mismatch trade_no=%s expected=%s currency=%s got=%s %s client_ip=%s", merchantOrderId, formatWaffoAmount(topUp.Money, topUp.Currency), topUp.Currency, result.OrderAmount, result.OrderCurrency, c.ClientIP()))
+		sendWaffoWebhookResponse(c, wh, false, "amount mismatch")
+		return
+	}
+
 	if err := model.RechargeWaffo(merchantOrderId, c.ClientIP()); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo top-up processing failed trade_no=%s client_ip=%s error=%q", merchantOrderId, c.ClientIP(), err.Error()))
 		sendWaffoWebhookResponse(c, wh, false, err.Error())
@@ -419,6 +452,47 @@ func handleWaffoPayment(c *gin.Context, wh *core.WebhookHandler, result *core.Pa
 	}
 
 	logger.LogInfo(c.Request.Context(), common.LogText("Waffo top-up succeeded trade_no=%s client_ip=%s", merchantOrderId, c.ClientIP()))
+	sendWaffoWebhookResponse(c, wh, true, "")
+}
+
+// handleWaffoRefund applies a refund Waffo reports for a wallet order. A refund
+// that is still running or has failed changes nothing yet. The quota is taken
+// back through the shared refund path, keyed by Waffo's refund request ID, so a
+// repeated notification cannot deduct twice.
+func handleWaffoRefund(c *gin.Context, wh *core.WebhookHandler, refund *core.RefundNotificationResult) {
+	logger.LogInfo(c.Request.Context(), common.LogText("Waffo refund notification received refund_request_id=%s orig_payment_request_id=%s refund_status=%s client_ip=%s", refund.RefundRequestID, refund.OrigPaymentRequestID, refund.RefundStatus, c.ClientIP()))
+	if refund.RefundStatus != core.RefundStatusPartiallyRefunded && refund.RefundStatus != core.RefundStatusFullyRefunded {
+		sendWaffoWebhookResponse(c, wh, true, "")
+		return
+	}
+
+	// RequestWaffoPay uses the merchant order number as the payment request ID.
+	tradeNo := strings.TrimSpace(refund.OrigPaymentRequestID)
+	refundNo := strings.TrimSpace(refund.RefundRequestID)
+	refundMoney, err := decimal.NewFromString(strings.TrimSpace(refund.RefundAmount))
+	if tradeNo == "" || refundNo == "" || err != nil || !refundMoney.IsPositive() {
+		logger.LogError(c.Request.Context(), common.LogText("Waffo refund notification is missing order, refund number or amount trade_no=%s refund_no=%s client_ip=%s", tradeNo, refundNo, c.ClientIP()))
+		sendWaffoWebhookResponse(c, wh, true, "")
+		return
+	}
+
+	LockOrder(tradeNo)
+	defer UnlockOrder(tradeNo)
+
+	// Waffo also reports what is still refundable. Deriving the refunded total
+	// from it makes the deduction independent of whether refundAmount is this
+	// refund or the running total.
+	cumulative := false
+	if topUp := model.GetTopUpByTradeNo(tradeNo); topUp != nil && topUp.PaymentProvider == model.PaymentProviderWaffo {
+		if remaining, remainingErr := decimal.NewFromString(strings.TrimSpace(refund.RemainingRefundAmount)); remainingErr == nil && !remaining.IsNegative() {
+			refundMoney = decimal.NewFromFloat(topUp.Money).Sub(remaining).Round(2)
+			cumulative = true
+		}
+	}
+	if !applyGatewayRefundNotification(c.Request.Context(), model.PaymentProviderWaffo, tradeNo, refundNo, refundMoney, cumulative, "Waffo refund") {
+		sendWaffoWebhookResponse(c, wh, false, "refund failed")
+		return
+	}
 	sendWaffoWebhookResponse(c, wh, true, "")
 }
 

@@ -8120,6 +8120,7 @@
     "Zoom": "Zoom",
     "payment.direct.paySuccess": "Оплата прошла! Баланс пополнен.",
     "payment.direct.orderExpired": "Заказ истёк или отменён. Создайте новый заказ.",
+    "payment.direct.orderFailed": "Платёж не прошёл. Закройте окно и создайте новый заказ.",
     "payment.direct.stillPending": "Оплата пока не получена. Завершите оплату или повторите чуть позже.",
     "payment.direct.queryFailed": "Не удалось проверить статус заказа. Повторите попытку.",
     "payment.direct.checkNow": "Оплата выполнена, проверить сейчас",
@@ -8259,6 +8260,11 @@
     "Daily budget is out of range": "Дневной бюджет вне допустимого диапазона",
     "Enter both the WeChat Pay public key and its public key ID, or leave both empty.": "Укажите и открытый ключ WeChat Pay, и его ID, или оставьте оба поля пустыми.",
     "The WeChat Pay public key ID must start with PUB_KEY_ID_": "ID открытого ключа WeChat Pay должен начинаться с PUB_KEY_ID_",
-    "Refund reason": "Причина возврата"
+    "Refund reason": "Причина возврата",
+    "Failed to verify the Creem product": "Не удалось проверить товар Creem",
+    "Subscription plan currency is not configured": "Валюта плана подписки не настроена",
+    "The Creem product must be a one-time payment product": "Товар Creem должен быть товаром с разовым платежом",
+    "Stripe charges the plan price for one period. This price ID only enables Stripe for the plan.": "Stripe списывает цену плана за один период. Этот Price ID только включает Stripe для плана.",
+    "The Creem product must be a one-time payment product; recurring products are refused at checkout.": "Товар Creem должен быть товаром с разовым платежом; периодические товары отклоняются при оплате."
   }
 }

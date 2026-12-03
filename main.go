@@ -105,7 +105,7 @@ func main() {
 			model.InitChannelCache()
 		}()
 
-		go model.SyncChannelCache(common.SyncFrequency)
+		common.ForeverGo("channel cache sync", func() { model.SyncChannelCache(common.SyncFrequency) })
 	}
 	wsmanager.StartSubscriber(context.Background())
 
@@ -141,15 +141,16 @@ func main() {
 	}
 	service.StartNodeSync()
 
-	// 热更新配置
-	go model.SyncOptions(common.SyncFrequency)
-	go controller.SyncTaskPlugins()
+	// 热更新配置。这些循环伴随进程整个生命周期运行：其中一个 panic 不能
+	// 拖垮整个进程，也不能让它从此静默停止，所以交给 ForeverGo 守护。
+	common.ForeverGo("option sync", func() { model.SyncOptions(common.SyncFrequency) })
+	common.ForeverGo("task plugin sync", controller.SyncTaskPlugins)
 
 	// 周期性重载授权策略，保证多节点/多 master 部署下权限变更能传播到每个实例
-	go authz.StartPolicySync(common.SyncFrequency)
+	common.ForeverGo("authz policy sync", func() { authz.StartPolicySync(common.SyncFrequency) })
 
 	// 数据看板
-	go model.UpdateQuotaData()
+	common.ForeverGo("dashboard data export", model.UpdateQuotaData)
 
 	// CHANNEL_UPDATE_FREQUENCY schedules the update of all balances, a system
 	// task registered below.
@@ -200,11 +201,26 @@ func main() {
 
 	host := os.Getenv("HOST")
 	if os.Getenv("ENABLE_PPROF") == "true" {
+		// pprof serves memory and goroutine dumps without any authentication,
+		// so it listens on loopback unless an operator exposes it on purpose.
+		pprofHost := os.Getenv("PPROF_HOST")
+		if pprofHost == "" {
+			pprofHost = "127.0.0.1"
+		}
+		pprofPort := os.Getenv("PPROF_PORT")
+		if pprofPort == "" {
+			pprofPort = "8005"
+		}
+		pprofServer := &http.Server{
+			Addr:              net.JoinHostPort(pprofHost, pprofPort),
+			Handler:           http.DefaultServeMux,
+			ReadHeaderTimeout: 30 * time.Second,
+		}
 		gopool.Go(func() {
-			log.Println(http.ListenAndServe(net.JoinHostPort(host, "8005"), nil))
+			log.Println(pprofServer.ListenAndServe())
 		})
-		go common.Monitor()
-		common.SysLog(common.LogText("pprof enabled"))
+		common.ForeverGo("system monitor", common.Monitor)
+		common.SysLog(common.LogText("pprof enabled on %s", pprofServer.Addr))
 	}
 
 	err = common.StartPyroScope()
@@ -241,6 +257,11 @@ func main() {
 	srv := &http.Server{
 		Addr:    net.JoinHostPort(host, port),
 		Handler: server,
+		// A client that never finishes sending its headers must not hold a
+		// connection open. The read and write timeouts stay off, because
+		// uploads and streams are long-lived by design.
+		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	go func() {
@@ -268,6 +289,11 @@ func main() {
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {
 		model.SaveQuotaDataCache()
+	}
+	// 额度变更在内存里最多缓冲一个 BATCH_UPDATE_INTERVAL；停机前落库，
+	// 否则每次发版都会丢掉最后几秒的用量。
+	if common.BatchUpdateEnabled {
+		model.FlushBatchUpdates()
 	}
 	common.SysLog(common.LogText("server exited"))
 }

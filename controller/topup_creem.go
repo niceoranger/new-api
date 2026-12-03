@@ -9,13 +9,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
-	"io"
-	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -24,7 +28,17 @@ import (
 
 const CreemSignatureHeader = "creem-signature"
 
+// creemBillingTypeOnetime is Creem's value for a product charged once.
+const creemBillingTypeOnetime = "onetime"
+
 var creemAdaptor = &CreemAdaptor{}
+
+// errCreemRecurringProduct reports a checkout Creem created for a product that
+// bills every period.
+var errCreemRecurringProduct = errors.New("creem product bills recurring")
+
+// creemHTTPTransport lets tests stub the Creem API without a network.
+var creemHTTPTransport http.RoundTripper
 
 // 生成HMAC-SHA256签名
 func generateCreemSignature(payload string, secret string) string {
@@ -33,17 +47,13 @@ func generateCreemSignature(payload string, secret string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// 验证Creem webhook签名
+// verifyCreemSignature compares the webhook signature with the shared secret.
+// A missing secret or signature never passes: test mode is not a reason to
+// accept unsigned requests on a public endpoint.
 func verifyCreemSignature(payload string, signature string, secret string) bool {
-	if secret == "" {
-		logger.LogWarn(context.Background(), common.LogText("Creem webhook secret is not configured test_mode=%t signature=%q body=%q", setting.CreemTestMode, signature, payload))
-		if setting.CreemTestMode {
-			logger.LogInfo(context.Background(), common.LogText("Creem webhook signature check skipped reason=test_mode signature=%q body=%q", signature, payload))
-			return true
-		}
+	if secret == "" || signature == "" {
 		return false
 	}
-
 	expectedSignature := generateCreemSignature(payload, secret)
 	return hmac.Equal([]byte(signature), []byte(expectedSignature))
 }
@@ -64,9 +74,37 @@ type CreemProduct struct {
 type CreemAdaptor struct {
 }
 
+// requireOneTimeCreemProduct answers the request itself and reports false when
+// the product is not a one-time product or Creem cannot tell. A recurring
+// product keeps charging the customer every period while nothing here renews
+// the purchase, so it must be refused before the customer reaches checkout.
+func requireOneTimeCreemProduct(c *gin.Context, productID string) bool {
+	product, err := lookupCreemProduct(c.Request.Context(), productID)
+	if err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Creem product lookup failed product_id=%s error=%q", productID, err.Error()))
+		paymentError(c, common.NewMessage("Failed to verify the Creem product"))
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(product.BillingType), creemBillingTypeOnetime) {
+		logger.LogError(c.Request.Context(), common.LogText("Creem recurring product rejected product_id=%s billing_type=%q", productID, product.BillingType))
+		paymentError(c, common.NewMessage("The Creem product must be a one-time payment product"))
+		return false
+	}
+	return true
+}
+
 func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 	if req.PaymentMethod != model.PaymentMethodCreem {
 		paymentError(c, common.NewMessage("Unsupported payment channel"))
+		return
+	}
+	if !requirePaymentCompliance(c) {
+		return
+	}
+	// The webhook rejects every event without its signing secret, so no order
+	// may be created before the gateway is able to settle one.
+	if !isCreemTopUpEnabled() {
+		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
 		return
 	}
 
@@ -77,8 +115,7 @@ func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 
 	// 解析产品列表
 	var products []CreemProduct
-	err := json.Unmarshal([]byte(setting.CreemProducts), &products)
-	if err != nil {
+	if err := common.Unmarshal([]byte(setting.CreemProducts), &products); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Creem failed to parse product config user_id=%d error=%q", c.GetInt("id"), err.Error()))
 		paymentError(c, common.NewMessage("Product configuration error"))
 		return
@@ -95,6 +132,9 @@ func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 
 	if selectedProduct == nil {
 		paymentError(c, common.NewMessage("Product does not exist"))
+		return
+	}
+	if !requireOneTimeCreemProduct(c, selectedProduct.ProductId) {
 		return
 	}
 
@@ -118,7 +158,7 @@ func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 		UserId:          id,
 		Amount:          selectedProduct.Quota, // 充值额度
 		Money:           selectedProduct.Price, // 支付金额
-		Currency:        "USD",
+		Currency:        creemOrderCurrency(selectedProduct.Currency),
 		TradeNo:         referenceId,
 		PaymentMethod:   model.PaymentMethodCreem,
 		PaymentProvider: model.PaymentProviderCreem,
@@ -133,42 +173,48 @@ func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 	}
 
 	// 创建支付链接，传入用户邮箱
-	checkoutUrl, err := genCreemLink(c.Request.Context(), referenceId, selectedProduct, user.Email, user.Username)
+	checkout, err := genCreemLink(c.Request.Context(), referenceId, selectedProduct, user.Email, user.Username)
 	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Creem failed to create payment link user_id=%d trade_no=%s product_id=%s error=%q", id, referenceId, selectedProduct.ProductId, err.Error()))
-		paymentError(c, common.NewMessage("Failed to start payment"))
+		// Without a checkout the order can never be paid, so it must not stay pending.
+		if failed := model.UpdatePendingTopUpStatus(referenceId, model.PaymentProviderCreem, common.TopUpStatusFailed); failed != nil {
+			logger.LogWarn(c.Request.Context(), common.LogText("Creem failed to mark unpaid order as failed trade_no=%s error=%q", referenceId, failed.Error()))
+		}
+		paymentError(c, creemCheckoutError(err))
 		return
 	}
 
-	logger.LogInfo(c.Request.Context(), common.LogText("Creem top-up order created user_id=%d trade_no=%s product_id=%s product_name=%q quota=%d money=%.2f", id, referenceId, selectedProduct.ProductId, selectedProduct.Name, selectedProduct.Quota, selectedProduct.Price))
+	logger.LogInfo(c.Request.Context(), common.LogText("Creem top-up order created user_id=%d trade_no=%s product_id=%s quota=%d money=%.2f", id, referenceId, selectedProduct.ProductId, selectedProduct.Quota, selectedProduct.Price))
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "success",
 		"data": gin.H{
-			"checkout_url": checkoutUrl,
+			"checkout_url": checkout.CheckoutUrl,
 			"order_id":     referenceId,
 		},
 	})
 }
 
+// creemCheckoutError picks the message for a checkout that was not created.
+func creemCheckoutError(err error) *common.Message {
+	if errors.Is(err, errCreemRecurringProduct) {
+		return common.NewMessage("The Creem product must be a one-time payment product")
+	}
+	return common.NewMessage("Failed to start payment")
+}
+
+// creemOrderCurrency is the currency stored on an order. Creem reports it in
+// uppercase; products configured without one are the historical USD.
+func creemOrderCurrency(productCurrency string) string {
+	currency := strings.ToUpper(strings.TrimSpace(productCurrency))
+	if currency == "" {
+		return "USD"
+	}
+	return currency
+}
+
 func RequestCreemPay(c *gin.Context) {
 	var req CreemPayRequest
-
-	// 读取body内容用于打印，同时保留原始数据供后续使用
-	bodyBytes, err := io.ReadAll(c.Request.Body)
-	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Creem failed to read payment request error=%q", err.Error()))
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "read query error"})
-		return
-	}
-
-	logger.LogInfo(c.Request.Context(), common.LogText("Creem payment request received user_id=%d body=%q", c.GetInt("id"), string(bodyBytes)))
-
-	// 重新设置body供后续的ShouldBindJSON使用
-	c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-
-	err = c.ShouldBindJSON(&req)
-	if err != nil {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		paymentError(c, common.NewMessage("Invalid parameters"))
 		return
 	}
@@ -236,6 +282,19 @@ type CreemWebhookEvent struct {
 	} `json:"object"`
 }
 
+// creemPaidAmountMatches compares the signed order with the local one. Creem
+// reports cents before tax in amount and sub_total; tax is added on top, so
+// the paid amount itself is not what the order was created for. Currencies
+// without a fractional part are compared as whole units.
+func creemPaidAmountMatches(expectedMoney float64, currency string, amount, subTotal int) bool {
+	exponent := 100.0
+	if zeroDecimalCurrencies[strings.ToUpper(strings.TrimSpace(currency))] {
+		exponent = 1
+	}
+	expected := int(math.Round(expectedMoney * exponent))
+	return amount == expected || subTotal == expected
+}
+
 func CreemWebhook(c *gin.Context) {
 	if !isCreemWebhookEnabled() {
 		logger.LogWarn(c.Request.Context(), common.LogText("Creem webhook rejected reason=webhook_disabled path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
@@ -243,7 +302,6 @@ func CreemWebhook(c *gin.Context) {
 		return
 	}
 
-	// 读取body内容用于打印，同时保留原始数据供后续使用
 	bodyBytes, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Creem webhook failed to read request body path=%q client_ip=%s error=%q", c.Request.RequestURI, c.ClientIP(), err.Error()))
@@ -251,31 +309,20 @@ func CreemWebhook(c *gin.Context) {
 		return
 	}
 
-	// 获取签名头
-	signature := c.GetHeader(CreemSignatureHeader)
-	logger.LogInfo(c.Request.Context(), common.LogText("Creem webhook received request path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, string(bodyBytes)))
-	if signature == "" {
-		logger.LogWarn(c.Request.Context(), common.LogText("Creem webhook missing signature path=%q client_ip=%s body=%q", c.Request.RequestURI, c.ClientIP(), string(bodyBytes)))
-		c.AbortWithStatus(http.StatusUnauthorized)
-		return
-	}
-
-	// 验证签名
-	if !verifyCreemSignature(string(bodyBytes), signature, setting.CreemWebhookSecret) {
-		logger.LogWarn(c.Request.Context(), common.LogText("Creem webhook signature verification failed path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, string(bodyBytes)))
+	// The body and signature stay out of the log: the payload carries the
+	// customer's name and email.
+	logger.LogInfo(c.Request.Context(), common.LogText("Creem webhook received request path=%q client_ip=%s body_bytes=%d", c.Request.RequestURI, c.ClientIP(), len(bodyBytes)))
+	if !verifyCreemSignature(string(bodyBytes), c.GetHeader(CreemSignatureHeader), setting.CreemWebhookSecret) {
+		logger.LogWarn(c.Request.Context(), common.LogText("Creem webhook signature verification failed path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
 		c.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
 
 	logger.LogInfo(c.Request.Context(), common.LogText("Creem webhook signature verified path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
 
-	// 重新设置body供后续的ShouldBindJSON使用
-	c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-
-	// 解析新格式的webhook数据
 	var webhookEvent CreemWebhookEvent
-	if err := c.ShouldBindJSON(&webhookEvent); err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Creem webhook failed to parse path=%q client_ip=%s error=%q body=%q", c.Request.RequestURI, c.ClientIP(), err.Error(), string(bodyBytes)))
+	if err := common.Unmarshal(bodyBytes, &webhookEvent); err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Creem webhook failed to parse path=%q client_ip=%s error=%q", c.Request.RequestURI, c.ClientIP(), err.Error()))
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
@@ -292,7 +339,7 @@ func CreemWebhook(c *gin.Context) {
 	}
 }
 
-// 处理支付完成事件
+// handleCheckoutCompleted 处理支付完成事件
 func handleCheckoutCompleted(c *gin.Context, event *CreemWebhookEvent) {
 	// 验证订单状态
 	if event.Object.Order.Status != "paid" {
@@ -309,62 +356,85 @@ func handleCheckoutCompleted(c *gin.Context, event *CreemWebhookEvent) {
 		return
 	}
 
-	// Try complete subscription order first
 	LockOrder(referenceId)
 	defer UnlockOrder(referenceId)
-	if err := model.CompleteSubscriptionOrder(referenceId, common.GetJsonString(event), model.PaymentProviderCreem, ""); err == nil {
-		logger.LogInfo(c.Request.Context(), common.LogText("Creem subscription order processed trade_no=%s creem_order_id=%s", referenceId, event.Object.Order.Id))
+
+	order := event.Object.Order
+	oneTime := strings.EqualFold(strings.TrimSpace(order.Type), "onetime")
+
+	// Try complete subscription order first
+	subscriptionOrder := model.GetSubscriptionOrderByTradeNo(referenceId)
+	if subscriptionOrder != nil && subscriptionOrder.PaymentProvider == model.PaymentProviderCreem {
+		if subscriptionOrder.Status != common.TopUpStatusSuccess {
+			// Plans are recorded in USD. Another currency is left to the operator
+			// to reconcile, but a different amount is never delivered silently.
+			if !strings.EqualFold(strings.TrimSpace(order.Currency), "USD") {
+				logger.LogWarn(c.Request.Context(), common.LogText("Creem subscription order currency differs from the plan trade_no=%s creem_order_id=%s order_currency=%s", referenceId, order.Id, order.Currency))
+			}
+			if !creemPaidAmountMatches(subscriptionOrder.Money, order.Currency, order.Amount, order.SubTotal) {
+				logger.LogError(c.Request.Context(), common.LogText("Creem subscription order amount mismatch trade_no=%s creem_order_id=%s expected=%.2f amount=%d sub_total=%d order_currency=%s client_ip=%s", referenceId, order.Id, subscriptionOrder.Money, order.Amount, order.SubTotal, order.Currency, c.ClientIP()))
+				c.AbortWithStatus(http.StatusInternalServerError)
+				return
+			}
+		}
+		if !oneTime {
+			// The customer paid for this period, so it is delivered. Nothing
+			// renews the next one: the purchase path now refuses such products.
+			logger.LogError(c.Request.Context(), common.LogText("Creem recurring product used for a plan, later periods need manual review trade_no=%s creem_order_id=%s billing_type=%q", referenceId, order.Id, event.Object.Product.BillingType))
+		}
+		if err := model.CompleteSubscriptionOrder(referenceId, common.GetJsonString(event), model.PaymentProviderCreem, ""); err != nil {
+			logger.LogError(c.Request.Context(), common.LogText("Creem subscription order processing failed trade_no=%s creem_order_id=%s error=%q", referenceId, order.Id, err.Error()))
+			c.AbortWithStatus(http.StatusInternalServerError)
+			return
+		}
+		logger.LogInfo(c.Request.Context(), common.LogText("Creem subscription order processed trade_no=%s creem_order_id=%s", referenceId, order.Id))
 		c.Status(http.StatusOK)
-		return
-	} else if err != nil && !errors.Is(err, model.ErrSubscriptionOrderNotFound) {
-		logger.LogError(c.Request.Context(), common.LogText("Creem subscription order processing failed trade_no=%s creem_order_id=%s error=%q", referenceId, event.Object.Order.Id, err.Error()))
-		c.AbortWithStatus(http.StatusInternalServerError)
 		return
 	}
 
 	// 验证订单类型，目前只处理一次性付款（充值）
-	if event.Object.Order.Type != "onetime" {
-		logger.LogInfo(c.Request.Context(), common.LogText("Creem order type not supported, ignored request_id=%s creem_order_id=%s order_type=%s", referenceId, event.Object.Order.Id, event.Object.Order.Type))
+	if !oneTime {
+		logger.LogInfo(c.Request.Context(), common.LogText("Creem order type not supported, ignored request_id=%s creem_order_id=%s order_type=%s", referenceId, order.Id, order.Type))
 		c.Status(http.StatusOK)
 		return
 	}
 
-	logger.LogInfo(c.Request.Context(), common.LogText("Creem payment completed callback trade_no=%s creem_order_id=%s amount_paid=%d currency=%s product_name=%q customer_email=%q customer_name=%q", referenceId, event.Object.Order.Id, event.Object.Order.AmountPaid, event.Object.Order.Currency, event.Object.Product.Name, event.Object.Customer.Email, event.Object.Customer.Name))
-
 	// 查询本地订单确认存在
 	topUp := model.GetTopUpByTradeNo(referenceId)
 	if topUp == nil {
-		logger.LogWarn(c.Request.Context(), common.LogText("Creem top-up order not found trade_no=%s creem_order_id=%s", referenceId, event.Object.Order.Id))
+		logger.LogWarn(c.Request.Context(), common.LogText("Creem top-up order not found trade_no=%s creem_order_id=%s", referenceId, order.Id))
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
 
 	if topUp.Status != common.TopUpStatusPending {
-		logger.LogInfo(c.Request.Context(), common.LogText("Creem top-up order not pending, ignored trade_no=%s status=%s creem_order_id=%s", referenceId, topUp.Status, event.Object.Order.Id))
+		logger.LogInfo(c.Request.Context(), common.LogText("Creem top-up order not pending, ignored trade_no=%s status=%s creem_order_id=%s", referenceId, topUp.Status, order.Id))
 		c.Status(http.StatusOK) // 已处理过的订单，返回成功避免重复处理
 		return
 	}
 
-	// 处理充值，传入客户邮箱和姓名信息
-	customerEmail := event.Object.Customer.Email
-	customerName := event.Object.Customer.Name
-
-	// 防护性检查，确保邮箱和姓名不为空字符串
-	if customerEmail == "" {
-		logger.LogWarn(c.Request.Context(), common.LogText("Creem callback customer email is empty trade_no=%s creem_order_id=%s", referenceId, event.Object.Order.Id))
+	// The order was created for its configured price; a different amount means
+	// the product changed at Creem or in the local product list.
+	if !strings.EqualFold(strings.TrimSpace(order.Currency), strings.TrimSpace(topUp.Currency)) {
+		logger.LogWarn(c.Request.Context(), common.LogText("Creem top-up order currency differs from the product configuration trade_no=%s creem_order_id=%s order_currency=%s order_currency_on_file=%s", referenceId, order.Id, order.Currency, topUp.Currency))
 	}
-	if customerName == "" {
-		logger.LogWarn(c.Request.Context(), common.LogText("Creem callback customer name is empty trade_no=%s creem_order_id=%s", referenceId, event.Object.Order.Id))
-	}
-
-	err := model.RechargeCreem(referenceId, customerEmail, customerName, c.ClientIP())
-	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Creem top-up processing failed trade_no=%s creem_order_id=%s client_ip=%s error=%q", referenceId, event.Object.Order.Id, c.ClientIP(), err.Error()))
+	if !creemPaidAmountMatches(topUp.Money, topUp.Currency, order.Amount, order.SubTotal) {
+		logger.LogError(c.Request.Context(), common.LogText("Creem top-up order amount mismatch trade_no=%s creem_order_id=%s expected=%.2f amount=%d sub_total=%d order_currency=%s client_ip=%s", referenceId, order.Id, topUp.Money, order.Amount, order.SubTotal, order.Currency, c.ClientIP()))
 		c.AbortWithStatus(http.StatusInternalServerError)
 		return
 	}
 
-	logger.LogInfo(c.Request.Context(), common.LogText("Creem top-up succeeded trade_no=%s creem_order_id=%s quota=%d money=%.2f client_ip=%s", referenceId, event.Object.Order.Id, topUp.Amount, topUp.Money, c.ClientIP()))
+	logger.LogInfo(c.Request.Context(), common.LogText("Creem payment completed callback trade_no=%s creem_order_id=%s amount=%d currency=%s", referenceId, order.Id, order.Amount, order.Currency))
+
+	// 处理充值，传入客户邮箱和姓名信息
+	err := model.RechargeCreem(referenceId, event.Object.Customer.Email, event.Object.Customer.Name, c.ClientIP())
+	if err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Creem top-up processing failed trade_no=%s creem_order_id=%s client_ip=%s error=%q", referenceId, order.Id, c.ClientIP(), err.Error()))
+		c.AbortWithStatus(http.StatusInternalServerError)
+		return
+	}
+
+	logger.LogInfo(c.Request.Context(), common.LogText("Creem top-up succeeded trade_no=%s creem_order_id=%s quota=%d money=%.2f client_ip=%s", referenceId, order.Id, topUp.Amount, topUp.Money, c.ClientIP()))
 	c.Status(http.StatusOK)
 }
 
@@ -380,18 +450,88 @@ type CreemCheckoutRequest struct {
 type CreemCheckoutResponse struct {
 	CheckoutUrl string `json:"checkout_url"`
 	Id          string `json:"id"`
+	// Creem creates a subscription, not an order, for a product that bills
+	// every period.
+	Order *struct {
+		Type string `json:"type"`
+	} `json:"order"`
+	Subscription json.RawMessage `json:"subscription"`
 }
 
-func genCreemLink(ctx context.Context, referenceId string, product *CreemProduct, email string, username string) (string, error) {
-	if setting.CreemApiKey == "" {
-		return "", errors.New("Creem API key is not configured")
+// reportsRecurringProduct tells a checkout made for a product that bills every
+// period, from the order type or the subscription Creem attached to it.
+func (r *CreemCheckoutResponse) reportsRecurringProduct() bool {
+	if len(r.Subscription) > 0 && string(r.Subscription) != "null" {
+		return true
 	}
+	return r.Order != nil && r.Order.Type != "" && !strings.EqualFold(r.Order.Type, creemBillingTypeOnetime)
+}
 
-	// 根据测试模式选择 API 端点
-	apiUrl := "https://api.creem.io/v1/checkouts"
+// creemProduct is the part of a Creem product the checkout paths rely on.
+type creemProduct struct {
+	Id          string `json:"id"`
+	BillingType string `json:"billing_type"`
+	Price       int    `json:"price"`
+	Currency    string `json:"currency"`
+	Status      string `json:"status"`
+}
+
+func newCreemHTTPClient() *http.Client {
+	client := &http.Client{Timeout: 30 * time.Second}
+	if creemHTTPTransport != nil {
+		client.Transport = creemHTTPTransport
+	}
+	return client
+}
+
+// creemAPIBase is the API host of the configured mode.
+func creemAPIBase() string {
 	if setting.CreemTestMode {
-		apiUrl = "https://test-api.creem.io/v1/checkouts"
-		logger.LogInfo(ctx, common.LogText("Creem using test environment api_url=%s", apiUrl))
+		return "https://test-api.creem.io"
+	}
+	return "https://api.creem.io"
+}
+
+// lookupCreemProduct reads a product from Creem.
+func lookupCreemProduct(ctx context.Context, productID string) (*creemProduct, error) {
+	if strings.TrimSpace(setting.CreemApiKey) == "" {
+		return nil, errors.New("Creem API key is not configured")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, creemAPIBase()+"/v1/products/"+url.PathEscape(productID), nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("x-api-key", setting.CreemApiKey)
+
+	resp, err := newCreemHTTPClient().Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, directPayMaxResponseBodySize))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("Creem API http status %d", resp.StatusCode)
+	}
+	var product creemProduct
+	if err := common.Unmarshal(body, &product); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(product.BillingType) == "" {
+		return nil, errors.New("Creem product has no billing type")
+	}
+	return &product, nil
+}
+
+// genCreemLink creates a Creem checkout and returns Creem's description of it.
+// It fails with errCreemRecurringProduct when the product turned out to bill
+// every period; that checkout is never handed to the customer.
+func genCreemLink(ctx context.Context, referenceId string, product *CreemProduct, email string, username string) (*CreemCheckoutResponse, error) {
+	if strings.TrimSpace(setting.CreemApiKey) == "" {
+		return nil, errors.New("Creem API key is not configured")
 	}
 
 	// 构建请求数据，确保包含用户邮箱
@@ -411,57 +551,43 @@ func genCreemLink(ctx context.Context, referenceId string, product *CreemProduct
 		},
 	}
 
-	// 序列化请求数据
-	jsonData, err := json.Marshal(requestData)
+	jsonData, err := common.Marshal(requestData)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal request data: %v", err)
+		return nil, fmt.Errorf("failed to marshal request data: %v", err)
 	}
 
-	// 创建 HTTP 请求
-	req, err := http.NewRequest("POST", apiUrl, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, creemAPIBase()+"/v1/checkouts", bytes.NewReader(jsonData))
 	if err != nil {
-		return "", fmt.Errorf("failed to create HTTP request: %v", err)
+		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
 	}
-
-	// 设置请求头
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-api-key", setting.CreemApiKey)
 
-	logger.LogInfo(ctx, common.LogText("Creem payment request sent api_url=%s product_id=%s email=%q trade_no=%s", apiUrl, product.ProductId, email, referenceId))
-
-	// 发送请求
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-	}
-	resp, err := client.Do(req)
+	// 发送请求；响应可能带回客户资料，所以只有状态码进日志。
+	resp, err := newCreemHTTPClient().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to send HTTP request: %v", err)
+		return nil, fmt.Errorf("failed to send HTTP request: %v", err)
 	}
 	defer resp.Body.Close()
 
-	// 读取响应
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, directPayMaxResponseBodySize))
 	if err != nil {
-		return "", fmt.Errorf("failed to read response: %v", err)
+		return nil, fmt.Errorf("failed to read response: %v", err)
 	}
-
-	logger.LogInfo(ctx, common.LogText("Creem API response received trade_no=%s status_code=%d body=%q", referenceId, resp.StatusCode, string(body)))
-
-	// 检查响应状态
 	if resp.StatusCode/100 != 2 {
-		return "", fmt.Errorf("Creem API http status %d ", resp.StatusCode)
+		return nil, fmt.Errorf("Creem API http status %d", resp.StatusCode)
 	}
-	// 解析响应
+
 	var checkoutResp CreemCheckoutResponse
-	err = json.Unmarshal(body, &checkoutResp)
-	if err != nil {
-		return "", fmt.Errorf("failed to parse response: %v", err)
+	if err := common.Unmarshal(body, &checkoutResp); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %v", err)
 	}
-
 	if checkoutResp.CheckoutUrl == "" {
-		return "", fmt.Errorf("Creem API resp no checkout url ")
+		return nil, fmt.Errorf("Creem API resp no checkout url")
 	}
-
-	logger.LogInfo(ctx, common.LogText("Creem payment link created trade_no=%s response_id=%s checkout_url=%q", referenceId, checkoutResp.Id, checkoutResp.CheckoutUrl))
-	return checkoutResp.CheckoutUrl, nil
+	if checkoutResp.reportsRecurringProduct() {
+		return nil, errCreemRecurringProduct
+	}
+	logger.LogInfo(ctx, common.LogText("Creem payment link created trade_no=%s checkout_id=%s", referenceId, checkoutResp.Id))
+	return &checkoutResp, nil
 }

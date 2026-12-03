@@ -8120,6 +8120,7 @@
     "Zoom": "Zoom",
     "payment.direct.paySuccess": "Payment succeeded! Your balance has been credited.",
     "payment.direct.orderExpired": "Order expired or cancelled. Please create a new order.",
+    "payment.direct.orderFailed": "Payment failed. Please close this window and create a new order.",
     "payment.direct.stillPending": "Payment not received yet. Please complete payment or try again shortly.",
     "payment.direct.queryFailed": "Failed to query order status. Please try again.",
     "payment.direct.checkNow": "I Have Paid, Check Now",
@@ -8259,6 +8260,11 @@
     "Daily budget is out of range": "Daily budget is out of range",
     "Enter both the WeChat Pay public key and its public key ID, or leave both empty.": "Enter both the WeChat Pay public key and its public key ID, or leave both empty.",
     "The WeChat Pay public key ID must start with PUB_KEY_ID_": "The WeChat Pay public key ID must start with PUB_KEY_ID_",
-    "Refund reason": "Refund reason"
+    "Refund reason": "Refund reason",
+    "Failed to verify the Creem product": "Failed to verify the Creem product",
+    "Subscription plan currency is not configured": "Subscription plan currency is not configured",
+    "The Creem product must be a one-time payment product": "The Creem product must be a one-time payment product",
+    "Stripe charges the plan price for one period. This price ID only enables Stripe for the plan.": "Stripe charges the plan price for one period. This price ID only enables Stripe for the plan.",
+    "The Creem product must be a one-time payment product; recurring products are refused at checkout.": "The Creem product must be a one-time payment product; recurring products are refused at checkout."
   }
 }

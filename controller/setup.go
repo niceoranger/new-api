@@ -101,6 +101,11 @@ func PostSetup(c *gin.Context) {
 			common.ApiErrorT(c, "Failed to create the administrator account: {{error}}", map[string]any{"error": err.Error()})
 			return
 		}
+	} else {
+		// This endpoint is anonymous. An administrator already exists, so the
+		// request may only finish the setup record, not change how the site runs.
+		req.SelfUseModeEnabled = operation_setting.SelfUseModeEnabled
+		req.DemoSiteEnabled = operation_setting.DemoSiteEnabled
 	}
 
 	// Set operation modes

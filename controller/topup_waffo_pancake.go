@@ -23,6 +23,13 @@ type WaffoPancakePayRequest struct {
 }
 
 func RequestWaffoPancakeAmount(c *gin.Context) {
+	if !requirePaymentCompliance(c) {
+		return
+	}
+	if !isWaffoPancakeTopUpEnabled() {
+		paymentError(c, common.NewMessage("Waffo Pancake configuration is incomplete"))
+		return
+	}
 	var req WaffoPancakePayRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		paymentError(c, common.NewMessage("Invalid parameters"))
@@ -93,6 +100,17 @@ func normalizeWaffoPancakeTopUpAmount(amount int64) int64 {
 
 func formatWaffoPancakeAmount(payMoney float64) string {
 	return decimal.NewFromFloat(payMoney).StringFixed(2)
+}
+
+// waffoPancakePaidAmountMatches compares the amount a completed Pancake order
+// reports with the price snapshot its checkout was created with. Every Pancake
+// checkout here is created in USD.
+func waffoPancakePaidAmountMatches(expectedMoney float64, event *service.WaffoPancakeWebhookEvent) bool {
+	paid, err := decimal.NewFromString(strings.TrimSpace(event.Data.Amount))
+	if err != nil || !directPayMoneyMatches(expectedMoney, paid) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(event.Data.Currency), "USD")
 }
 
 func getWaffoPancakeBuyerEmail(user *model.User) string {
@@ -340,6 +358,9 @@ func getWaffoPancakeBuyerIdentity(user *model.User) string {
 }
 
 func RequestWaffoPancakePay(c *gin.Context) {
+	if !requirePaymentCompliance(c) {
+		return
+	}
 	if !isWaffoPancakeTopUpEnabled() {
 		paymentError(c, common.NewMessage("Waffo Pancake configuration is incomplete"))
 		return
@@ -457,11 +478,13 @@ func WaffoPancakeWebhook(c *gin.Context) {
 	}
 
 	signature := c.GetHeader("X-Waffo-Signature")
-	logger.LogInfo(c.Request.Context(), common.LogText("Waffo Pancake webhook received request path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, string(bodyBytes)))
+	// The body and signature stay out of the log: the payload carries the
+	// buyer's details.
+	logger.LogInfo(c.Request.Context(), common.LogText("Waffo Pancake webhook received request path=%q client_ip=%s body_bytes=%d", c.Request.RequestURI, c.ClientIP(), len(bodyBytes)))
 
 	event, err := service.VerifyConfiguredWaffoPancakeWebhook(string(bodyBytes), signature)
 	if err != nil {
-		logger.LogWarn(c.Request.Context(), common.LogText("Waffo Pancake webhook signature verification failed path=%q client_ip=%s signature=%q body=%q error=%q", c.Request.RequestURI, c.ClientIP(), signature, string(bodyBytes), err.Error()))
+		logger.LogWarn(c.Request.Context(), common.LogText("Waffo Pancake webhook signature verification failed path=%q client_ip=%s error=%q", c.Request.RequestURI, c.ClientIP(), err.Error()))
 		c.String(http.StatusUnauthorized, "invalid signature")
 		return
 	}
@@ -498,6 +521,15 @@ func WaffoPancakeWebhook(c *gin.Context) {
 		}
 		LockOrder(tradeNo)
 		defer UnlockOrder(tradeNo)
+		if order := model.GetSubscriptionOrderByTradeNo(tradeNo); order != nil && order.Status != common.TopUpStatusSuccess &&
+			!waffoPancakePaidAmountMatches(order.Money, event) {
+			logger.LogError(c.Request.Context(), common.LogText(
+				"Waffo Pancake subscription amount mismatch trade_no=%s expected=%.2f got=%s %s event_id=%s client_ip=%s",
+				tradeNo, order.Money, event.Data.Amount, event.Data.Currency, event.ID, c.ClientIP(),
+			))
+			c.String(http.StatusInternalServerError, "retry")
+			return
+		}
 		if err := model.CompleteSubscriptionOrder(tradeNo, string(bodyBytes), model.PaymentProviderWaffoPancake, ""); err != nil {
 			logger.LogError(c.Request.Context(), common.LogText("Waffo Pancake subscription completion failed trade_no=%s event_id=%s order_id=%s client_ip=%s error=%q", tradeNo, event.ID, event.Data.OrderID, c.ClientIP(), err.Error()))
 			c.String(http.StatusInternalServerError, "retry")
@@ -523,6 +555,17 @@ func WaffoPancakeWebhook(c *gin.Context) {
 
 	LockOrder(tradeNo)
 	defer UnlockOrder(tradeNo)
+
+	// Every Pancake checkout is created with a price snapshot, so the order was
+	// paid what it was created for, or not at all.
+	if topUp := model.GetTopUpByTradeNo(tradeNo); topUp.Status != common.TopUpStatusSuccess && !waffoPancakePaidAmountMatches(topUp.Money, event) {
+		logger.LogError(c.Request.Context(), common.LogText(
+			"Waffo Pancake top-up amount mismatch trade_no=%s expected=%.2f got=%s %s event_id=%s client_ip=%s",
+			tradeNo, topUp.Money, event.Data.Amount, event.Data.Currency, event.ID, c.ClientIP(),
+		))
+		c.String(http.StatusInternalServerError, "retry")
+		return
+	}
 
 	if err := model.RechargeWaffoPancake(tradeNo); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo Pancake top-up processing failed trade_no=%s event_id=%s order_id=%s client_ip=%s error=%q", tradeNo, event.ID, event.Data.OrderID, c.ClientIP(), err.Error()))

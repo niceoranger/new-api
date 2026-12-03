@@ -119,3 +119,67 @@ func TestApplyGatewayCumulativeRefundIsProportionalAndIdempotent(t *testing.T) {
 	assert.True(t, result.FullRefund)
 	assert.Equal(t, common.TopUpStatusRefunded, GetTopUpByTradeNo(tradeNo).Status)
 }
+
+// TestInvoiceSummariesExcludeStripeWalletTopUps locks the rule that only money
+// the customer really paid can be invoiced. A Stripe wallet top-up records the
+// credited quota in units (100 units for a $800 charge), which is not a paid
+// amount; a plan order through Stripe records its real price.
+func TestInvoiceSummariesExcludeStripeWalletTopUps(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&InvoiceRequest{}, &TopUpRefund{}))
+	// This file's tests do not share truncateTables, so the user and its rows
+	// are unique and removed here.
+	user := &User{
+		Username: "invoice_summary_" + common.GetRandomString(8),
+		AffCode:  "invoice_" + common.GetRandomString(6),
+		Status:   common.UserStatusEnabled,
+		Quota:    1_000_000,
+	}
+	require.NoError(t, DB.Create(user).Error)
+	t.Cleanup(func() {
+		DB.Exec("DELETE FROM invoice_requests WHERE user_id = ?", user.Id)
+		DB.Exec("DELETE FROM top_up_refunds WHERE trade_no LIKE ?", "inv-%")
+		DB.Exec("DELETE FROM top_ups WHERE user_id = ?", user.Id)
+		DB.Exec("DELETE FROM users WHERE id = ?", user.Id)
+	})
+	wallet := &TopUp{
+		UserId: user.Id, Amount: 100, Money: 100, Currency: "USD", TradeNo: "inv-stripe-wallet-" + common.GetRandomString(6),
+		PaymentMethod: PaymentMethodStripe, PaymentProvider: PaymentProviderStripe,
+		CreateTime: time.Now().Unix(), Status: common.TopUpStatusSuccess,
+	}
+	plan := &TopUp{
+		UserId: user.Id, Amount: 0, Money: 15, Currency: "USD", TradeNo: "inv-stripe-plan-" + common.GetRandomString(6),
+		PaymentMethod: PaymentMethodStripe, PaymentProvider: PaymentProviderStripe,
+		CreateTime: time.Now().Unix(), Status: common.TopUpStatusSuccess,
+	}
+	epay := &TopUp{
+		UserId: user.Id, Amount: 10, Money: 73, Currency: "CNY", TradeNo: "inv-epay-" + common.GetRandomString(6),
+		PaymentMethod: "alipay", PaymentProvider: PaymentProviderEpay,
+		CreateTime: time.Now().Unix(), Status: common.TopUpStatusSuccess,
+	}
+	require.NoError(t, DB.Create(&[]TopUp{*wallet, *plan, *epay}).Error)
+
+	summaries, err := GetUserInvoiceSummaries(user.Id)
+	require.NoError(t, err)
+	require.Len(t, summaries, 2)
+	assert.Equal(t, "CNY", summaries[0].Currency)
+	assert.Equal(t, 73.0, summaries[0].AvailableAmount)
+	assert.Equal(t, "USD", summaries[1].Currency)
+	assert.Equal(t, 15.0, summaries[1].TotalPaid, "the wallet top-up's 100 units are not dollars paid")
+	assert.Equal(t, 15.0, summaries[1].AvailableAmount)
+
+	// A request is bounded by the paid amount, not by the credited units.
+	issue := &InvoiceRequest{UserId: user.Id, Currency: "usd", InvoiceType: InvoiceTypePersonal, Title: "Buyer", Amount: 15.01}
+	err = CreateInvoiceRequest(issue)
+	require.ErrorIs(t, err, ErrInvoiceInsufficientAmount)
+	issue.Amount = 15
+	require.NoError(t, CreateInvoiceRequest(issue))
+	issued, err := SetInvoiceRequestStatus(issue.Id, InvoiceStatusIssued, "INV-1", "", "", 1)
+	require.NoError(t, err)
+	assert.Equal(t, InvoiceStatusIssued, issued.Status)
+
+	// Refunding the wallet top-up cannot invalidate that invoice, because its
+	// money was never part of the invoiceable total.
+	_, _, _, err = RefundTopUp(wallet.TradeNo, "customer requested", 7, "127.0.0.1")
+	require.NoError(t, err)
+	assert.Equal(t, common.TopUpStatusRefunded, GetTopUpByTradeNo(wallet.TradeNo).Status)
+}

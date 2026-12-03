@@ -12,11 +12,19 @@ import (
 type verificationValue struct {
 	code string
 	time time.Time
+	// failedAttempts counts wrong codes presented for this key. The code is
+	// discarded once the limit is reached, so guessing one is not a matter of
+	// time. The account itself is never locked (OWASP Forgot Password guidance).
+	failedAttempts int
 }
 
 const (
 	EmailVerificationPurpose = "v"
 	PasswordResetPurpose     = "r"
+
+	// verificationMaxFailedAttempts is the number of wrong codes after which a
+	// code is discarded and the user has to request a new one.
+	verificationMaxFailedAttempts = 5
 )
 
 var verificationMutex sync.Mutex
@@ -48,12 +56,22 @@ func RegisterVerificationCodeWithKey(key string, code string, purpose string) {
 func VerifyCodeWithKey(key string, code string, purpose string) bool {
 	verificationMutex.Lock()
 	defer verificationMutex.Unlock()
-	value, okay := verificationMap[purpose+key]
+	mapKey := purpose + key
+	value, okay := verificationMap[mapKey]
 	now := time.Now()
 	if !okay || int(now.Sub(value.time).Seconds()) >= VerificationValidMinutes*60 {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(code), []byte(value.code)) == 1
+	if subtle.ConstantTimeCompare([]byte(code), []byte(value.code)) == 1 {
+		return true
+	}
+	value.failedAttempts++
+	if value.failedAttempts >= verificationMaxFailedAttempts {
+		delete(verificationMap, mapKey)
+	} else {
+		verificationMap[mapKey] = value
+	}
+	return false
 }
 
 // ConsumeCodeWithKey atomically verifies and removes a single-use code so
@@ -71,6 +89,12 @@ func ConsumeCodeWithKey(key string, code string, purpose string) bool {
 		return false
 	}
 	if subtle.ConstantTimeCompare([]byte(code), []byte(value.code)) != 1 {
+		value.failedAttempts++
+		if value.failedAttempts >= verificationMaxFailedAttempts {
+			delete(verificationMap, mapKey)
+		} else {
+			verificationMap[mapKey] = value
+		}
 		return false
 	}
 	delete(verificationMap, mapKey)

@@ -8120,6 +8120,7 @@
     "Zoom": "Zoom",
     "payment.direct.paySuccess": "Thanh toán thành công! Số dư đã được cộng.",
     "payment.direct.orderExpired": "Đơn hàng đã hết hạn hoặc bị hủy. Vui lòng tạo đơn hàng mới.",
+    "payment.direct.orderFailed": "Thanh toán thất bại. Vui lòng đóng cửa sổ này và tạo đơn mới.",
     "payment.direct.stillPending": "Chưa nhận được xác nhận thanh toán. Vui lòng hoàn tất thanh toán hoặc thử lại sau ít phút.",
     "payment.direct.queryFailed": "Không kiểm tra được trạng thái đơn hàng. Vui lòng thử lại.",
     "payment.direct.checkNow": "Tôi đã thanh toán, kiểm tra ngay",
@@ -8259,6 +8260,11 @@
     "Daily budget is out of range": "Ngân sách hàng ngày nằm ngoài phạm vi",
     "Enter both the WeChat Pay public key and its public key ID, or leave both empty.": "Nhập cả khóa công khai WeChat Pay và ID của nó, hoặc để trống cả hai.",
     "The WeChat Pay public key ID must start with PUB_KEY_ID_": "ID khóa công khai WeChat Pay phải bắt đầu bằng PUB_KEY_ID_",
-    "Refund reason": "Lý do hoàn tiền"
+    "Refund reason": "Lý do hoàn tiền",
+    "Failed to verify the Creem product": "Không thể xác minh sản phẩm Creem",
+    "Subscription plan currency is not configured": "Chưa cấu hình đơn vị tiền tệ cho gói đăng ký",
+    "The Creem product must be a one-time payment product": "Sản phẩm Creem phải là sản phẩm thanh toán một lần",
+    "Stripe charges the plan price for one period. This price ID only enables Stripe for the plan.": "Stripe thu giá của gói cho một kỳ. Price ID này chỉ dùng để bật Stripe cho gói.",
+    "The Creem product must be a one-time payment product; recurring products are refused at checkout.": "Sản phẩm Creem phải là sản phẩm thanh toán một lần; sản phẩm định kỳ sẽ bị từ chối khi thanh toán."
   }
 }

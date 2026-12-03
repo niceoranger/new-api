@@ -569,10 +569,10 @@ func directPayStoredStatus(topUp *model.TopUp) string {
 	return topUp.Status
 }
 
-// applyDirectPayGatewayRefund applies a refund reported by a gateway and
+// applyGatewayRefundNotification applies a refund reported by any gateway and
 // notifies the order owner. cumulative marks a report that carries the total
 // refunded amount so far. It reports false when the gateway should retry.
-func applyDirectPayGatewayRefund(ctx context.Context, provider, tradeNo, refundNo string, refundMoney decimal.Decimal, cumulative bool, reason string) bool {
+func applyGatewayRefundNotification(ctx context.Context, provider, tradeNo, refundNo string, refundMoney decimal.Decimal, cumulative bool, reason string) bool {
 	if !refundMoney.IsPositive() {
 		return true
 	}
@@ -588,17 +588,17 @@ func applyDirectPayGatewayRefund(ctx context.Context, provider, tradeNo, refundN
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrTopUpNotFound), errors.Is(err, model.ErrPaymentMethodMismatch), errors.Is(err, model.ErrTopUpStatusInvalid):
-			logger.LogWarn(ctx, common.LogText("Direct pay refund notification skipped provider=%s trade_no=%s refund_no=%s error=%q", provider, tradeNo, refundNo, err.Error()))
+			logger.LogWarn(ctx, common.LogText("Gateway refund notification skipped provider=%s trade_no=%s refund_no=%s error=%q", provider, tradeNo, refundNo, err.Error()))
 			return true
 		default:
-			logger.LogError(ctx, common.LogText("Direct pay refund failed provider=%s trade_no=%s refund_no=%s error=%q", provider, tradeNo, refundNo, err.Error()))
+			logger.LogError(ctx, common.LogText("Gateway refund failed provider=%s trade_no=%s refund_no=%s error=%q", provider, tradeNo, refundNo, err.Error()))
 			return false
 		}
 	}
 	if result.Applied && result.UserId > 0 {
 		notifyTopUpRefunded(ctx, result.UserId, result.Deducted, result.Shortfall, reason)
 	} else if result.AlreadyRefunded {
-		logger.LogInfo(ctx, common.LogText("Direct pay duplicate refund notification ignored provider=%s trade_no=%s refund_no=%s", provider, tradeNo, refundNo))
+		logger.LogInfo(ctx, common.LogText("Gateway duplicate refund notification ignored provider=%s trade_no=%s refund_no=%s", provider, tradeNo, refundNo))
 	}
 	return true
 }

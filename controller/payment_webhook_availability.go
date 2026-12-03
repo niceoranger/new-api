@@ -35,7 +35,10 @@ func isCreemTopUpEnabled() bool {
 		return false
 	}
 	products := strings.TrimSpace(setting.CreemProducts)
+	// The webhook refuses every event without its signing secret, so an order
+	// created before it exists could be paid but never credited.
 	return strings.TrimSpace(setting.CreemApiKey) != "" &&
+		isCreemWebhookConfigured() &&
 		products != "" &&
 		products != "[]"
 }

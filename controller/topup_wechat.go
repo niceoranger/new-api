@@ -377,13 +377,10 @@ func WechatPayDirectNotify(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, wechat.V3NotifyRsp{Code: "FAIL", Message: "invalid signature"})
 		return
 	}
-	if notifyReq.EventType != wechatDirectNotifyEvent {
-		c.JSON(http.StatusOK, wechatPayNotifySuccess)
-		return
-	}
-
-	ps := operation_setting.SnapshotPaymentSetting()
+	// The refund must be handled before the catch-all acknowledgement below;
+	// answering REFUND.SUCCESS with 200 makes WeChat stop retrying it.
 	if notifyReq.EventType == wechatDirectRefundNotifyEvent {
+		ps := operation_setting.SnapshotPaymentSetting()
 		if !handleWechatPayDirectRefund(c, &ps, notifyReq) {
 			c.JSON(http.StatusInternalServerError, wechat.V3NotifyRsp{Code: "FAIL", Message: "fulfillment failed"})
 			return
@@ -395,6 +392,8 @@ func WechatPayDirectNotify(c *gin.Context) {
 		c.JSON(http.StatusOK, wechatPayNotifySuccess)
 		return
 	}
+
+	ps := operation_setting.SnapshotPaymentSetting()
 
 	result, err := notifyReq.DecryptPayCipherText(ps.WechatPayAPIV3Key)
 	if err != nil {
@@ -441,5 +440,5 @@ func handleWechatPayDirectRefund(c *gin.Context, ps *operation_setting.PaymentSe
 		return true
 	}
 	refundMoney := decimal.NewFromInt(int64(result.Amount.Refund)).Div(wechatPayCentsPerYuan)
-	return applyDirectPayGatewayRefund(c.Request.Context(), model.PaymentProviderWechatPay, result.OutTradeNo, result.OutRefundNo, refundMoney, false, "WeChat Pay refund")
+	return applyGatewayRefundNotification(c.Request.Context(), model.PaymentProviderWechatPay, result.OutTradeNo, result.OutRefundNo, refundMoney, false, "WeChat Pay refund")
 }

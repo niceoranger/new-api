@@ -345,9 +345,12 @@ func RechargeDirectPay(tradeNo string, expectedPaymentProvider string, callerIp 
 	return false, nil
 }
 
-func Recharge(referenceId string, customerId string, callerIp string) (err error) {
+// Recharge atomically fulfils a Stripe wallet top-up. alreadyDone=true means
+// the order was already credited and this notification has nothing left to do,
+// so a repeated event for the same Checkout Session is acknowledged.
+func Recharge(referenceId string, customerId string, callerIp string) (alreadyDone bool, err error) {
 	if referenceId == "" {
-		return errors.New("payment order number not provided")
+		return false, errors.New("payment order number not provided")
 	}
 
 	var quota int
@@ -359,17 +362,20 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 	}
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		err := lockForUpdate(tx).Where(refCol+" = ?", referenceId).First(topUp).Error
-		if err != nil {
-			return errors.New("top-up order not found")
+		if err := lockForUpdate(tx).Where(refCol+" = ?", referenceId).First(topUp).Error; err != nil {
+			return ErrTopUpNotFound
 		}
 
 		if topUp.PaymentProvider != PaymentProviderStripe {
 			return ErrPaymentMethodMismatch
 		}
 
+		if topUp.Status == common.TopUpStatusSuccess {
+			alreadyDone = true
+			return nil
+		}
 		if topUp.Status != common.TopUpStatusPending {
-			return errors.New("invalid top-up order status")
+			return ErrTopUpStatusInvalid
 		}
 
 		topUp.CompleteTime = common.GetTimestamp()
@@ -391,14 +397,19 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 	})
 
 	if err != nil {
-		common.SysError(common.LogText("topup failed: %s", err.Error()))
-		return errors.New("top-up failed")
+		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) {
+			common.SysError(common.LogText("stripe topup failed: %s", err.Error()))
+		}
+		return false, err
+	}
+	if alreadyDone {
+		return true, nil
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quota, common.LogText("stripe topup"))
 
 	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quota), "amount": topUp.Amount}), callerIp, topUp.PaymentMethod, PaymentMethodStripe)
 
-	return nil
+	return false, nil
 }
 
 // GetUserTopUps returns the user's full order history. The console shows every
@@ -687,11 +698,17 @@ func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string)
 		var paidAmount float64
 		if err := tx.Model(&TopUp{}).
 			Where("user_id = ? AND status = ? AND currency = ? AND COALESCE(payment_provider, '') <> ?", topUp.UserId, common.TopUpStatusSuccess, topUp.Currency, PaymentProviderBalance).
+			Where(invoicePaidMoneyOrders, PaymentProviderStripe).
 			Select("COALESCE(SUM(money), 0)").
 			Scan(&paidAmount).Error; err != nil {
 			return err
 		}
-		if decimal.NewFromFloat(paidAmount).Sub(decimal.NewFromFloat(topUp.Money)).LessThan(decimal.NewFromFloat(invoiceAmount).Round(2)) {
+		// An order that is not part of the invoiceable total does not lower it.
+		refundedMoney := topUp.Money
+		if !topUpMoneyIsPaidAmount(topUp) {
+			refundedMoney = 0
+		}
+		if decimal.NewFromFloat(paidAmount).Sub(decimal.NewFromFloat(refundedMoney)).LessThan(decimal.NewFromFloat(invoiceAmount).Round(2)) {
 			return common.NewMessage("The refund would invalidate invoice requests already submitted for this currency")
 		}
 

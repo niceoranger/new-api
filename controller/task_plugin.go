@@ -1219,7 +1219,9 @@ func SyncTaskPluginsOnce() {
 // SyncTaskPlugins reloads the plugins every 30 seconds after the startup sync,
 // for changes that did not bump the plugins sync topic.
 func SyncTaskPlugins() {
-	for range time.NewTicker(30 * time.Second).C {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
 		SyncTaskPluginsOnce()
 	}
 }

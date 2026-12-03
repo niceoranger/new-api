@@ -8120,6 +8120,7 @@
     "Zoom": "縮放",
     "payment.direct.paySuccess": "儲值成功，額度已到帳！",
     "payment.direct.orderExpired": "訂單已過期或已取消，請重新發起儲值",
+    "payment.direct.orderFailed": "支付失敗，請關閉視窗後重新發起儲值",
     "payment.direct.stillPending": "暫未收到付款確認，請完成支付後稍候重試",
     "payment.direct.queryFailed": "查單失敗，請稍後重試",
     "payment.direct.checkNow": "我已完成支付，立即查單",
@@ -8259,6 +8260,11 @@
     "Daily budget is out of range": "每日預算超出範圍",
     "Enter both the WeChat Pay public key and its public key ID, or leave both empty.": "請同時填寫微信支付公開金鑰和公開金鑰 ID，或同時留空。",
     "The WeChat Pay public key ID must start with PUB_KEY_ID_": "微信支付公開金鑰 ID 必須以 PUB_KEY_ID_ 開頭",
-    "Refund reason": "退款原因"
+    "Refund reason": "退款原因",
+    "Failed to verify the Creem product": "Creem 商品校驗失敗",
+    "Subscription plan currency is not configured": "訂閱方案幣種未設定",
+    "The Creem product must be a one-time payment product": "Creem 商品必須是一次性付款商品",
+    "Stripe charges the plan price for one period. This price ID only enables Stripe for the plan.": "Stripe 依方案價格收取一個週期的費用；此 Price ID 僅用於為該方案啟用 Stripe。",
+    "The Creem product must be a one-time payment product; recurring products are refused at checkout.": "Creem 商品必須是一次性付款商品；週期性商品會在結帳時被拒絕。"
   }
 }

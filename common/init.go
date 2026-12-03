@@ -50,17 +50,23 @@ func InitEnv() {
 	DefaultLanguage = os.Getenv("DEFAULT_LANGUAGE")
 	SetLogLanguage(DefaultLanguage)
 
-	if os.Getenv("SESSION_SECRET") != "" {
-		ss := os.Getenv("SESSION_SECRET")
+	if ss := os.Getenv("SESSION_SECRET"); ss != "" {
 		if ss == "random_string" {
 			log.Println(LogText("WARNING: SESSION_SECRET is set to the default value 'random_string', please change it to a random string."))
 			log.Fatal(LogText("Please set SESSION_SECRET to a random string."))
-		} else {
-			SessionSecret = ss
 		}
+		SessionSecret = ss
+	} else if os.Getenv("NODE_TYPE") == "slave" {
+		// Nodes sign sessions with this secret. A slave that made up its own
+		// rejects every session the master issued.
+		log.Fatal(LogText("SESSION_SECRET must be set on every node of a multi-node deployment."))
+	} else {
+		// A generated secret is lost at the next restart, which signs everyone
+		// out, and CRYPTO_SECRET falls back to it, which invalidates signed caches.
+		log.Println(LogText("WARNING: SESSION_SECRET is not set, so a random one was generated. Sessions and signed caches are lost at every restart. Set SESSION_SECRET in production."))
 	}
-	if os.Getenv("CRYPTO_SECRET") != "" {
-		CryptoSecret = os.Getenv("CRYPTO_SECRET")
+	if cs := os.Getenv("CRYPTO_SECRET"); cs != "" {
+		CryptoSecret = cs
 	} else {
 		CryptoSecret = SessionSecret
 	}

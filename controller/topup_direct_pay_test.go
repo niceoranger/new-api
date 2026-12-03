@@ -838,9 +838,12 @@ func TestWechatDirectNotifyRejectsUntrustedCallbacks(t *testing.T) {
 			}},
 		{name: "encrypted with another APIv3 key", wantStatus: http.StatusInternalServerError, wantOrder: common.TopUpStatusPending,
 			build: func(tradeNo string) *http.Request {
+				// Restore the key right after sealing: the cases share one fake
+				// gateway, and a Cleanup on the outer t would run too late.
 				env.fake.apiV3Key = "fedcba9876543210fedcba9876543210"
-				t.Cleanup(func() { env.fake.apiV3Key = directPayTestWechatAPIV3Key })
-				return env.fake.wechatNotification(paid(tradeNo), "TRANSACTION.SUCCESS", time.Now(), env.fake.wechatSigner)
+				request := env.fake.wechatNotification(paid(tradeNo), "TRANSACTION.SUCCESS", time.Now(), env.fake.wechatSigner)
+				env.fake.apiV3Key = directPayTestWechatAPIV3Key
+				return request
 			}},
 		{name: "refund event", wantStatus: http.StatusOK, wantOrder: common.TopUpStatusPending,
 			build: func(tradeNo string) *http.Request {
@@ -871,6 +874,58 @@ func TestWechatDirectNotifyRejectsUntrustedCallbacks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// wechatRefundResult builds the plaintext of a REFUND.SUCCESS notification.
+// WeChat reports the amount of this refund, not a cumulative total.
+func wechatRefundResult(tradeNo, refundNo string, totalCents, refundCents int) string {
+	result, err := common.Marshal(map[string]any{
+		"mchid": directPayTestWechatMchID, "out_trade_no": tradeNo, "transaction_id": "4200000000000000-20261202200000001",
+		"out_refund_no": refundNo, "refund_id": "5000000000000000-20261203000000001",
+		"refund_status": "SUCCESS", "success_time": "2026-12-03T09:00:00+08:00",
+		"amount": map[string]any{"total": totalCents, "refund": refundCents, "currency": "CNY"},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(result)
+}
+
+// TestWechatDirectNotifyAppliesRefund locks the regression where every
+// REFUND.SUCCESS notification was acknowledged before the refund branch ran, so
+// the credited quota was never clawed back.
+func TestWechatDirectNotifyAppliesRefund(t *testing.T) {
+	env := setupDirectPayTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.TopUpRefund{}))
+	tradeNo := env.insertPendingDirectPayOrder(t, model.PaymentProviderWechatPay, model.PaymentMethodWxpayDirect).TradeNo
+	paid := postDirectPayNotification(t, WechatPayDirectNotify,
+		env.fake.wechatNotification(env.fake.wechatPaidResult(tradeNo, "SUCCESS", 7150), "TRANSACTION.SUCCESS", time.Now(), env.fake.wechatSigner))
+	require.Equal(t, http.StatusOK, paid.Code, paid.Body.String())
+	require.Equal(t, common.TopUpStatusSuccess, env.storedOrder(t, tradeNo).Status)
+	require.Equal(t, 10*500000, env.userQuota(t))
+
+	refund := func(refundNo string, refundCents int) *httptest.ResponseRecorder {
+		request := env.fake.wechatNotification(wechatRefundResult(tradeNo, refundNo, 7150, refundCents), "REFUND.SUCCESS", time.Now(), env.fake.wechatSigner)
+		return postDirectPayNotification(t, WechatPayDirectNotify, request)
+	}
+
+	// A partial refund takes back its share of the credited quota: the order
+	// credited 5,000,000 for 7150 cents, and 2150 of them come back.
+	partial := refund("refund-partial", 2150)
+	assert.Equal(t, http.StatusOK, partial.Code, partial.Body.String())
+	assert.Equal(t, 3496503, env.userQuota(t))
+	assert.Equal(t, common.TopUpStatusSuccess, env.storedOrder(t, tradeNo).Status, "a partial refund keeps the order active")
+
+	// The same refund number is a duplicate and must not deduct again.
+	duplicate := refund("refund-partial", 2150)
+	assert.Equal(t, http.StatusOK, duplicate.Code, duplicate.Body.String())
+	assert.Equal(t, 3496503, env.userQuota(t))
+
+	// The rest of the order is refunded and the order becomes terminal.
+	rest := refund("refund-rest", 5000)
+	assert.Equal(t, http.StatusOK, rest.Code, rest.Body.String())
+	assert.Equal(t, common.TopUpStatusRefunded, env.storedOrder(t, tradeNo).Status)
+	assert.Zero(t, env.userQuota(t))
 }
 
 func TestDirectPayPollingSettlesClosedAndExpiredOrders(t *testing.T) {

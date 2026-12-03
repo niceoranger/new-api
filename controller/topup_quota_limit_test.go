@@ -18,6 +18,31 @@ import (
 	"gorm.io/gorm"
 )
 
+// enableEpayTopUpForTest configures a compliant, fully configured Epay gateway
+// so the amount endpoints run their quota checks instead of the channel gates.
+func enableEpayTopUpForTest(t *testing.T) {
+	t.Helper()
+	confirmPaymentComplianceForTest(t)
+	originalPayAddress := operation_setting.PayAddress
+	originalEpayID := operation_setting.EpayId
+	originalEpayKey := operation_setting.EpayKey
+	paymentSetting := operation_setting.GetPaymentSetting()
+	originalSignType := paymentSetting.EpaySignType
+	originalPayMethods := operation_setting.PayMethods
+	t.Cleanup(func() {
+		operation_setting.PayAddress = originalPayAddress
+		operation_setting.EpayId = originalEpayID
+		operation_setting.EpayKey = originalEpayKey
+		paymentSetting.EpaySignType = originalSignType
+		operation_setting.PayMethods = originalPayMethods
+	})
+	operation_setting.PayAddress = "https://pay.example.com"
+	operation_setting.EpayId = "epay_id"
+	operation_setting.EpayKey = "epay_key"
+	paymentSetting.EpaySignType = operation_setting.EpaySignTypeMD5
+	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}}
+}
+
 func TestTopUpQuotaValidation(t *testing.T) {
 	oldQuotaPerUnit := common.QuotaPerUnit
 	oldDisplayType := operation_setting.GetGeneralSetting().QuotaDisplayType
@@ -95,6 +120,7 @@ func TestValidateTopUpQuotaReturnsMaximumAmount(t *testing.T) {
 }
 
 func TestRequestAmountRejectsTopUpThatCannotBeSettled(t *testing.T) {
+	enableEpayTopUpForTest(t)
 	oldQuotaPerUnit := common.QuotaPerUnit
 	oldDisplayType := operation_setting.GetGeneralSetting().QuotaDisplayType
 	common.QuotaPerUnit = 500000
@@ -124,6 +150,7 @@ func TestRequestAmountRejectsTopUpThatCannotBeSettled(t *testing.T) {
 }
 
 func TestRequestAmountRejectsTopUpThatWouldOverflowWallet(t *testing.T) {
+	enableEpayTopUpForTest(t)
 	oldQuotaPerUnit := common.QuotaPerUnit
 	oldDisplayType := operation_setting.GetGeneralSetting().QuotaDisplayType
 	oldDB := model.DB

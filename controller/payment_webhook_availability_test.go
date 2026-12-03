@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,12 +17,14 @@ import (
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/waffo-com/waffo-go/core"
 )
 
 func confirmPaymentComplianceForTest(t *testing.T) {
@@ -505,4 +509,233 @@ func TestUpdateOptionValidatesEpaySignSettings(t *testing.T) {
 	assert.Equal(t, operation_setting.EpaySignTypeMD5, returned[signTypeKey])
 	assert.Equal(t, platformPublicKey, returned[publicKeyKey])
 	assert.NotContains(t, returned, privateKeyKey)
+}
+
+// apiErrorMessage decodes the success flag and message of a payment endpoint.
+// Payment endpoints answer with {"message":"error","data":text}.
+func apiErrorMessage(t *testing.T, body []byte) (bool, string) {
+	t.Helper()
+	var response struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+		Data    string `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(body, &response))
+	if response.Message == "" || response.Message == "error" {
+		return response.Success, response.Data
+	}
+	return response.Success, response.Message
+}
+
+// TestPaymentChannelsRejectRequestsWithoutCompliance protects the gate that
+// used to guard only some channels: with compliance withdrawn, no channel may
+// create an order a later callback would refuse to settle.
+func TestPaymentChannelsRejectRequestsWithoutCompliance(t *testing.T) {
+	paymentSetting := operation_setting.GetPaymentSetting()
+	originalCompliance := *paymentSetting
+	originalPayAddress := operation_setting.PayAddress
+	originalEpayID := operation_setting.EpayId
+	originalEpayKey := operation_setting.EpayKey
+	originalApiKey := setting.StripeApiSecret
+	originalWebhookSecret := setting.StripeWebhookSecret
+	originalPriceID := setting.StripePriceId
+	originalCreemApiKey := setting.CreemApiKey
+	originalCreemProducts := setting.CreemProducts
+	originalCreemWebhookSecret := setting.CreemWebhookSecret
+	originalWaffoEnabled := setting.WaffoEnabled
+	originalWaffoApiKey := setting.WaffoApiKey
+	originalWaffoPrivateKey := setting.WaffoPrivateKey
+	originalWaffoPublicCert := setting.WaffoPublicCert
+	originalPancakeMerchantID := setting.WaffoPancakeMerchantID
+	originalPancakePrivateKey := setting.WaffoPancakePrivateKey
+	originalPancakeProductID := setting.WaffoPancakeProductID
+	t.Cleanup(func() {
+		*paymentSetting = originalCompliance
+		operation_setting.PayAddress = originalPayAddress
+		operation_setting.EpayId = originalEpayID
+		operation_setting.EpayKey = originalEpayKey
+		setting.StripeApiSecret = originalApiKey
+		setting.StripeWebhookSecret = originalWebhookSecret
+		setting.StripePriceId = originalPriceID
+		setting.CreemApiKey = originalCreemApiKey
+		setting.CreemProducts = originalCreemProducts
+		setting.CreemWebhookSecret = originalCreemWebhookSecret
+		setting.WaffoEnabled = originalWaffoEnabled
+		setting.WaffoApiKey = originalWaffoApiKey
+		setting.WaffoPrivateKey = originalWaffoPrivateKey
+		setting.WaffoPublicCert = originalWaffoPublicCert
+		setting.WaffoPancakeMerchantID = originalPancakeMerchantID
+		setting.WaffoPancakePrivateKey = originalPancakePrivateKey
+		setting.WaffoPancakeProductID = originalPancakeProductID
+	})
+
+	// Every channel looks fully configured; only the compliance flag is off.
+	operation_setting.PayAddress = "https://pay.example.com"
+	operation_setting.EpayId = "epay_id"
+	operation_setting.EpayKey = "epay_key"
+	paymentSetting.EpaySignType = operation_setting.EpaySignTypeMD5
+	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}}
+	setting.StripeApiSecret = "sk_test_123"
+	setting.StripeWebhookSecret = "whsec_test"
+	setting.StripePriceId = "price_123"
+	setting.CreemApiKey = "creem_api_key"
+	setting.CreemProducts = `[{"productId":"prod_123","price":10,"quota":500000}]`
+	setting.CreemWebhookSecret = "creem_secret"
+	setting.WaffoEnabled = true
+	setting.WaffoApiKey = "waffo_api_key"
+	setting.WaffoPrivateKey = "waffo_private_key"
+	setting.WaffoPublicCert = "waffo_public_cert"
+	setting.WaffoPancakeMerchantID = "pancake_merchant"
+	setting.WaffoPancakePrivateKey = "pancake_private_key"
+	setting.WaffoPancakeProductID = "pancake_product"
+
+	paymentSetting.ComplianceConfirmed = false
+	paymentSetting.ComplianceTermsVersion = ""
+
+	cases := []struct {
+		name string
+		body string
+		call func(*gin.Context)
+	}{
+		{name: "epay", body: `{"amount":10,"payment_method":"alipay"}`, call: RequestEpay},
+		{name: "epay amount", body: `{"amount":10}`, call: RequestAmount},
+		{name: "stripe", body: `{"amount":10,"payment_method":"stripe"}`, call: RequestStripePay},
+		{name: "stripe amount", body: `{"amount":10,"payment_method":"stripe"}`, call: RequestStripeAmount},
+		{name: "creem", body: `{"product_id":"prod_123","payment_method":"creem"}`, call: RequestCreemPay},
+		{name: "waffo", body: `{"amount":10}`, call: RequestWaffoPay},
+		{name: "waffo amount", body: `{"amount":10}`, call: RequestWaffoAmount},
+		{name: "waffo pancake", body: `{"amount":10}`, call: RequestWaffoPancakePay},
+		{name: "waffo pancake amount", body: `{"amount":10}`, call: RequestWaffoPancakeAmount},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			context, _ := gin.CreateTestContext(recorder)
+			context.Request = httptest.NewRequest(http.MethodPost, "/api/user/pay", strings.NewReader(tc.body))
+			context.Request.Header.Set("Content-Type", "application/json")
+			context.Set("id", 1)
+			require.NotPanics(t, func() { tc.call(context) })
+			success, message := apiErrorMessage(t, recorder.Body.Bytes())
+			assert.False(t, success, "the channel must not create an order without compliance: %s", recorder.Body.String())
+			assert.Contains(t, message, "compliance")
+		})
+	}
+}
+
+func TestCreemSignatureNeverSkipsVerification(t *testing.T) {
+	originalTestMode := setting.CreemTestMode
+	t.Cleanup(func() { setting.CreemTestMode = originalTestMode })
+
+	const payload = `{"eventType":"checkout.completed"}`
+	const secret = "creem_secret"
+	valid := generateCreemSignature(payload, secret)
+
+	setting.CreemTestMode = true
+	assert.False(t, verifyCreemSignature(payload, valid, ""), "test mode must not accept an unconfigured secret")
+	assert.False(t, verifyCreemSignature(payload, "", secret), "an empty signature never passes")
+	assert.False(t, verifyCreemSignature(payload, "forged", secret))
+	assert.True(t, verifyCreemSignature(payload, valid, secret))
+}
+
+// TestPaymentPaidAmountMismatchIsRejected covers the comparison each channel now
+// makes between what the gateway reports and what the order was created for.
+func TestPaymentPaidAmountMismatchIsRejected(t *testing.T) {
+	assert.True(t, epayPaidAmountMatches(73, "73.00"))
+	assert.False(t, epayPaidAmountMatches(73, "0.01"))
+	assert.False(t, epayPaidAmountMatches(73, "not-a-number"))
+
+	assert.True(t, creemPaidAmountMatches(9.99, "USD", 999, 1099))
+	assert.True(t, creemPaidAmountMatches(9.99, "USD", 1098, 999))
+	assert.False(t, creemPaidAmountMatches(9.99, "USD", 998, 1098))
+	// A currency without a fractional part is charged in whole units.
+	assert.True(t, creemPaidAmountMatches(1000, "JPY", 1000, 1000))
+	assert.False(t, creemPaidAmountMatches(1000, "JPY", 100000, 100000))
+
+	waffoTopUp := &model.TopUp{Money: 12.5, Currency: "USD"}
+	assert.True(t, waffoPaidAmountMatches(waffoTopUp, &core.PaymentNotificationResult{OrderAmount: "12.50", OrderCurrency: "USD"}))
+	assert.False(t, waffoPaidAmountMatches(waffoTopUp, &core.PaymentNotificationResult{OrderAmount: "12.49", OrderCurrency: "USD"}))
+	assert.False(t, waffoPaidAmountMatches(waffoTopUp, &core.PaymentNotificationResult{OrderAmount: "12.50", OrderCurrency: "EUR"}))
+
+	pancakeEvent := func(amount, currency string) *service.WaffoPancakeWebhookEvent {
+		return &service.WaffoPancakeWebhookEvent{Data: service.WaffoPancakeWebhookData{Amount: amount, Currency: currency}}
+	}
+	assert.True(t, waffoPancakePaidAmountMatches(12.5, pancakeEvent("12.50", "USD")))
+	assert.False(t, waffoPancakePaidAmountMatches(12.5, pancakeEvent("12.50", "CNY")))
+	assert.False(t, waffoPancakePaidAmountMatches(12.5, pancakeEvent("1.00", "USD")))
+
+	// A plan session carries an inline price equal to the plan amount; tax may
+	// raise only the charged total.
+	assert.True(t, stripeSubscriptionPaidAmountMatches(9.99, "USD", "999", "999", "USD"))
+	assert.True(t, stripeSubscriptionPaidAmountMatches(9.99, "USD", "999", "1089", "USD"))
+	assert.False(t, stripeSubscriptionPaidAmountMatches(9.99, "USD", "899", "899", "USD"))
+	assert.False(t, stripeSubscriptionPaidAmountMatches(9.99, "USD", "999", "999", "EUR"))
+}
+
+// TestCreemCheckoutRejectsRecurringProducts protects both the pre-checkout
+// product lookup and the checkout response check, because a recurring product
+// keeps billing after the one period this site delivers.
+func TestCreemCheckoutRejectsRecurringProducts(t *testing.T) {
+	originalApiKey := setting.CreemApiKey
+	originalTestMode := setting.CreemTestMode
+	originalTransport := creemHTTPTransport
+	t.Cleanup(func() {
+		setting.CreemApiKey = originalApiKey
+		setting.CreemTestMode = originalTestMode
+		creemHTTPTransport = originalTransport
+	})
+	setting.CreemApiKey = "creem_api_key"
+	setting.CreemTestMode = true
+	confirmPaymentComplianceForTest(t)
+	originalProducts := setting.CreemProducts
+	originalWebhookSecret := setting.CreemWebhookSecret
+	t.Cleanup(func() {
+		setting.CreemProducts = originalProducts
+		setting.CreemWebhookSecret = originalWebhookSecret
+	})
+	setting.CreemProducts = `[{"productId":"prod_recurring","price":10,"quota":500000},{"productId":"prod_onetime","price":10,"quota":500000}]`
+	setting.CreemWebhookSecret = "creem_secret"
+
+	replies := map[string]string{
+		"/v1/products/prod_recurring": `{"id":"prod_recurring","billing_type":"recurring","price":1000,"currency":"USD","status":"active"}`,
+		"/v1/products/prod_onetime":   `{"id":"prod_onetime","billing_type":"onetime","price":1000,"currency":"USD","status":"active"}`,
+		"/v1/checkouts":               `{"id":"ch_1","checkout_url":"https://checkout.creem.io/ch_1","subscription":{"id":"sub_1"},"order":{"type":"recurring"}}`,
+	}
+	creemHTTPTransport = roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		body, ok := replies[request.URL.Path]
+		if !ok {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(`{}`)), Header: make(http.Header)}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	})
+
+	pay := func(productID string) (bool, string) {
+		recorder := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(recorder)
+		context.Request = httptest.NewRequest(http.MethodPost, "/api/user/creem/pay", strings.NewReader(`{"product_id":"`+productID+`","payment_method":"creem"}`))
+		context.Request.Header.Set("Content-Type", "application/json")
+		RequestCreemPay(context)
+		return apiErrorMessage(t, recorder.Body.Bytes())
+	}
+
+	success, message := pay("prod_recurring")
+	assert.False(t, success)
+	assert.Contains(t, message, "one-time")
+
+	// Creem can also answer a checkout with a subscription rather than an
+	// order. That answer is refused before the customer sees the URL.
+	_, err := genCreemLink(context.Background(), "creem-recurring", &CreemProduct{ProductId: "prod_onetime", Name: "Plan", Price: 10}, "buyer@example.com", "buyer")
+	require.ErrorIs(t, err, errCreemRecurringProduct)
+
+	product, err := lookupCreemProduct(context.Background(), "prod_recurring")
+	require.NoError(t, err)
+	assert.Equal(t, "recurring", product.BillingType)
+	product, err = lookupCreemProduct(context.Background(), "prod_onetime")
+	require.NoError(t, err)
+	assert.Equal(t, "onetime", product.BillingType)
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
 }

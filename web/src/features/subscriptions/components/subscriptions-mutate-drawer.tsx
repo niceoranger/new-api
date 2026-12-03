@@ -753,6 +753,11 @@ export function SubscriptionsMutateDrawer({
                     <FormControl>
                       <Input {...field} placeholder='price_...' />
                     </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Stripe charges the plan price for one period. This price ID only enables Stripe for the plan.'
+                      )}
+                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -767,6 +772,11 @@ export function SubscriptionsMutateDrawer({
                     <FormControl>
                       <Input {...field} placeholder='prod_...' />
                     </FormControl>
+                    <FormDescription>
+                      {t(
+                        'The Creem product must be a one-time payment product; recurring products are refused at checkout.'
+                      )}
+                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}

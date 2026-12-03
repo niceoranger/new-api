@@ -348,5 +348,5 @@ func applyAlipayRefundNotify(ctx context.Context, tradeNo string, notify gopay.B
 	if refundNo == "" {
 		refundNo = "alipay:" + tradeNo + ":" + reported.StringFixed(2)
 	}
-	return applyDirectPayGatewayRefund(ctx, model.PaymentProviderAlipay, tradeNo, refundNo, reported, true, "Alipay refund")
+	return applyGatewayRefundNotification(ctx, model.PaymentProviderAlipay, tradeNo, refundNo, reported, true, "Alipay refund")
 }

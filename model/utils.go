@@ -8,7 +8,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 
-	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
 )
 
@@ -24,6 +23,10 @@ const (
 var batchUpdateStores []map[int]int
 var batchUpdateLocks []sync.Mutex
 
+// batchUpdateMu serializes whole batchUpdate runs: the periodic flusher and the
+// shutdown flush must not both write out overlapping snapshots.
+var batchUpdateMu sync.Mutex
+
 func init() {
 	for range BatchUpdateTypeCount {
 		batchUpdateStores = append(batchUpdateStores, make(map[int]int))
@@ -32,12 +35,19 @@ func init() {
 }
 
 func InitBatchUpdater() {
-	gopool.Go(func() {
+	common.ForeverGo("batch update", func() {
 		for {
 			time.Sleep(time.Duration(common.BatchUpdateInterval) * time.Second)
 			batchUpdate()
 		}
 	})
+}
+
+// FlushBatchUpdates writes the quota deltas still buffered in memory to the
+// database. The server calls it before it stops, so a restart does not lose
+// the last interval of usage.
+func FlushBatchUpdates() {
+	batchUpdate()
 }
 
 func addNewRecord(type_ int, id int, value int) {
@@ -62,6 +72,9 @@ func addNewRecord(type_ int, id int, value int) {
 }
 
 func batchUpdate() {
+	batchUpdateMu.Lock()
+	defer batchUpdateMu.Unlock()
+
 	// check if there's any data to update
 	hasData := false
 	for i := range BatchUpdateTypeCount {
@@ -94,9 +107,10 @@ func batchUpdate() {
 		for key, value := range store {
 			switch i {
 			case BatchUpdateTypeTokenQuota:
-				err := increaseTokenQuota(key, value)
-				if err != nil {
-					common.SysLog(common.LogText("failed to batch update token quota: %s", err.Error()))
+				// The delta is dropped when the write fails: the store was
+				// already swapped out, so the loss has to be visible.
+				if err := increaseTokenQuota(key, value); err != nil {
+					common.SysError(common.LogText("failed to batch update token quota, the change is lost: token_id=%d quota_delta=%d error=%q", key, value, err.Error()))
 				}
 			case BatchUpdateTypeChannelUsedQuota:
 				updateChannelUsedQuota(key, value)

@@ -8120,6 +8120,7 @@
     "Zoom": "ズーム",
     "payment.direct.paySuccess": "支払いが完了し、残高に反映されました！",
     "payment.direct.orderExpired": "注文の有効期限が切れたかキャンセルされました。新しい注文を作成してください。",
+    "payment.direct.orderFailed": "支払いに失敗しました。この画面を閉じて、もう一度お申し込みください。",
     "payment.direct.stillPending": "支払いはまだ確認されていません。支払いを完了するか、しばらくしてから再試行してください。",
     "payment.direct.queryFailed": "注文状態の取得に失敗しました。しばらくしてから再試行してください。",
     "payment.direct.checkNow": "支払い済み、今すぐ確認",
@@ -8259,6 +8260,11 @@
     "Daily budget is out of range": "1 日の予算が範囲外です",
     "Enter both the WeChat Pay public key and its public key ID, or leave both empty.": "WeChat Pay の公開鍵と公開鍵 ID の両方を入力するか、両方とも空にしてください。",
     "The WeChat Pay public key ID must start with PUB_KEY_ID_": "WeChat Pay の公開鍵 ID は PUB_KEY_ID_ で始まる必要があります",
-    "Refund reason": "返金理由"
+    "Refund reason": "返金理由",
+    "Failed to verify the Creem product": "Creem 商品の確認に失敗しました",
+    "Subscription plan currency is not configured": "サブスクリプションプランの通貨が設定されていません",
+    "The Creem product must be a one-time payment product": "Creem 商品は都度払い商品である必要があります",
+    "Stripe charges the plan price for one period. This price ID only enables Stripe for the plan.": "Stripe はプラン料金を1期間分請求します。この Price ID はプランで Stripe を有効にするためだけに使われます。",
+    "The Creem product must be a one-time payment product; recurring products are refused at checkout.": "Creem 商品は都度払い商品である必要があります。定期課金商品は決済時に拒否されます。"
   }
 }

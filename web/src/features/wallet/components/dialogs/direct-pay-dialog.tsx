@@ -47,9 +47,9 @@ interface DirectPayDialogProps {
 export function DirectPayDialog(props: DirectPayDialogProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const [status, setStatus] = useState<'pending' | 'success' | 'expired'>(
-    'pending'
-  )
+  const [status, setStatus] = useState<
+    'pending' | 'success' | 'failed' | 'expired'
+  >('pending')
   const [checking, setChecking] = useState(false)
 
   const onPaidRef = useRef(props.onPaid)
@@ -90,6 +90,11 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
         } else if (nextStatus === 'expired') {
           settledRef.current = true
           setStatus('expired')
+        } else if (nextStatus === 'failed') {
+          // The gateway rejected or closed the payment. Stop polling and tell
+          // the user, instead of leaving the dialog on the QR code forever.
+          settledRef.current = true
+          setStatus('failed')
         } else if (manual) {
           toast.info(t('payment.direct.stillPending'))
         }
@@ -164,16 +169,21 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
         </div>
       )
     }
+    if (status === 'failed') {
+      return (
+        <div className='flex flex-col items-center gap-2 py-6 text-center'>
+          <XCircle className='text-destructive h-12 w-12' />
+          <p className='text-base font-medium'>
+            {t('payment.direct.orderFailed')}
+          </p>
+        </div>
+      )
+    }
     return (
       <>
         {qrValue ? (
           <div className='rounded-xl border bg-white p-4 shadow-xs'>
-            <QRCodeSVG
-              value={qrValue}
-              size={216}
-              level='M'
-              includeMargin={false}
-            />
+            <QRCodeSVG value={qrValue} size={216} level='M' marginSize={0} />
           </div>
         ) : (
           <p className='text-muted-foreground py-4 text-center text-sm'>

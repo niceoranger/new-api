@@ -24,7 +24,7 @@ func SetApiRouter(router *gin.Engine) {
 	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
 	{
 		apiRouter.GET("/setup", controller.GetSetup)
-		apiRouter.POST("/setup", anonymousRequestBodyLimit, controller.PostSetup)
+		apiRouter.POST("/setup", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.PostSetup)
 		apiRouter.GET("/status", controller.GetStatus)
 		apiRouter.GET("/uptime/status", controller.GetUptimeKumaStatus)
 		apiRouter.GET("/models", middleware.UserAuth(), controller.DashboardListModels)
@@ -178,7 +178,7 @@ func SetApiRouter(router *gin.Engine) {
 				handlePermissionRoute(adminRoute, http.MethodPut, "/ticket-admin/:id/status", authz.SupportTicketWrite, controller.UpdateSupportTicketStatus)
 				handlePermissionRoute(adminRoute, http.MethodGet, "/invoice-admin", authz.InvoiceRead, controller.ListAllInvoiceRequests)
 				handlePermissionRoute(adminRoute, http.MethodPut, "/invoice-admin/:id/status", authz.InvoiceWrite, controller.UpdateInvoiceRequestStatus)
-				adminRoute.POST("/topup/complete", controller.AdminCompleteTopUp)
+				adminRoute.POST("/topup/complete", middleware.RequirePermission(authz.TopUpRefund), controller.AdminCompleteTopUp)
 				adminRoute.POST("/topup/refund", middleware.RequirePermission(authz.TopUpRefund), controller.AdminRefundTopUp)
 				adminRoute.GET("/search", controller.SearchUsers)
 				adminRoute.GET("/:id/oauth/bindings", controller.GetUserOAuthBindingsByAdmin)

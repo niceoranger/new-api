@@ -112,11 +112,23 @@ func IsValidInvoiceType(invoiceType string) bool {
 	}
 }
 
+// Top-up orders whose money is what the customer paid in the order currency.
+// A Stripe wallet top-up is left out: it stores the credited quota in units,
+// while the charge is the Stripe price, which is not recorded on the order.
+const invoicePaidMoneyOrders = "(COALESCE(payment_provider, '') <> ? OR COALESCE(amount, 0) = 0)"
+
+// topUpMoneyIsPaidAmount reports whether an order's money is the amount the
+// customer paid, which is what invoice summaries and their refund guard add up.
+func topUpMoneyIsPaidAmount(topUp *TopUp) bool {
+	return topUp.PaymentProvider != PaymentProviderStripe || topUp.Amount == 0
+}
+
 func computeInvoiceSummary(tx *gorm.DB, userId int, currency string) (*InvoiceSummary, error) {
 	var totalPaid float64
 	if err := tx.Model(&TopUp{}).
 		Where("user_id = ? AND status = ? AND currency = ? AND COALESCE(payment_method, '') <> ? AND COALESCE(payment_provider, '') <> ?",
 			userId, common.TopUpStatusSuccess, currency, PaymentMethodBalance, PaymentProviderBalance).
+		Where(invoicePaidMoneyOrders, PaymentProviderStripe).
 		Select("COALESCE(SUM(money), 0)").
 		Scan(&totalPaid).Error; err != nil {
 		return nil, err
@@ -158,6 +170,7 @@ func GetUserInvoiceSummaries(userId int) ([]*InvoiceSummary, error) {
 	if err := DB.Model(&TopUp{}).
 		Where("user_id = ? AND status = ? AND currency <> '' AND COALESCE(payment_method, '') <> ? AND COALESCE(payment_provider, '') <> ?",
 			userId, common.TopUpStatusSuccess, PaymentMethodBalance, PaymentProviderBalance).
+		Where(invoicePaidMoneyOrders, PaymentProviderStripe).
 		Select("currency, COALESCE(SUM(money), 0) AS total_paid").
 		Group("currency").
 		Scan(&paidRows).Error; err != nil {

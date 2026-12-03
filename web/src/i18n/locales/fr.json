@@ -8120,6 +8120,7 @@
     "Zoom": "Zoom",
     "payment.direct.paySuccess": "Paiement réussi ! Votre solde a été crédité.",
     "payment.direct.orderExpired": "La commande a expiré ou a été annulée. Veuillez créer une nouvelle commande.",
+    "payment.direct.orderFailed": "Le paiement a échoué. Fermez cette fenêtre et créez une nouvelle commande.",
     "payment.direct.stillPending": "Paiement pas encore reçu. Veuillez payer ou réessayer dans un instant.",
     "payment.direct.queryFailed": "Impossible de vérifier l'état de la commande. Veuillez réessayer.",
     "payment.direct.checkNow": "J'ai payé, vérifier",
@@ -8259,6 +8260,11 @@
     "Daily budget is out of range": "Le budget quotidien est hors limites",
     "Enter both the WeChat Pay public key and its public key ID, or leave both empty.": "Saisissez à la fois la clé publique WeChat Pay et son ID, ou laissez les deux vides.",
     "The WeChat Pay public key ID must start with PUB_KEY_ID_": "L'ID de la clé publique WeChat Pay doit commencer par PUB_KEY_ID_",
-    "Refund reason": "Motif du remboursement"
+    "Refund reason": "Motif du remboursement",
+    "Failed to verify the Creem product": "Impossible de vérifier le produit Creem",
+    "Subscription plan currency is not configured": "La devise du forfait d'abonnement n'est pas configurée",
+    "The Creem product must be a one-time payment product": "Le produit Creem doit être un produit à paiement unique",
+    "Stripe charges the plan price for one period. This price ID only enables Stripe for the plan.": "Stripe facture le prix du forfait pour une période. Cet ID de prix sert uniquement à activer Stripe pour le forfait.",
+    "The Creem product must be a one-time payment product; recurring products are refused at checkout.": "Le produit Creem doit être un produit à paiement unique ; les produits récurrents sont refusés au paiement."
   }
 }

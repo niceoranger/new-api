@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/checkout/session"
 	"github.com/thanhpk/randstr"
@@ -40,6 +41,8 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 		common.ApiErrorT(c, "Subscription plan is not enabled")
 		return
 	}
+	// The price ID is what switches Stripe on for a plan; the charge itself is
+	// the plan's own price, so what the console shows is what the customer pays.
 	if plan.StripePriceId == "" {
 		common.ApiErrorT(c, "StripePriceId is not configured for this plan")
 		return
@@ -50,6 +53,10 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 	}
 	if setting.StripeWebhookSecret == "" {
 		common.ApiErrorT(c, "Stripe webhook is not configured")
+		return
+	}
+	if _, err := stripePlanUnitAmount(plan); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 
@@ -79,13 +86,8 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 	reference := fmt.Sprintf("sub-stripe-ref-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
 	referenceId := "sub_ref_" + common.Sha1([]byte(reference))
 
-	payLink, err := genStripeSubscriptionLink(referenceId, user.StripeCustomer, user.Email, plan.StripePriceId)
-	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create subscription payment link trade_no=%s plan_id=%d error=%q", referenceId, plan.Id, err.Error()))
-		paymentError(c, common.NewMessage("Failed to start payment"))
-		return
-	}
-
+	// The order exists before the Checkout Session, so a fast webhook always
+	// finds the order it belongs to.
 	order := &model.SubscriptionOrder{
 		UserId:          userId,
 		PlanId:          plan.Id,
@@ -101,6 +103,17 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 		return
 	}
 
+	payLink, err := genStripeSubscriptionLink(referenceId, user.StripeCustomer, user.Email, plan)
+	if err != nil {
+		// Without a session the order can never be paid, so it must not stay pending.
+		if expireErr := model.ExpireSubscriptionOrder(referenceId, model.PaymentProviderStripe); expireErr != nil {
+			logger.LogWarn(c.Request.Context(), common.LogText("Stripe failed to expire unpaid subscription order trade_no=%s error=%q", referenceId, expireErr.Error()))
+		}
+		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create subscription payment link trade_no=%s plan_id=%d error=%q", referenceId, plan.Id, err.Error()))
+		paymentError(c, common.NewMessage("Failed to start payment"))
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"message": "success",
 		"data": gin.H{
@@ -109,20 +122,47 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 	})
 }
 
-func genStripeSubscriptionLink(referenceId string, customerId string, email string, priceId string) (string, error) {
+// stripePlanUnitAmount is the price of one plan period in the minor unit of
+// the plan's currency.
+func stripePlanUnitAmount(plan *model.SubscriptionPlan) (int64, error) {
+	currency := strings.ToLower(strings.TrimSpace(plan.Currency))
+	if len(currency) != 3 {
+		return 0, common.NewMessage("Subscription plan currency is not configured")
+	}
+	amount := decimal.NewFromFloat(plan.PriceAmount).Mul(decimal.NewFromInt(100)).Round(0).IntPart()
+	if amount <= 0 {
+		return 0, common.NewMessage("Plan amount is too low")
+	}
+	return amount, nil
+}
+
+// genStripeSubscriptionLink charges a plan once, for the period it buys, the
+// same way every other gateway does. A Checkout Session in subscription mode
+// would also bill each following period, while nothing here renews the plan.
+func genStripeSubscriptionLink(referenceId string, customerId string, email string, plan *model.SubscriptionPlan) (string, error) {
 	stripe.Key = setting.StripeApiSecret
 
+	unitAmount, err := stripePlanUnitAmount(plan)
+	if err != nil {
+		return "", err
+	}
 	params := &stripe.CheckoutSessionParams{
 		ClientReferenceID: stripe.String(referenceId),
 		SuccessURL:        stripe.String(paymentReturnPath("/wallet")),
 		CancelURL:         stripe.String(paymentReturnPath("/wallet")),
 		LineItems: []*stripe.CheckoutSessionLineItemParams{
 			{
-				Price:    stripe.String(priceId),
+				PriceData: &stripe.CheckoutSessionLineItemPriceDataParams{
+					Currency:   stripe.String(strings.ToLower(strings.TrimSpace(plan.Currency))),
+					UnitAmount: stripe.Int64(unitAmount),
+					ProductData: &stripe.CheckoutSessionLineItemPriceDataProductDataParams{
+						Name: stripe.String(plan.Title),
+					},
+				},
 				Quantity: stripe.Int64(1),
 			},
 		},
-		Mode: stripe.String(string(stripe.CheckoutSessionModeSubscription)),
+		Mode: stripe.String(string(stripe.CheckoutSessionModePayment)),
 	}
 
 	if "" == customerId {
