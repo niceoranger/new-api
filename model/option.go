@@ -4,6 +4,7 @@ import (
 	"maps"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -21,6 +22,53 @@ import (
 type Option struct {
 	Key   string `json:"key" gorm:"primaryKey"`
 	Value string `json:"value"`
+}
+
+var unconfiguredSecretWarnOnce sync.Once
+
+func isEncryptedOptionKey(key string) bool {
+	switch key {
+	case operation_setting.AlipayPrivateKeyOptionKey,
+		operation_setting.WechatPayPrivateKeyOptionKey,
+		operation_setting.WechatPayAPIV3KeyOptionKey,
+		"EpayKey",
+		"StripeApiSecret",
+		"StripeWebhookSecret",
+		"CreemApiKey",
+		"CreemWebhookSecret",
+		"WaffoApiKey",
+		"WaffoPrivateKey",
+		"WaffoSandboxApiKey",
+		"WaffoSandboxPrivateKey",
+		"WaffoPancakePrivateKey",
+		"SMTPToken",
+		"ResendApiKey",
+		"WorkerValidKey",
+		"GitHubClientSecret",
+		"LinuxDOClientSecret",
+		"TelegramBotToken",
+		"WeChatServerToken",
+		"TurnstileSecretKey",
+		"discord.client_secret",
+		"oidc.client_secret",
+		"telegram.client_secret":
+		return true
+	default:
+		return false
+	}
+}
+
+func encryptOptionForStorage(key, value string) (string, error) {
+	if !isEncryptedOptionKey(key) || value == "" {
+		return value, nil
+	}
+	if !common.CryptoSecretConfigured {
+		unconfiguredSecretWarnOnce.Do(func() {
+			common.SysLog(common.LogText("CRYPTO_SECRET/SESSION_SECRET is not explicitly configured; storing sensitive options in plaintext until a persistent secret is set"))
+		})
+		return value, nil
+	}
+	return common.EncryptSecret(value)
 }
 
 func AllOption() ([]*Option, error) {
@@ -217,7 +265,16 @@ func LoadOptionsFromDatabase() error {
 			passkeyOptions[option.Key] = option.Value
 			continue
 		}
-		err := updateOptionMap(option.Key, option.Value)
+		val := option.Value
+		if isEncryptedOptionKey(option.Key) && val != "" {
+			decrypted, err := common.DecryptSecret(val)
+			if err != nil {
+				common.SysError(common.LogText("failed to decrypt option %s: %s", option.Key, err.Error()))
+				continue
+			}
+			val = decrypted
+		}
+		err := updateOptionMap(option.Key, val)
 		if err != nil {
 			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
 		}
@@ -308,13 +365,17 @@ func UpdateOption(key string, value string) error {
 	if err := validateOptionValue(key, value); err != nil {
 		return err
 	}
+	storedValue, err := encryptOptionForStorage(key, value)
+	if err != nil {
+		return err
+	}
 	// Save to database first
 	option := Option{
 		Key: key,
 	}
 	// https://gorm.io/docs/update.html#Save-All-Fields
 	DB.FirstOrCreate(&option, Option{Key: key})
-	option.Value = value
+	option.Value = storedValue
 	// Save is a combination function.
 	// If save value does not contain primary key, it will execute Create,
 	// otherwise it will execute Update (with all fields).
@@ -364,8 +425,17 @@ func UpdateOptionsBulk(values map[string]string) error {
 		}
 	}
 
+	storedValues := make(map[string]string, len(values))
+	for k, v := range values {
+		stored, err := encryptOptionForStorage(k, v)
+		if err != nil {
+			return err
+		}
+		storedValues[k] = stored
+	}
+
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		for k, v := range values {
+		for k, v := range storedValues {
 			option := Option{Key: k}
 			if err := tx.FirstOrCreate(&option, Option{Key: k}).Error; err != nil {
 				return err

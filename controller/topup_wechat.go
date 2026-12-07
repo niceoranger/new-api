@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -57,8 +58,8 @@ var wechatPayNotifySuccess = wechat.V3NotifyRsp{Code: "SUCCESS", Message: "ÊàêÂä
 type wechatDirectGateway struct{}
 
 // getWechatPayDirectClient returns the SDK client for the saved credentials.
-// Platform-certificate mode downloads certificates on first use, so the client
-// is cached and rebuilt only when a credential changes.
+// Platform-certificate mode downloads certificates over HTTPS, so client
+// construction happens outside the mutex to avoid blocking concurrent requests.
 func getWechatPayDirectClient() *wechat.ClientV3 {
 	if !isWechatPayDirectConfigured() {
 		return nil
@@ -68,15 +69,23 @@ func getWechatPayDirectClient() *wechat.ClientV3 {
 		ps.WechatPayMchID, ps.WechatPaySerialNo, ps.WechatPayAPIV3Key, ps.WechatPayPrivateKey,
 		ps.WechatPayPublicKey, ps.WechatPayPublicKeyID,
 	}, "\x00")
-	directPayClientMu.Lock()
-	defer directPayClientMu.Unlock()
+	wechatPayDirectClientMu.Lock()
 	if wechatPayDirectClient != nil && wechatPayDirectClientKey == key {
-		return wechatPayDirectClient
+		client := wechatPayDirectClient
+		wechatPayDirectClientMu.Unlock()
+		return client
 	}
+	wechatPayDirectClientMu.Unlock()
+
 	client, err := newWechatPayDirectClient(&ps)
 	if err != nil {
 		common.SysError(common.LogText("WeChat Pay client initialization failed: %s", err.Error()))
 		return nil
+	}
+	wechatPayDirectClientMu.Lock()
+	defer wechatPayDirectClientMu.Unlock()
+	if wechatPayDirectClient != nil && wechatPayDirectClientKey == key {
+		return wechatPayDirectClient
 	}
 	wechatPayDirectClient, wechatPayDirectClientKey = client, key
 	return client
@@ -222,7 +231,7 @@ func (wechatDirectGateway) createOrder(ctx context.Context, order directPayOrder
 			err = wechatPayError(rsp.Code, rsp.ErrResponse.Code, rsp.ErrResponse.Message)
 		default:
 			if payURL := wechatPayH5URL(rsp); payURL != "" {
-				return directPayCheckout{PayURL: payURL}, nil
+				return directPayCheckout{PayURL: appendWechatH5RedirectURL(payURL, order.ReturnURL)}, nil
 			}
 			err = errors.New("missing h5_url")
 		}
@@ -240,6 +249,20 @@ func (wechatDirectGateway) createOrder(ctx context.Context, order directPayOrder
 		return directPayCheckout{}, errors.New("missing code_url")
 	}
 	return directPayCheckout{QRCode: rsp.Response.CodeUrl}, nil
+}
+
+// appendWechatH5RedirectURL attaches WeChat Pay's optional redirect_url query
+// parameter so mobile users return to the wallet with order polling intact.
+func appendWechatH5RedirectURL(h5URL, returnURL string) string {
+	returnURL = strings.TrimSpace(returnURL)
+	if returnURL == "" || strings.Contains(h5URL, "redirect_url=") {
+		return h5URL
+	}
+	sep := "?"
+	if strings.Contains(h5URL, "?") {
+		sep = "&"
+	}
+	return h5URL + sep + "redirect_url=" + url.QueryEscape(returnURL)
 }
 
 func (wechatDirectGateway) queryOrder(ctx context.Context, tradeNo string) (directPayRemoteOrder, error) {
@@ -272,9 +295,9 @@ func (wechatDirectGateway) queryOrder(ctx context.Context, tradeNo string) (dire
 		remote.PaidAt = rsp.Response.SuccessTime
 	case wechat.TradeStateRefund:
 		// The order was paid and then refunded. The query response carries no
-		// refunded amount, so the refund notification settles it; keeping the
-		// order pending here must not credit it again.
-		remote.Status = directPayRemotePending
+		// refunded amount, so the refund notification settles it; reporting
+		// refunded keeps polling from crediting it again or looping closeOrder.
+		remote.Status = directPayRemoteRefunded
 	case wechat.TradeStateClosed, wechat.TradeStateRevoked, wechat.TradeStatePayError:
 		remote.Status = directPayRemoteClosed
 	}
@@ -435,10 +458,9 @@ func handleWechatPayDirectRefund(c *gin.Context, ps *operation_setting.PaymentSe
 	if result.RefundStatus != wechatDirectRefundSucceeded || result.Amount == nil || result.Amount.Refund <= 0 {
 		return true
 	}
-	if strings.HasPrefix(result.OutTradeNo, "SUBUSR") {
-		logger.LogWarn(c.Request.Context(), common.LogText("WeChat Pay subscription refund reported trade_no=%s refund_no=%s refund=%d", result.OutTradeNo, result.OutRefundNo, result.Amount.Refund))
-		return true
-	}
 	refundMoney := decimal.NewFromInt(int64(result.Amount.Refund)).Div(wechatPayCentsPerYuan)
+	if strings.HasPrefix(result.OutTradeNo, "SUBUSR") {
+		return applyGatewaySubscriptionRefundNotification(c.Request.Context(), model.PaymentProviderWechatPay, result.OutTradeNo, result.OutRefundNo, refundMoney, false, "WeChat Pay refund")
+	}
 	return applyGatewayRefundNotification(c.Request.Context(), model.PaymentProviderWechatPay, result.OutTradeNo, result.OutRefundNo, refundMoney, false, "WeChat Pay refund")
 }

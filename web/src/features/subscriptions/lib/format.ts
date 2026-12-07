@@ -62,6 +62,25 @@ export function formatResetPeriod(
   return t('No Reset')
 }
 
+export function formatPlanPrice(
+  amount: number | undefined,
+  currency: string | undefined,
+  locale: string
+): string {
+  const numericAmount = Number(amount || 0)
+  const normalizedCurrency = (currency || 'USD').trim().toUpperCase() || 'USD'
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: normalizedCurrency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(numericAmount)
+  } catch {
+    return `${normalizedCurrency} ${numericAmount.toFixed(2)}`
+  }
+}
+
 export function formatTimestamp(ts: number): string {
   if (!ts) return '-'
   return dayjs(ts * 1000).format('YYYY-MM-DD HH:mm:ss')

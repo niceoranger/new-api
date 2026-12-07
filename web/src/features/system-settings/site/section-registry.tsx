@@ -53,6 +53,7 @@ const SITE_SECTIONS = [
             operator_name: settings['legal.operator_name'],
             contact_email: settings['legal.contact_email'],
             icp_license: settings['legal.icp_license'],
+            psb_license: settings['legal.psb_license'],
             license_notice: settings['legal.license_notice'],
           },
         }}

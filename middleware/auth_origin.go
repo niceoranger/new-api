@@ -59,13 +59,21 @@ func requestBrowserOrigin(request *http.Request) (string, bool) {
 }
 
 func isAllowedSessionOrigin(request *http.Request, origin string) bool {
-	requestScheme := "http"
-	if request.TLS != nil {
-		requestScheme = "https"
+	// In secure cookie mode, never accept plaintext http:// origins even when
+	// TLS terminates at a reverse proxy (request.TLS == nil).
+	if common.SessionCookieSecure && !strings.HasPrefix(origin, "https://") {
+		return false
 	}
-	requestOrigin, err := common.NormalizeOrigin(requestScheme + "://" + request.Host)
-	if err == nil && subtle.ConstantTimeCompare([]byte(origin), []byte(requestOrigin)) == 1 {
-		return true
+	if request.TLS != nil {
+		requestOrigin, err := common.NormalizeOrigin("https://" + request.Host)
+		if err == nil && subtle.ConstantTimeCompare([]byte(origin), []byte(requestOrigin)) == 1 {
+			return true
+		}
+	} else if !common.SessionCookieSecure {
+		requestOrigin, err := common.NormalizeOrigin("http://" + request.Host)
+		if err == nil && subtle.ConstantTimeCompare([]byte(origin), []byte(requestOrigin)) == 1 {
+			return true
+		}
 	}
 	for _, trustedOrigin := range common.SessionCookieTrustedURLs {
 		if subtle.ConstantTimeCompare([]byte(origin), []byte(trustedOrigin)) == 1 {

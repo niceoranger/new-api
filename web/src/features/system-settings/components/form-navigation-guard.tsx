@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useBlocker } from '@tanstack/react-router'
+import { useBlocker, useRouter } from '@tanstack/react-router'
 import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -26,6 +26,49 @@ type FormNavigationGuardProps = {
   when: boolean
   title?: string
   message?: string
+}
+
+function RouterNavigationBlocker({
+  when,
+  title,
+  message,
+}: Required<FormNavigationGuardProps>) {
+  const { t } = useTranslation()
+  const blocker = useBlocker({ condition: when })
+  const [showDialog, setShowDialog] = useState(false)
+
+  // Listen to blocker status changes
+  useEffect(() => {
+    if (blocker.status === 'blocked') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setShowDialog(true)
+    }
+  }, [blocker.status])
+
+  const handleConfirm = () => {
+    setShowDialog(false)
+    blocker.proceed?.()
+  }
+
+  const handleCancel = () => {
+    setShowDialog(false)
+    blocker.reset?.()
+  }
+
+  return (
+    <ConfirmDialog
+      open={showDialog}
+      onOpenChange={(open) => {
+        if (!open) handleCancel()
+      }}
+      title={title}
+      desc={message}
+      confirmText={t('Leave')}
+      cancelBtnText={t('Stay')}
+      destructive
+      handleConfirm={handleConfirm}
+    />
+  )
 }
 
 /**
@@ -49,29 +92,10 @@ export function FormNavigationGuard({
   message,
 }: FormNavigationGuardProps) {
   const { t } = useTranslation()
+  const router = useRouter({ warn: false })
   const resolvedTitle = title ?? t('Unsaved changes')
   const resolvedMessage =
     message ?? t('You have unsaved changes. Are you sure you want to leave?')
-  const blocker = useBlocker({ condition: when })
-  const [showDialog, setShowDialog] = useState(false)
-
-  // Listen to blocker status changes
-  useEffect(() => {
-    if (blocker.status === 'blocked') {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setShowDialog(true)
-    }
-  }, [blocker.status])
-
-  const handleConfirm = () => {
-    setShowDialog(false)
-    blocker.proceed?.()
-  }
-
-  const handleCancel = () => {
-    setShowDialog(false)
-    blocker.reset?.()
-  }
 
   // Handle browser navigation (refresh, close tab)
   useEffect(() => {
@@ -87,18 +111,15 @@ export function FormNavigationGuard({
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
   }, [when])
 
+  if (!router) {
+    return null
+  }
+
   return (
-    <ConfirmDialog
-      open={showDialog}
-      onOpenChange={(open) => {
-        if (!open) handleCancel()
-      }}
+    <RouterNavigationBlocker
+      when={when}
       title={resolvedTitle}
-      desc={resolvedMessage}
-      confirmText={t('Leave')}
-      cancelBtnText={t('Stay')}
-      destructive
-      handleConfirm={handleConfirm}
+      message={resolvedMessage}
     />
   )
 }

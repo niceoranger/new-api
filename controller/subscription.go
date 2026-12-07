@@ -173,6 +173,10 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 	if req.Plan.DurationUnit == "" {
 		req.Plan.DurationUnit = model.SubscriptionDurationMonth
 	}
+	if err := validateSubscriptionPlanDuration(req.Plan.DurationUnit, req.Plan.CustomSeconds); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	if req.Plan.DurationValue <= 0 && req.Plan.DurationUnit != model.SubscriptionDurationCustom {
 		req.Plan.DurationValue = 1
 	}
@@ -212,6 +216,23 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 	common.ApiSuccess(c, req.Plan)
 }
 
+func validateSubscriptionPlanDuration(unit string, customSeconds int64) error {
+	switch unit {
+	case model.SubscriptionDurationYear,
+		model.SubscriptionDurationMonth,
+		model.SubscriptionDurationDay,
+		model.SubscriptionDurationHour:
+		return nil
+	case model.SubscriptionDurationCustom:
+		if customSeconds <= 0 {
+			return common.NewMessage("Custom duration must be greater than 0 seconds")
+		}
+		return nil
+	default:
+		return common.NewMessage("Invalid subscription duration unit")
+	}
+}
+
 func AdminUpdateSubscriptionPlan(c *gin.Context) {
 	if !requirePaymentCompliance(c) {
 		return
@@ -246,6 +267,10 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 	req.Plan.Currency = "USD"
 	if req.Plan.DurationUnit == "" {
 		req.Plan.DurationUnit = model.SubscriptionDurationMonth
+	}
+	if err := validateSubscriptionPlanDuration(req.Plan.DurationUnit, req.Plan.CustomSeconds); err != nil {
+		common.ApiError(c, err)
+		return
 	}
 	if req.Plan.DurationValue <= 0 && req.Plan.DurationUnit != model.SubscriptionDurationCustom {
 		req.Plan.DurationValue = 1

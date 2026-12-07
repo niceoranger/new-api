@@ -607,6 +607,9 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 	if user.AffQuota < quota {
 		return common.NewMessage("Invitation quota is insufficient!")
 	}
+	if quota > common.MaxWalletQuota || user.Quota > common.MaxWalletQuota-quota {
+		return ErrWalletQuotaLimitExceeded
+	}
 
 	// 更新用户额度
 	user.AffQuota -= quota
@@ -618,7 +621,11 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 	}
 
 	// 提交事务
-	return tx.Commit().Error
+	if err := tx.Commit().Error; err != nil {
+		return err
+	}
+	syncCreditUserQuotaCache(user.Id, quota, common.LogText("aff quota transfer"))
+	return nil
 }
 
 func (user *User) prepareForInsert(tx *gorm.DB) error {

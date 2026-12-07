@@ -1,11 +1,13 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -22,6 +24,55 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+func Healthz(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}
+
+func Readyz(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+	defer cancel()
+
+	checks := gin.H{}
+	ready := true
+
+	if model.DB == nil {
+		checks["database"] = "uninitialized"
+		ready = false
+	} else if sqlDB, err := model.DB.DB(); err != nil || sqlDB.PingContext(ctx) != nil {
+		checks["database"] = "unhealthy"
+		ready = false
+	} else {
+		checks["database"] = "ok"
+	}
+
+	if model.LOG_DB != nil && model.LOG_DB != model.DB {
+		if sqlDB, err := model.LOG_DB.DB(); err != nil || sqlDB.PingContext(ctx) != nil {
+			checks["log_database"] = "unhealthy"
+			ready = false
+		} else {
+			checks["log_database"] = "ok"
+		}
+	}
+
+	if common.RedisEnabled {
+		if common.RDB == nil {
+			checks["redis"] = "uninitialized"
+			ready = false
+		} else if err := common.RDB.Ping(ctx).Err(); err != nil {
+			checks["redis"] = "unhealthy"
+			ready = false
+		} else {
+			checks["redis"] = "ok"
+		}
+	}
+
+	if !ready {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "not_ready", "checks": checks})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ready", "checks": checks})
+}
 
 func TestStatus(c *gin.Context) {
 	err := model.PingDB()
@@ -124,6 +175,8 @@ func GetStatus(c *gin.Context) {
 		"user_agreement_enabled":      system_setting.EffectiveUserAgreement() != "",
 		"privacy_policy_enabled":      system_setting.EffectivePrivacyPolicy() != "",
 		"refund_policy_enabled":       system_setting.EffectiveRefundPolicy() != "",
+		"icp_license":                 legalSetting.ICPLicense,
+		"psb_license":                 legalSetting.PSBLicense,
 		"license_notice":              legalSetting.LicenseNotice,
 		"checkin_enabled":             operation_setting.GetCheckinSetting().Enabled,
 		"lottery_enabled":             operation_setting.IsLotteryEnabled(),
@@ -214,6 +267,7 @@ func GetLegalInfo(c *gin.Context) {
 		"operator_name":         legal.OperatorName,
 		"contact_email":         legal.ContactEmail,
 		"icp_license":           legal.ICPLicense,
+		"psb_license":           legal.PSBLicense,
 		"license_notice":        legal.LicenseNotice,
 		"refund_policy_enabled": system_setting.EffectiveRefundPolicy() != "",
 	})
@@ -337,7 +391,7 @@ func ResetPassword(c *gin.Context) {
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return
 	}
-	password := common.GenerateVerificationCode(12)
+	password := common.GenerateVerificationCode(16)
 	err = model.ResetUserPasswordByEmail(req.Email, password)
 	if err != nil {
 		if errors.Is(err, model.ErrEmailNotFound) || errors.Is(err, model.ErrEmailAmbiguous) {
@@ -347,6 +401,7 @@ func ResetPassword(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	setAuthNoStore(c)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

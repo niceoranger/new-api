@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -31,6 +32,40 @@ type LoginRequest struct {
 	Password          string `json:"password"`
 	PasswordEncrypted string `json:"password_encrypted"`
 	EncryptionKeyID   string `json:"encryption_key_id"`
+}
+
+const (
+	loginMaxFailedAttemptsPerAccount = 10
+	loginFailureWindowSeconds        = 15 * 60
+)
+
+var (
+	loginAccountFailLimiter     common.InMemoryRateLimiter
+	loginAccountFailLimiterOnce sync.Once
+)
+
+func reserveLoginFailureSlot(username string) *common.RateLimitReservation {
+	loginAccountFailLimiterOnce.Do(func() {
+		loginAccountFailLimiter.Init(time.Duration(loginFailureWindowSeconds) * time.Second)
+	})
+	key := "login_fail:" + strings.ToLower(strings.TrimSpace(username))
+	return loginAccountFailLimiter.Reserve(key, loginMaxFailedAttemptsPerAccount, loginFailureWindowSeconds)
+}
+
+func recordFailedLoginAudit(c *gin.Context, username string, status int, reason string) {
+	model.RecordAuditLog(c, model.AuditLog{
+		Username: username,
+		Category: model.AuditCategoryLogin,
+		Action:   "login_failed",
+		Content:  reason,
+		Ip:       c.ClientIP(),
+		Status:   status,
+		Success:  false,
+		Other: model.AuditOther{
+			LoginMethod: "password",
+			UserAgent:   c.Request.UserAgent(),
+		},
+	})
 }
 
 func GetPasswordEncryptionKey(c *gin.Context) {
@@ -78,6 +113,12 @@ func Login(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	failSlot := reserveLoginFailureSlot(username)
+	if failSlot == nil {
+		recordFailedLoginAudit(c, username, http.StatusTooManyRequests, "Password login throttled after repeated failures")
+		common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Too many failed login attempts, please try again later"))
+		return
+	}
 	user := model.User{
 		Username: username,
 		Password: password,
@@ -86,15 +127,20 @@ func Login(c *gin.Context) {
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrDatabase):
+			failSlot.Complete(false)
 			common.SysLog(common.LogText("Login database error for user %s: %v", username, err))
 			common.ApiErrorT(c, "Database error, please contact the administrator")
 		case errors.Is(err, model.ErrUserEmptyCredentials):
+			failSlot.Complete(false)
 			common.ApiErrorT(c, "Invalid parameters")
 		default:
+			failSlot.Complete(true)
+			recordFailedLoginAudit(c, username, http.StatusUnauthorized, "Failed password login attempt")
 			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
 		}
 		return
 	}
+	failSlot.Complete(false)
 
 	setupLogin(&user, nil, c)
 }
@@ -281,6 +327,10 @@ func Register(c *gin.Context) {
 		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
 	}
 	if common.EmailVerificationEnabled {
+		if !common.ConsumeCodeWithKey(user.Email, user.VerificationCode, common.EmailVerificationPurpose) {
+			common.ApiErrorT(c, "Verification code is incorrect or has expired")
+			return
+		}
 		cleanUser.Email = user.Email
 	}
 	if err := cleanUser.Insert(inviterId); err != nil {

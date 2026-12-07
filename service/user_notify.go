@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/bytedance/gopkg/util/gopool"
 )
@@ -20,7 +21,7 @@ import (
 // and other administrators do not. render builds the subject and content in
 // the recipient's saved language; an empty language means DEFAULT_LANGUAGE.
 func NotifyChannelWatchers(notifyType string, render func(lang string) (subject string, content string)) {
-	notifyAdmins(notifyType, func(role int, setting dto.UserSetting) bool {
+	notifyAdmins(notifyType, func(_ int, role int, setting dto.UserSetting) bool {
 		if setting.ChannelNotifyEnabled != nil {
 			return *setting.ChannelNotifyEnabled
 		}
@@ -32,39 +33,39 @@ func NotifyChannelWatchers(notifyType string, render func(lang string) (subject 
 // every administrator who enabled it. render builds the subject and content in
 // the recipient's saved language; an empty language means DEFAULT_LANGUAGE.
 func NotifyUpstreamModelUpdateWatchers(render func(lang string) (subject string, content string)) {
-	sentCount := notifyAdmins(dto.NotifyTypeChannelUpdate, func(_ int, setting dto.UserSetting) bool {
+	sentCount := notifyAdmins(dto.NotifyTypeChannelUpdate, func(_ int, _ int, setting dto.UserSetting) bool {
 		return setting.UpstreamModelUpdateNotifyEnabled
 	}, render, false)
 	common.SysLog(common.LogText("upstream model update notifications sent: %d", sentCount))
 }
 
-// NotifyInvoiceAdmins sends a new invoice request to every administrator. It
-// runs in the background so a slow SMTP server or webhook cannot delay the
-// user's request, and it bypasses the per-user notification limit because an
-// operator notice must never be silently dropped.
+// NotifyInvoiceAdmins sends a new invoice request to administrators who hold
+// the invoice-read permission. It runs in the background so a slow SMTP server
+// or webhook cannot delay the user's request, and enforces the notification
+// rate limit so end users cannot flood operator inboxes.
 func NotifyInvoiceAdmins(render func(lang string) (subject string, content string)) {
 	gopool.Go(func() {
-		notifyAdmins(dto.NotifyTypeInvoiceUpdate, func(_ int, _ dto.UserSetting) bool {
-			return true
-		}, render, false)
+		notifyAdmins(dto.NotifyTypeInvoiceUpdate, func(userId int, role int, _ dto.UserSetting) bool {
+			return authz.Can(userId, role, authz.InvoiceRead)
+		}, render, true)
 	})
 }
 
-// NotifyTicketAdmins sends a new support ticket or user reply to every
-// administrator. It runs in the background and bypasses the per-user limit for
-// the same reasons as NotifyInvoiceAdmins.
+// NotifyTicketAdmins sends a new support ticket or user reply to administrators
+// who hold the ticket-read permission. It runs in the background and enforces
+// the notification rate limit to prevent operator inbox flooding.
 func NotifyTicketAdmins(render func(lang string) (subject string, content string)) {
 	gopool.Go(func() {
-		notifyAdmins(dto.NotifyTypeTicketUpdate, func(_ int, _ dto.UserSetting) bool {
-			return true
-		}, render, false)
+		notifyAdmins(dto.NotifyTypeTicketUpdate, func(userId int, role int, _ dto.UserSetting) bool {
+			return authz.Can(userId, role, authz.SupportTicketRead)
+		}, render, true)
 	})
 }
 
 // notifyAdmins sends a notice to each enabled administrator for whom receives
 // returns true, and returns how many notices it sent. enforceLimit applies the
-// per-user notification rate limit; operator notices pass false.
-func notifyAdmins(notifyType string, receives func(role int, setting dto.UserSetting) bool, render func(lang string) (subject string, content string), enforceLimit bool) int {
+// per-user notification rate limit.
+func notifyAdmins(notifyType string, receives func(userId int, role int, setting dto.UserSetting) bool, render func(lang string) (subject string, content string), enforceLimit bool) int {
 	var users []model.User
 	if err := model.DB.
 		Select("id", "email", "role", "status", "setting").
@@ -77,7 +78,7 @@ func notifyAdmins(notifyType string, receives func(role int, setting dto.UserSet
 	sentCount := 0
 	for _, user := range users {
 		userSetting := user.GetSetting()
-		if !receives(user.Role, userSetting) {
+		if !receives(user.Id, user.Role, userSetting) {
 			continue
 		}
 		subject, content := render(userSetting.Language)
@@ -186,7 +187,7 @@ func sendBarkNotify(barkURL string, data dto.Notify) error {
 			Key:    system_setting.WorkerValidKey,
 			Method: http.MethodGet,
 			Headers: map[string]string{
-				"User-Agent": "OneAPI-Bark-Notify/1.0",
+				"User-Agent": "Gateway-Bark-Notify/1.0",
 			},
 		}
 
@@ -213,7 +214,7 @@ func sendBarkNotify(barkURL string, data dto.Notify) error {
 		}
 
 		// 设置User-Agent
-		req.Header.Set("User-Agent", "OneAPI-Bark-Notify/1.0")
+		req.Header.Set("User-Agent", "Gateway-Bark-Notify/1.0")
 
 		// 发送请求
 		client := GetSSRFProtectedHTTPClient()
@@ -278,7 +279,7 @@ func sendGotifyNotify(gotifyUrl string, gotifyToken string, priority int, data d
 			Method: http.MethodPost,
 			Headers: map[string]string{
 				"Content-Type": "application/json; charset=utf-8",
-				"User-Agent":   "OneAPI-Gotify-Notify/1.0",
+				"User-Agent":   "Gateway-Gotify-Notify/1.0",
 			},
 			Body: payloadBytes,
 		}
@@ -307,7 +308,7 @@ func sendGotifyNotify(gotifyUrl string, gotifyToken string, priority int, data d
 
 		// 设置请求头
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
-		req.Header.Set("User-Agent", "NewAPI-Gotify-Notify/1.0")
+		req.Header.Set("User-Agent", "Gateway-Gotify-Notify/1.0")
 
 		// 发送请求
 		client := GetSSRFProtectedHTTPClient()

@@ -1,9 +1,11 @@
 package operation_setting
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -42,8 +44,18 @@ func GetLotterySetting() *LotterySetting {
 	return &lotterySetting
 }
 
+// SnapshotLotterySetting returns a consistent copy of the lottery settings
+// under OptionMapRWMutex so concurrent option reloads cannot race with draws.
+func SnapshotLotterySetting() LotterySetting {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	snapshot := lotterySetting
+	snapshot.Prizes = slices.Clone(lotterySetting.Prizes)
+	return snapshot
+}
+
 func IsLotteryEnabled() bool {
-	return lotterySetting.Enabled
+	return SnapshotLotterySetting().Enabled
 }
 
 const (
@@ -67,10 +79,19 @@ func ValidateLotteryOption(key, value string) error {
 			return common.NewMessage("Prizes must be a valid JSON array")
 		}
 		totalWeight := 0
+		seenLabels := make(map[string]struct{}, len(prizes))
 		for _, prize := range prizes {
-			if strings.TrimSpace(prize.Label) == "" {
+			label := strings.TrimSpace(prize.Label)
+			if label == "" {
 				return common.NewMessage("Every prize needs a label")
 			}
+			if utf8.RuneCountInString(label) > 64 {
+				return common.NewMessage("Prize label is too long")
+			}
+			if _, exists := seenLabels[label]; exists {
+				return common.NewMessage("Duplicate prize label")
+			}
+			seenLabels[label] = struct{}{}
 			if prize.Quota < 0 || prize.Quota > common.MaxWalletQuota {
 				return common.NewMessage("Prize quota is out of range")
 			}

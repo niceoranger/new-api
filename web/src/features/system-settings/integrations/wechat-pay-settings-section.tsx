@@ -136,6 +136,7 @@ export function WechatPaySettingsSection(props: WechatPaySettingsSectionProps) {
             label={t('payment.direct.apiV3KeyLabel')}
             description={t('payment.direct.apiV3KeyDesc')}
             configured={props.secretConfigured.apiV3Key}
+            masked
             value={values.WechatPayApiV3Key}
             onChange={(value) => onValueChange('WechatPayApiV3Key', value)}
           />

@@ -10,6 +10,7 @@ import (
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type TopUp struct {
@@ -576,6 +577,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	var quotaToAdd int
 	var payMoney float64
 	var paymentMethod string
+	var alreadyDone bool
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		topUp := &TopUp{}
@@ -586,10 +588,11 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 		// 幂等处理：已成功直接返回
 		if topUp.Status == common.TopUpStatusSuccess {
+			alreadyDone = true
 			return nil
 		}
 
-		if topUp.Status != common.TopUpStatusPending {
+		if topUp.Status != common.TopUpStatusPending && topUp.Status != common.TopUpStatusExpired {
 			return common.NewMessage("Order is not pending payment and cannot be completed")
 		}
 
@@ -620,7 +623,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		return nil
 	})
 
-	if err != nil {
+	if err != nil || alreadyDone {
 		return err
 	}
 
@@ -650,9 +653,10 @@ func topUpCreditedQuota(topUp *TopUp) (int, error) {
 	}
 }
 
-// RefundTopUp marks a successful order as refunded and claws back the credited
-// quota. The deduction is capped at the current balance so a spent wallet never
-// goes negative; the shortfall is reported for the operator log. It is
+// RefundTopUp marks a successful order as refunded and claws back the remaining
+// unrefunded quota (or revokes the linked subscription for mirrored subscription
+// orders). The deduction is capped at the current balance so a spent wallet
+// never goes negative; the shortfall is reported for the operator log. It is
 // idempotent: refunding an already refunded order is a no-op.
 func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string) (userId int, deducted int, shortfall int, err error) {
 	if tradeNo == "" {
@@ -663,8 +667,26 @@ func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string)
 		refCol = `"trade_no"`
 	}
 
+	var ownerHint TopUp
+	if err := DB.Select("user_id").Where(refCol+" = ?", tradeNo).First(&ownerHint).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, 0, 0, ErrTopUpNotFound
+		}
+		return 0, 0, 0, err
+	}
+
 	var alreadyRefunded bool
+	var groupChanged bool
+	var isSubscriptionOrder bool
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		// Lock the user row before reading invoice totals or locking top_ups so
+		// concurrent CreateInvoiceRequest / SetInvoiceRequestStatus transactions
+		// serialize cleanly without TOCTOU gaps or deadlocks.
+		var user User
+		if err := lockForUpdate(tx).Select("id", "quota").Where("id = ?", ownerHint.UserId).First(&user).Error; err != nil {
+			return err
+		}
+
 		topUp := &TopUp{}
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
 			return ErrTopUpNotFound
@@ -677,68 +699,80 @@ func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string)
 		if topUp.Status != common.TopUpStatusSuccess {
 			return ErrTopUpNotRefundable
 		}
-		if topUp.Amount == 0 && topUp.PaymentProvider != PaymentProviderCreem {
-			// Subscription purchases mirror their order into top_ups with a zero
-			// credited amount. Refunding one here cannot revoke the subscription.
-			return common.NewMessage("Subscription orders cannot be refunded from the top-up list")
-		}
-		creditedQuota, quotaErr := topUpCreditedQuota(topUp)
-		if quotaErr != nil || creditedQuota <= 0 {
-			return ErrInvalidTopUpQuota
-		}
-		// A refund lowers the currency total that issued and pending invoices may
-		// claim. Refuse one that would leave the user's invoices uncovered.
-		var invoiceAmount float64
-		if err := tx.Model(&InvoiceRequest{}).
-			Where("user_id = ? AND currency = ? AND status IN ?", topUp.UserId, topUp.Currency, []string{InvoiceStatusPending, InvoiceStatusIssued}).
-			Select("COALESCE(SUM(amount), 0)").
-			Scan(&invoiceAmount).Error; err != nil {
+
+		alreadyRefundedMoney, alreadyDeducted, alreadyShortfall, err := sumTopUpRefundsTx(tx, topUp.TradeNo)
+		if err != nil {
 			return err
 		}
-		var paidAmount float64
-		if err := tx.Model(&TopUp{}).
-			Where("user_id = ? AND status = ? AND currency = ? AND COALESCE(payment_provider, '') <> ?", topUp.UserId, common.TopUpStatusSuccess, topUp.Currency, PaymentProviderBalance).
-			Where(invoicePaidMoneyOrders, PaymentProviderStripe).
-			Select("COALESCE(SUM(money), 0)").
-			Scan(&paidAmount).Error; err != nil {
-			return err
-		}
-		// An order that is not part of the invoiceable total does not lower it.
-		refundedMoney := topUp.Money
-		if !topUpMoneyIsPaidAmount(topUp) {
-			refundedMoney = 0
-		}
-		if decimal.NewFromFloat(paidAmount).Sub(decimal.NewFromFloat(refundedMoney)).LessThan(decimal.NewFromFloat(invoiceAmount).Round(2)) {
-			return common.NewMessage("The refund would invalidate invoice requests already submitted for this currency")
+		orderMoney := decimal.NewFromFloat(topUp.Money).Round(2)
+		remainingMoney := orderMoney.Sub(alreadyRefundedMoney)
+		if remainingMoney.IsNegative() {
+			remainingMoney = decimal.Zero
 		}
 
-		var user User
-		if err := lockForUpdate(tx).Select("id", "quota").Where("id = ?", topUp.UserId).First(&user).Error; err != nil {
-			return err
-		}
-		deducted = min(max(user.Quota, 0), creditedQuota)
-		shortfall = creditedQuota - deducted
-		if deducted > 0 {
-			if err := tx.Model(&User{}).
-				Where("id = ? AND quota >= ?", user.Id, deducted).
-				Update("quota", gorm.Expr("quota - ?", deducted)).Error; err != nil {
+		// A refund lowers the currency total that issued and pending invoices may
+		// claim. Refuse one that would leave the user's invoices uncovered.
+		// An order that is not part of the invoiceable total does not lower it.
+		if topUpMoneyIsPaidAmount(topUp) && remainingMoney.IsPositive() {
+			summary, err := computeInvoiceSummary(tx, topUp.UserId, topUp.Currency)
+			if err != nil {
 				return err
+			}
+			netAfterRefund := decimal.NewFromFloat(summary.TotalPaid).Round(2).Sub(remainingMoney)
+			if netAfterRefund.LessThan(decimal.NewFromFloat(summary.UsedAmount).Round(2)) {
+				return common.NewMessage("The refund would invalidate invoice requests already submitted for this currency")
 			}
 		}
 
-		// Record the operator refund so a later gateway refund notification for
-		// the same money cannot claw the quota back a second time.
-		if err := tx.Create(&TopUpRefund{
+		if topUp.Amount == 0 && topUp.PaymentProvider != PaymentProviderCreem {
+			var subOrder SubscriptionOrder
+			if err := lockForUpdate(tx).Where(refCol+" = ?", topUp.TradeNo).First(&subOrder).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return common.NewMessage("Subscription orders cannot be refunded from the top-up list")
+				}
+				return err
+			}
+			isSubscriptionOrder = true
+			subOrder.Status = common.TopUpStatusRefunded
+			if err := tx.Save(&subOrder).Error; err != nil {
+				return err
+			}
+			_, changed, err := revokeSubscriptionByOrderTx(tx, &subOrder)
+			if err != nil {
+				return err
+			}
+			groupChanged = changed
+		} else {
+			creditedQuota, quotaErr := topUpCreditedQuota(topUp)
+			if quotaErr != nil || creditedQuota <= 0 {
+				return ErrInvalidTopUpQuota
+			}
+			remainingQuota := max(creditedQuota-alreadyDeducted-alreadyShortfall, 0)
+			deducted = min(max(user.Quota, 0), remainingQuota)
+			shortfall = remainingQuota - deducted
+			if deducted > 0 {
+				if err := tx.Model(&User{}).
+					Where("id = ? AND quota >= ?", user.Id, deducted).
+					Update("quota", gorm.Expr("quota - ?", deducted)).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		// Record the operator refund using OnConflict DoNothing (safe on
+		// PostgreSQL without aborting the transaction) so a later gateway refund
+		// notification cannot claw the same funds back a second time.
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&TopUpRefund{
 			TopUpId:       topUp.Id,
 			TradeNo:       topUp.TradeNo,
-			RefundNo:      "operator:" + topUp.TradeNo,
+			RefundNo:      operatorRefundNo(topUp.TradeNo),
 			Provider:      topUp.PaymentProvider,
-			Money:         topUp.Money,
+			Money:         remainingMoney.InexactFloat64(),
 			QuotaDeducted: deducted,
 			Shortfall:     shortfall,
 			Reason:        reason,
 			CreatedAt:     common.GetTimestamp(),
-		}).Error; err != nil && !isDuplicateKeyError(err) {
+		}).Error; err != nil {
 			return err
 		}
 
@@ -759,11 +793,21 @@ func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string)
 			common.SysLog(common.LogText("failed to sync top-up refund to user quota cache: %s", cacheErr.Error()))
 		}
 	}
-	RecordLog(userId, LogTypeRefund, common.NewMessage("Top-up refunded: {{quota}}, shortfall: {{shortfall}}, reason: {{reason}}", map[string]any{
-		"quota":     logger.FormatQuota(deducted),
-		"shortfall": logger.FormatQuota(shortfall),
-		"reason":    reason,
-	}))
+	if groupChanged {
+		refreshSubscriptionUserGroupCache(userId, common.LogText("operator subscription refund"))
+	}
+	if isSubscriptionOrder {
+		RecordLog(userId, LogTypeRefund, common.NewMessage("Subscription refunded, order: {{trade_no}}, reason: {{reason}}", map[string]any{
+			"trade_no": tradeNo,
+			"reason":   reason,
+		}))
+	} else {
+		RecordLog(userId, LogTypeRefund, common.NewMessage("Top-up refunded: {{quota}}, shortfall: {{shortfall}}, reason: {{reason}}", map[string]any{
+			"quota":     logger.FormatQuota(deducted),
+			"shortfall": logger.FormatQuota(shortfall),
+			"reason":    reason,
+		}))
+	}
 	common.SysLog(common.LogText("top-up refunded trade_no=%s user_id=%d deducted=%d shortfall=%d operator_id=%d reason=%q caller_ip=%s", tradeNo, userId, deducted, shortfall, operatorId, reason, callerIp))
 	return userId, deducted, shortfall, nil
 }

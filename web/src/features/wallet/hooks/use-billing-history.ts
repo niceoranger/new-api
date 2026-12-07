@@ -20,9 +20,10 @@ import i18next from 'i18next'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { toast } from 'sonner'
 
-import { useIsAdmin } from '@/hooks/use-admin'
+import { hasPermission } from '@/lib/admin-permissions'
 import { useDebounce } from '@/hooks/use-debounce'
 import { handleServerError } from '@/lib/handle-server-error'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   getUserBillingHistory,
@@ -46,7 +47,9 @@ interface UseBillingHistoryOptions {
 
 export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
   const { initialPage = 1, initialPageSize = 10 } = options
-  const isAdmin = useIsAdmin()
+  const user = useAuthStore((state) => state.auth.user)
+  const canReadAllTopUps = hasPermission(user, 'topup', 'read')
+  const canManageTopUps = hasPermission(user, 'topup', 'write')
 
   const [records, setRecords] = useState<TopupRecord[]>([])
   const [total, setTotal] = useState(0)
@@ -66,7 +69,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     const requestId = ++requestIdRef.current
     setLoading(true)
     try {
-      const response = isAdmin
+      const response = canReadAllTopUps
         ? await getAllBillingHistory(page, pageSize, debouncedKeyword)
         : await getUserBillingHistory(page, pageSize, debouncedKeyword)
 
@@ -90,14 +93,14 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
         setLoading(false)
       }
     }
-  }, [debouncedKeyword, isAdmin, page, pageSize])
+  }, [debouncedKeyword, canReadAllTopUps, page, pageSize])
 
   /**
    * Complete a pending order (admin only)
    */
   const handleCompleteOrder = useCallback(
     async (tradeNo: string) => {
-      if (!isAdmin) {
+      if (!canManageTopUps) {
         toast.error(i18next.t('Admin access required'))
         return false
       }
@@ -121,7 +124,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
         setCompleting(false)
       }
     },
-    [isAdmin, fetchBillingHistory]
+    [canManageTopUps, fetchBillingHistory]
   )
 
   /**
@@ -129,7 +132,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
    */
   const handleRefundOrder = useCallback(
     async (tradeNo: string, reason: string) => {
-      if (!isAdmin) {
+      if (!canManageTopUps) {
         toast.error(i18next.t('Admin access required'))
         return false
       }
@@ -150,7 +153,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
         setRefunding(false)
       }
     },
-    [isAdmin, fetchBillingHistory]
+    [canManageTopUps, fetchBillingHistory]
   )
 
   /**
@@ -193,7 +196,8 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     loading,
     completing,
     refunding,
-    isAdmin,
+    isAdmin: canReadAllTopUps,
+    canManageOrders: canManageTopUps,
     handlePageChange,
     handlePageSizeChange,
     handleSearch,

@@ -137,7 +137,7 @@ export function Why(props: WhyProps) {
         <AnimateInView animation='fade-up'>
           <SectionHeading
             index='02'
-            label='Why'
+            label={t('home.section.why')}
             title={
               <>
                 {t('home.why.titleLead')}

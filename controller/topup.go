@@ -369,10 +369,12 @@ func RequestEpay(c *gin.Context) {
 		return
 	}
 	payMoney := getPayMoney(req.Amount, group)
-	if payMoney < 0.01 {
+	roundedMoney := decimal.NewFromFloat(payMoney).Round(2)
+	if roundedMoney.LessThan(decimal.NewFromFloat(0.01)) {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
 	}
+	payMoneyFloat, _ := roundedMoney.Float64()
 
 	if !operation_setting.ContainsPayMethod(req.PaymentMethod) {
 		paymentError(c, common.NewMessage("Payment method does not exist"))
@@ -393,7 +395,7 @@ func RequestEpay(c *gin.Context) {
 		Type:           req.PaymentMethod,
 		ServiceTradeNo: tradeNo,
 		Name:           fmt.Sprintf("TUC%d", req.Amount),
-		Money:          strconv.FormatFloat(payMoney, 'f', 2, 64),
+		Money:          roundedMoney.StringFixed(2),
 		Device:         epay.PC,
 		NotifyUrl:      notifyUrl,
 		ReturnUrl:      returnUrl,
@@ -412,7 +414,7 @@ func RequestEpay(c *gin.Context) {
 	topUp := &model.TopUp{
 		UserId:          id,
 		Amount:          amount,
-		Money:           payMoney,
+		Money:           payMoneyFloat,
 		Currency:        "CNY",
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
@@ -426,7 +428,7 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to create order"))
 		return
 	}
-	logger.LogInfo(c.Request.Context(), common.LogText("Epay top-up order created user_id=%d trade_no=%s payment_method=%s amount=%d money=%.2f uri=%q params=%q", id, tradeNo, req.PaymentMethod, req.Amount, payMoney, uri, common.GetJsonString(params)))
+	logger.LogInfo(c.Request.Context(), common.LogText("Epay top-up order created user_id=%d trade_no=%s payment_method=%s amount=%d money=%s", id, tradeNo, req.PaymentMethod, req.Amount, roundedMoney.StringFixed(2)))
 	c.JSON(http.StatusOK, gin.H{"message": "success", "data": params, "url": uri})
 }
 
@@ -685,6 +687,13 @@ func AdminCompleteTopUp(c *gin.Context) {
 	if err := model.ManualCompleteTopUp(req.TradeNo, c.ClientIP()); err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	if topUp := model.GetTopUpByTradeNo(req.TradeNo); topUp != nil {
+		recordManageAuditFor(c, topUp.UserId, "user.topup_complete", map[string]any{
+			"trade_no": req.TradeNo,
+			"amount":   topUp.Amount,
+			"money":    topUp.Money,
+		})
 	}
 	common.ApiSuccess(c, nil)
 }

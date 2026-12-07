@@ -127,4 +127,34 @@ test('without explicit columns, the project link columns only appear in demo-sit
   await renderFooter()
 
   expect(screen.getByText('Documentation')).toBeVisible()
+  const anchors = screen.getAllByRole('link')
+  for (const anchor of anchors) {
+    const href = anchor.getAttribute('href') ?? ''
+    expect(href).not.toMatch(/quantumnous|newapi\.pro|songquanpeng|midjourney-proxy|new-api-key-tool/i)
+  }
+  expect(screen.queryByText(/New API/i)).not.toBeInTheDocument()
+})
+
+test('custom footer HTML is sanitized and renders configured regulatory filings without upstream attribution', async () => {
+  client.setQueryData(STATUS_QUERY_KEY, {
+    version: 'v1.0.0',
+    icp_license: '沪ICP备2026000001号',
+    psb_license: '沪公网安备31010102000001号',
+  })
+  useSystemConfigStore.setState((state) => ({
+    config: {
+      ...state.config,
+      footerHtml:
+        '<p>Acme Cloud</p><script>window.__xss = true</script>',
+    },
+  }))
+
+  const { container } = await renderFooter()
+
+  expect(screen.getByText('Acme Cloud')).toBeVisible()
+  expect(screen.getByText('沪ICP备2026000001号')).toBeVisible()
+  expect(screen.getByText('沪公网安备31010102000001号')).toBeVisible()
+  expect(container.querySelector('script')).toBeNull()
+  expect(screen.queryByText(/New API/i)).not.toBeInTheDocument()
+  expect(container.innerHTML).not.toMatch(/quantumnous|newapi\.pro/i)
 })

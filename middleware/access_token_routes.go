@@ -121,9 +121,6 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/api-router.go: /api/user (admin)
 	"GET /api/user/":                                   accessTokenScopeRule("user:read"),
-	"GET /api/user/topup":                              accessTokenScopeRule("billing:read"),
-	"POST /api/user/topup/complete":                    accessTokenScopeRule("billing:write"),
-	"POST /api/user/topup/refund":                      accessTokenScopeRule("billing:write"),
 	"GET /api/user/search":                             accessTokenScopeRule("user:read"),
 	"GET /api/user/:id/oauth/bindings":                 accessTokenScopeRule("user:read"),
 	"DELETE /api/user/:id/oauth/bindings/:provider_id": accessTokenScopeRule("user:write"),
@@ -176,6 +173,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/option/channel_affinity_cache":                  accessTokenScopeRule("option:write"),
 	"POST /api/option/rest_model_ratio":                          accessTokenScopeRule("option:write"),
 	"GET /api/option/waffo-pancake/catalog":                      accessTokenScopeRule("option:read"),
+	"POST /api/option/waffo-pancake/catalog":                     accessTokenScopeRule("option:read"),
 	"POST /api/option/waffo-pancake/pair":                        accessTokenScopeRule("option:write"),
 	"POST /api/option/waffo-pancake/save":                        accessTokenScopeRule("option:write"),
 	"POST /api/option/waffo-pancake/subscription-product":        accessTokenScopeRule("option:write"),

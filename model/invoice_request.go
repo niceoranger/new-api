@@ -37,6 +37,7 @@ const (
 	InvoiceStatusIssued    = "issued"
 	InvoiceStatusRejected  = "rejected"
 	InvoiceStatusCancelled = "cancelled"
+	InvoiceStatusVoided    = "voided"
 )
 
 const (
@@ -59,6 +60,7 @@ var (
 	ErrInvoiceCurrencyRequired   error = common.NewMessage("Invoice currency is required")
 	ErrInvoiceTypeInvalid        error = common.NewMessage("Invalid invoice type")
 	ErrInvoiceRejectReasonNeeded error = common.NewMessage("A rejection reason is required")
+	ErrInvoiceVoidReasonNeeded   error = common.NewMessage("A void reason is required")
 )
 
 // InvoiceRequest is a user's request for a receipt/invoice covering a paid
@@ -96,7 +98,7 @@ type InvoiceSummary struct {
 
 func IsValidInvoiceStatus(status string) bool {
 	switch status {
-	case InvoiceStatusPending, InvoiceStatusIssued, InvoiceStatusRejected, InvoiceStatusCancelled:
+	case InvoiceStatusPending, InvoiceStatusIssued, InvoiceStatusRejected, InvoiceStatusCancelled, InvoiceStatusVoided:
 		return true
 	default:
 		return false
@@ -123,6 +125,8 @@ func topUpMoneyIsPaidAmount(topUp *TopUp) bool {
 	return topUp.PaymentProvider != PaymentProviderStripe || topUp.Amount == 0
 }
 
+const invoicePaidMoneyOrdersJoined = "(COALESCE(top_ups.payment_provider, '') <> ? OR COALESCE(top_ups.amount, 0) = 0)"
+
 func computeInvoiceSummary(tx *gorm.DB, userId int, currency string) (*InvoiceSummary, error) {
 	var totalPaid float64
 	if err := tx.Model(&TopUp{}).
@@ -134,6 +138,19 @@ func computeInvoiceSummary(tx *gorm.DB, userId int, currency string) (*InvoiceSu
 		return nil, err
 	}
 
+	// Subtract partial gateway refunds recorded against still-success orders so
+	// partially refunded funds can never be invoiced.
+	var partialRefunded float64
+	if err := tx.Model(&TopUpRefund{}).
+		Joins("JOIN top_ups ON top_ups.id = top_up_refunds.top_up_id").
+		Where("top_ups.user_id = ? AND top_ups.status = ? AND top_ups.currency = ? AND COALESCE(top_ups.payment_method, '') <> ? AND COALESCE(top_ups.payment_provider, '') <> ?",
+			userId, common.TopUpStatusSuccess, currency, PaymentMethodBalance, PaymentProviderBalance).
+		Where(invoicePaidMoneyOrdersJoined, PaymentProviderStripe).
+		Select("COALESCE(SUM(top_up_refunds.money), 0)").
+		Scan(&partialRefunded).Error; err != nil {
+		return nil, err
+	}
+
 	var usedAmount float64
 	if err := tx.Model(&InvoiceRequest{}).
 		Where("user_id = ? AND currency = ? AND status IN ?", userId, currency, []string{InvoiceStatusPending, InvoiceStatusIssued}).
@@ -142,7 +159,10 @@ func computeInvoiceSummary(tx *gorm.DB, userId int, currency string) (*InvoiceSu
 		return nil, err
 	}
 
-	dTotal := decimal.NewFromFloat(totalPaid).Round(2)
+	dTotal := decimal.NewFromFloat(totalPaid).Round(2).Sub(decimal.NewFromFloat(partialRefunded).Round(2))
+	if dTotal.IsNegative() {
+		dTotal = decimal.Zero
+	}
 	dUsed := decimal.NewFromFloat(usedAmount).Round(2)
 	dAvail := dTotal.Sub(dUsed)
 	if dAvail.IsNegative() {
@@ -177,6 +197,25 @@ func GetUserInvoiceSummaries(userId int) ([]*InvoiceSummary, error) {
 		return nil, err
 	}
 
+	var partialRefundRows []struct {
+		Currency string
+		Refunded float64
+	}
+	if err := DB.Model(&TopUpRefund{}).
+		Joins("JOIN top_ups ON top_ups.id = top_up_refunds.top_up_id").
+		Where("top_ups.user_id = ? AND top_ups.status = ? AND top_ups.currency <> '' AND COALESCE(top_ups.payment_method, '') <> ? AND COALESCE(top_ups.payment_provider, '') <> ?",
+			userId, common.TopUpStatusSuccess, PaymentMethodBalance, PaymentProviderBalance).
+		Where(invoicePaidMoneyOrdersJoined, PaymentProviderStripe).
+		Select("top_ups.currency AS currency, COALESCE(SUM(top_up_refunds.money), 0) AS refunded").
+		Group("top_ups.currency").
+		Scan(&partialRefundRows).Error; err != nil {
+		return nil, err
+	}
+	refundedByCurrency := make(map[string]float64, len(partialRefundRows))
+	for _, row := range partialRefundRows {
+		refundedByCurrency[row.Currency] = row.Refunded
+	}
+
 	var usedRows []struct {
 		Currency   string
 		UsedAmount float64
@@ -200,7 +239,10 @@ func GetUserInvoiceSummaries(userId int) ([]*InvoiceSummary, error) {
 		if currency == "" {
 			continue
 		}
-		dTotal := decimal.NewFromFloat(row.TotalPaid).Round(2)
+		dTotal := decimal.NewFromFloat(row.TotalPaid).Round(2).Sub(decimal.NewFromFloat(refundedByCurrency[currency]).Round(2))
+		if dTotal.IsNegative() {
+			dTotal = decimal.Zero
+		}
 		dUsed := decimal.NewFromFloat(usedByCurrency[currency]).Round(2)
 		dAvail := dTotal.Sub(dUsed)
 		if dAvail.IsNegative() {
@@ -363,7 +405,7 @@ func ListAllInvoiceRequests(pageInfo *common.PageInfo, status string) ([]*Invoic
 }
 
 func SetInvoiceRequestStatus(id int, status string, invoiceNo string, fileUrl string, rejectReason string, reviewerId int) (*InvoiceRequest, error) {
-	if status != InvoiceStatusIssued && status != InvoiceStatusRejected {
+	if status != InvoiceStatusIssued && status != InvoiceStatusRejected && status != InvoiceStatusVoided {
 		return nil, ErrInvoiceStatusInvalid
 	}
 	invoiceNo = strings.TrimSpace(invoiceNo)
@@ -383,24 +425,77 @@ func SetInvoiceRequestStatus(id int, status string, invoiceNo string, fileUrl st
 		}
 	}
 
+	var ownerHint InvoiceRequest
+	if err := DB.Select("id, user_id").Where("id = ?", id).First(&ownerHint).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrInvoiceNotFound
+		}
+		return nil, err
+	}
+
 	var record InvoiceRequest
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		// Lock users first so invoice approvals serialize cleanly against
+		// concurrent refunds and new invoice requests without deadlocks.
+		var lockUser User
+		if err := lockForUpdate(tx).Select("id").Where("id = ?", ownerHint.UserId).First(&lockUser).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
 		if err := lockForUpdate(tx).Where("id = ?", id).First(&record).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrInvoiceNotFound
 			}
 			return err
 		}
+
+		now := time.Now().Unix()
+		if status == InvoiceStatusVoided {
+			// Operators may void/red-flush an already-issued invoice when the
+			// customer returns it for a refund.
+			if record.Status != InvoiceStatusIssued {
+				return ErrInvoiceCannotModify
+			}
+			if rejectReason == "" {
+				return ErrInvoiceVoidReasonNeeded
+			}
+			updates := map[string]any{
+				"status":        InvoiceStatusVoided,
+				"reject_reason": rejectReason,
+				"reviewed_by":   reviewerId,
+				"reviewed_at":   now,
+				"updated_at":    now,
+			}
+			if err := tx.Model(&InvoiceRequest{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+				return err
+			}
+			record.Status = InvoiceStatusVoided
+			record.RejectReason = rejectReason
+			record.ReviewedBy = reviewerId
+			record.ReviewedAt = now
+			record.UpdatedAt = now
+			return nil
+		}
+
 		if record.Status != InvoiceStatusPending {
 			return ErrInvoiceCannotModify
 		}
 		if status == InvoiceStatusRejected && rejectReason == "" {
 			return ErrInvoiceRejectReasonNeeded
 		}
-		if status == InvoiceStatusIssued && invoiceNo == "" && fileUrl == "" {
-			return common.NewMessage("An invoice number or file link is required to mark the request issued")
+		if status == InvoiceStatusIssued {
+			if invoiceNo == "" && fileUrl == "" {
+				return common.NewMessage("An invoice number or file link is required to mark the request issued")
+			}
+			// Re-verify net paid balance under the user lock so a gateway refund
+			// that arrived while this request was pending cannot be invoiced.
+			summary, err := computeInvoiceSummary(tx, record.UserId, record.Currency)
+			if err != nil {
+				return err
+			}
+			if decimal.NewFromFloat(summary.TotalPaid).Round(2).LessThan(decimal.NewFromFloat(summary.UsedAmount).Round(2)) {
+				return ErrInvoiceInsufficientAmount
+			}
 		}
-		now := time.Now().Unix()
 		updates := map[string]any{
 			"status":        status,
 			"invoice_no":    invoiceNo,

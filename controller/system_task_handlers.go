@@ -225,7 +225,7 @@ type paymentReconcileHandler struct{}
 func (paymentReconcileHandler) Type() string { return model.SystemTaskTypePaymentReconcile }
 
 func (paymentReconcileHandler) Enabled() bool {
-	return isAlipayDirectConfigured() || isWechatPayDirectConfigured()
+	return isPaymentComplianceConfirmed() && (isAlipayDirectConfigured() || isWechatPayDirectConfigured())
 }
 
 func (paymentReconcileHandler) Interval() time.Duration { return 5 * time.Minute }
@@ -250,6 +250,9 @@ func runPaymentReconcile(ctx context.Context) (map[string]int64, error) {
 		"subscriptions_settled": 0,
 		"subscriptions_expired": 0,
 		"query_failed":          0,
+	}
+	if !isPaymentComplianceConfirmed() {
+		return summary, nil
 	}
 	createdBefore := common.GetTimestamp() - paymentReconcileMinAgeSeconds
 

@@ -30,12 +30,12 @@ export const HOME_WIDE_CONTAINER =
 
 export const DEFAULT_DOCS_URL = '/docs'
 
-/** Figures shown in the hero metric strip. Keep these factual: do not claim an
- * SLA or latency number that this deployment does not measure. */
+/** i18n keys for figures shown in the hero metric strip. Keep these factual:
+ * do not claim an SLA or latency number that this deployment does not measure. */
 export const HERO_CLAIMS = {
-  stability: 'Multi-channel',
-  routingLatency: 'Weighted',
-  models: 'OpenAI-compatible',
+  stability: 'home.claim.stability',
+  routingLatency: 'home.claim.routing',
+  models: 'home.claim.models',
 } as const
 
 export type EcosystemProvider = {

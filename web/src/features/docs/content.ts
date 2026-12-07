@@ -87,6 +87,16 @@ interface GuideContext {
   model: string
   /** Site name shown in provider labels */
   site: string
+  /** Active UI language (Chinese locales receive Chinese copy; others receive English) */
+  locale?: string
+}
+
+function isChineseLocale(locale?: string): boolean {
+  return (locale ?? '').toLowerCase().startsWith('zh')
+}
+
+function apiKeyPlaceholder(ctx: GuideContext): string {
+  return isChineseLocale(ctx.locale) ? 'sk-你的密钥' : 'sk-YOUR_API_KEY'
 }
 
 const CLAUDE_CAPABILITIES =
@@ -97,7 +107,7 @@ function claudeSettings(ctx: GuideContext): string {
     {
       env: {
         ANTHROPIC_BASE_URL: ctx.base,
-        ANTHROPIC_AUTH_TOKEN: 'sk-你的密钥',
+        ANTHROPIC_AUTH_TOKEN: apiKeyPlaceholder(ctx),
         CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
         CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
         ANTHROPIC_MODEL: ctx.model,
@@ -136,7 +146,7 @@ function grokConfig(ctx: GuideContext): string {
 model = "${ctx.model}"
 base_url = "${ctx.base}/v1"
 name = "${ctx.site}"
-api_key = "sk-你的密钥"
+api_key = "${apiKeyPlaceholder(ctx)}"
 api_backend = "responses"
 
 [models]
@@ -150,7 +160,7 @@ function piModels(ctx: GuideContext): string {
         relay: {
           name: `${ctx.site} (Responses)`,
           baseUrl: `${ctx.base}/v1`,
-          apiKey: 'sk-你的密钥',
+          apiKey: apiKeyPlaceholder(ctx),
           api: 'openai-responses',
           models: [
             {
@@ -181,7 +191,7 @@ function opencodeConfig(ctx: GuideContext): string {
           name: ctx.site,
           options: {
             baseURL: `${ctx.base}/v1`,
-            apiKey: 'sk-你的密钥',
+            apiKey: apiKeyPlaceholder(ctx),
           },
           models: {
             [ctx.model]: {
@@ -207,7 +217,7 @@ function openclawConfig(ctx: GuideContext): string {
         providers: {
           relay: {
             baseUrl: ctx.base,
-            apiKey: 'sk-你的密钥',
+            apiKey: apiKeyPlaceholder(ctx),
             api: 'anthropic-messages',
             models: [
               {
@@ -241,7 +251,7 @@ function hermesConfig(ctx: GuideContext): string {
   default: ${ctx.model}
   provider: custom
   base_url: ${ctx.base}
-  api_key: sk-你的密钥
+  api_key: ${apiKeyPlaceholder(ctx)}
   api_mode: anthropic_messages`
 }
 
@@ -270,7 +280,7 @@ function openaiPython(ctx: GuideContext): string {
 
 client = OpenAI(
     base_url="${ctx.base}/v1",
-    api_key="sk-你的密钥",
+    api_key="${apiKeyPlaceholder(ctx)}",
 )
 
 completion = client.chat.completions.create(
@@ -286,7 +296,7 @@ print(completion.choices[0].message)`
 
 function openaiCurl(ctx: GuideContext): string {
   return `curl ${ctx.base}/v1/chat/completions \\
-  -H "Authorization: Bearer sk-你的密钥" \\
+  -H "Authorization: Bearer ${apiKeyPlaceholder(ctx)}" \\
   -H "Content-Type: application/json" \\
   -d '{
     "model": "${ctx.model}",
@@ -299,7 +309,7 @@ function anthropicPython(ctx: GuideContext): string {
 
 client = Anthropic(
     base_url="${ctx.base}",
-    api_key="sk-你的密钥",
+    api_key="${apiKeyPlaceholder(ctx)}",
 )
 
 message = client.messages.create(
@@ -313,7 +323,7 @@ print(message.content)`
 
 function anthropicCurl(ctx: GuideContext): string {
   return `curl ${ctx.base}/v1/messages \\
-  -H "x-api-key: sk-你的密钥" \\
+  -H "x-api-key: ${apiKeyPlaceholder(ctx)}" \\
   -H "anthropic-version: 2023-06-01" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -328,7 +338,7 @@ function drawingPython(ctx: GuideContext): string {
 
 client = OpenAI(
     base_url="${ctx.base}/v1",
-    api_key="sk-你的密钥",
+    api_key="${apiKeyPlaceholder(ctx)}",
 )
 
 result = client.images.generate(
@@ -343,7 +353,7 @@ print(result.data[0].url or result.data[0].b64_json[:80])`
 
 function drawingCurl(ctx: GuideContext): string {
   return `curl ${ctx.base}/v1/images/generations \\
-  -H "Authorization: Bearer sk-你的密钥" \\
+  -H "Authorization: Bearer ${apiKeyPlaceholder(ctx)}" \\
   -H "Content-Type: application/json" \\
   -d '{
     "model": "gpt-image-1",
@@ -355,15 +365,18 @@ function drawingCurl(ctx: GuideContext): string {
 
 function drawingEditCurl(ctx: GuideContext): string {
   return `curl ${ctx.base}/v1/images/edits \\
-  -H "Authorization: Bearer sk-你的密钥" \\
+  -H "Authorization: Bearer ${apiKeyPlaceholder(ctx)}" \\
   -F model="gpt-image-1" \\
   -F image=@./input.png \\
   -F prompt="把背景换成海边日落" \\
   -F n=1`
 }
 
-/** Build the client guides for the current site and example model */
+/** Build the client guides for the current site, model, and UI locale */
 export function buildGuides(ctx: GuideContext): TutorialGuide[] {
+  if (!isChineseLocale(ctx.locale)) {
+    return buildEnglishGuides(ctx)
+  }
   return [
     {
       key: 'claude-code',
@@ -938,6 +951,563 @@ export function buildGuides(ctx: GuideContext): TutorialGuide[] {
           text: `按照界面填写模型名称、API 接口地址和 APIKEY。勾选「输入自定义模型名称」手动输入上方选中的模型。注意 API 地址需要填写完整路径（包含 /messages，即 \`${ctx.base}/v1/messages\`）。`,
         },
         { text: '保存配置后，打开任意英文网页即可看到翻译效果。' },
+      ],
+    },
+  ]
+}
+
+export const FAQ_ITEMS_EN: FaqItem[] = [
+  {
+    id: 'invalid-key',
+    category: 'config',
+    q: 'Getting 401 / Invalid API Key?',
+    a: 'Check that the request header uses Authorization: Bearer sk-... (or x-api-key for Anthropic). Verify the key is active, not expired, and not deleted. Full keys are only shown once at creation—create a new one on the API Keys page if lost.',
+  },
+  {
+    id: 'model-missing',
+    category: 'config',
+    q: 'Client says model not found or no available channel?',
+    a: 'A client’s default model name may not be enabled on this site. Check the Model Pricing page for exact model IDs and available groups, then configure that exact model ID in your client.',
+  },
+  {
+    id: 'compat',
+    category: 'config',
+    q: 'Are the endpoints fully compatible with official SDKs?',
+    a: 'Yes. OpenAI Chat Completions, Responses API, and Anthropic Messages are natively supported. Replace base_url and the API key in existing SDK code with no business-logic changes.',
+  },
+  {
+    id: 'cli-support',
+    category: 'config',
+    q: 'Are CLI coding agents like Claude Code and Codex supported?',
+    a: 'Yes. Claude Code connects via Anthropic Messages and Codex CLI connects via OpenAI Responses. Follow the step-by-step client guide tabs above.',
+  },
+  {
+    id: 'insufficient-balance',
+    category: 'billing',
+    q: 'Seeing an insufficient balance error?',
+    a: 'Add funds or activate a subscription plan in Wallet, then retry. You can review per-request usage and deductions anytime under Usage Logs.',
+  },
+  {
+    id: 'billing-how',
+    category: 'billing',
+    q: 'How is billing calculated and when is balance deducted?',
+    a: 'Pay-as-you-go requests are billed by model rate × group multiplier upon completion, with separate input and output token pricing. Every deduction is recorded in Usage Logs.',
+  },
+  {
+    id: 'price-diff',
+    category: 'billing',
+    q: 'Why does the same model have different prices across groups?',
+    a: 'Each user group carries its own multiplier and channel pool. Check the Model Pricing page to compare group multipliers and supported models.',
+  },
+  {
+    id: 'plan-vs-balance',
+    category: 'billing',
+    q: 'Should I choose wallet balance or a subscription plan?',
+    a: 'Wallet balance is ideal for occasional or multi-model usage, while subscription plans offer predictable value for steady daily workloads.',
+  },
+  {
+    id: 'redeem-code',
+    category: 'billing',
+    q: 'Where do I use a redemption code, or what if a top-up has not arrived?',
+    a: 'Redeem codes on the Wallet page (codes are case-sensitive and single-use). If a completed payment has not updated your balance after refreshing, contact support with your order number and timestamp.',
+  },
+  {
+    id: 'errors-429',
+    category: 'quality',
+    q: 'Why am I getting 429 / 5xx errors?',
+    a: '429 usually indicates a key or group rate limit—reduce request concurrency or frequency. 5xx errors indicate transient upstream issues and are retried automatically across healthy channels.',
+  },
+  {
+    id: 'fidelity',
+    category: 'quality',
+    q: 'Are models authentic without silent downgrades or context truncation?',
+    a: 'Requests are forwarded with original parameters to matching upstream providers without swapping models, rewriting prompts, or truncating context.',
+  },
+  {
+    id: 'failover',
+    category: 'quality',
+    q: 'What happens if an upstream channel goes down?',
+    a: 'When multiple channels serve a group, traffic is routed by weight and priority with automatic retry and failover to healthy channels.',
+  },
+  {
+    id: 'refund',
+    category: 'support',
+    q: 'Can I request a refund if I am not satisfied?',
+    a: 'Unused wallet balance may be refunded per the Refund Policy; consumed quota is non-refundable. Contact support with your order number for assistance.',
+  },
+  {
+    id: 'contact',
+    category: 'support',
+    q: 'How can I contact support?',
+    a: 'Sign in and submit a support ticket from the console, or reach out via the contact email listed on the About page. Include your key name, timestamp, and error message for faster help.',
+  },
+]
+
+export function getFaqItems(locale?: string): FaqItem[] {
+  return isChineseLocale(locale) ? FAQ_ITEMS : FAQ_ITEMS_EN
+}
+
+function buildEnglishGuides(ctx: GuideContext): TutorialGuide[] {
+  const key = apiKeyPlaceholder(ctx)
+  return [
+    {
+      key: 'claude-code',
+      name: 'Claude Code',
+      icon: 'ClaudeCode',
+      endpoint: 'anthropic',
+      intro:
+        'Claude Code connects natively via the Anthropic Messages protocol—no plugins required.',
+      steps: [
+        {
+          text: 'Install or update Node.js (v18.0 or later). Check with node --version first if already installed.',
+        },
+        {
+          text: 'Install Claude Code globally from your terminal:',
+          commands: ['npm install -g @anthropic-ai/claude-code'],
+        },
+        {
+          text: 'Verify installation by checking the version:',
+          commands: ['claude --version'],
+        },
+        {
+          text: 'Create the ~/.claude directory and open settings.json:',
+          commands: ['mkdir -p ~/.claude'],
+          appendText: 'Then open the config file:',
+          appendCommands: ['nano ~/.claude/settings.json'],
+        },
+        {
+          text: 'Paste and save the following configuration (Windows path: C:\\Users\\<you>\\.claude\\settings.json):',
+          file: {
+            path: '~/.claude/settings.json',
+            language: 'json',
+            content: claudeSettings(ctx),
+          },
+        },
+        { text: 'Save the file and open a new terminal session.' },
+        {
+          text: 'Run claude and send a test message to verify everything responds normally.',
+        },
+      ],
+      notes: [
+        `Set \`ANTHROPIC_BASE_URL\` to \`${ctx.base}\` **without a trailing \`/v1\`**—Claude Code appends \`/v1/messages\` automatically.`,
+        'Use `ANTHROPIC_AUTH_TOKEN` (not `ANTHROPIC_API_KEY`).',
+        '`ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_*_MODEL` map built-in Claude model aliases to a model published on this gateway.',
+      ],
+      extra: {
+        text: '**Quick trial via environment variables** (no config file needed):',
+        commands: [
+          `export ANTHROPIC_BASE_URL="${ctx.base}"`,
+          `export ANTHROPIC_AUTH_TOKEN="${key}"`,
+          'claude',
+        ],
+      },
+    },
+    {
+      key: 'codex',
+      name: 'Codex',
+      icon: 'Codex',
+      endpoint: 'responses',
+      intro: 'Codex connects natively through the OpenAI Responses API.',
+      steps: [
+        {
+          heading: 'Install Codex',
+          text: 'Install Node.js v18.0 or newer, then install the Codex CLI:',
+          commands: ['npm install -g @openai/codex'],
+        },
+        {
+          text: 'Verify the CLI version:',
+          commands: ['codex --version'],
+        },
+        {
+          heading: 'Configure Endpoint & Key',
+          text: 'Create ~/.codex and open config.toml:',
+          commands: ['mkdir -p ~/.codex'],
+          appendText: 'Edit config.toml:',
+          appendCommands: ['nano ~/.codex/config.toml'],
+        },
+        {
+          text: 'Save the provider configuration below:',
+          file: {
+            path: '~/.codex/config.toml',
+            language: 'toml',
+            content: codexConfig(ctx),
+          },
+        },
+        {
+          text: 'Create ~/.codex/auth.json with your API key:',
+          file: {
+            path: '~/.codex/auth.json',
+            language: 'json',
+            content: JSON.stringify({ OPENAI_API_KEY: key }, null, 2),
+          },
+        },
+        {
+          text: 'Run codex in your terminal and send a test prompt. (Windows path: C:\\Users\\<you>\\.codex\\)',
+        },
+      ],
+      notes: [
+        '`base_url` must end with `/v1` (unlike Claude Code).',
+        '`wire_api = "responses"` uses the Responses protocol; switch to `chat` if your chosen model only supports Chat Completions.',
+      ],
+    },
+    {
+      key: 'pi',
+      name: 'Pi',
+      icon: 'OpenAI',
+      endpoint: 'responses',
+      intro: 'Pi (pi-coding-agent) connects via the OpenAI Responses protocol.',
+      steps: [
+        {
+          text: 'Ensure Node.js 22.19+ is installed, then install Pi:',
+          commands: [
+            'npm install -g --ignore-scripts @earendil-works/pi-coding-agent',
+          ],
+        },
+        {
+          text: 'Create ~/.pi/agent/models.json and paste the configuration below:',
+          commands: ['mkdir -p ~/.pi/agent'],
+          file: {
+            path: '~/.pi/agent/models.json',
+            language: 'json',
+            content: piModels(ctx),
+          },
+        },
+        {
+          text: 'Start Pi using the configured provider and model:',
+          commands: [`pi --provider relay --model ${ctx.model}`],
+        },
+      ],
+    },
+    {
+      key: 'dsh',
+      name: 'dsh',
+      endpoint: 'responses',
+      intro: 'dsh (DeepSeek Harness) connects via the OpenAI Responses protocol.',
+      steps: [
+        {
+          text: 'Install Node.js 22.19+ and install dsh globally:',
+          commands: ['npm install -g @deepseek-ai/dsh'],
+        },
+        {
+          text: 'Create ~/.dsh/settings.yaml with the configuration below (do not append /responses to baseURL):',
+          commands: ['mkdir -p ~/.dsh'],
+          file: {
+            path: '~/.dsh/settings.yaml',
+            language: 'yaml',
+            content: dshSettings(ctx),
+          },
+        },
+        {
+          text: 'Create ~/.dsh/.credentials.yaml and restrict permissions on macOS/Linux:',
+          file: {
+            path: '~/.dsh/.credentials.yaml',
+            language: 'yaml',
+            content: `version: 1\n\nrefs:\n  RELAY_API_KEY: ${key}`,
+          },
+          appendCommands: ['chmod 600 ~/.dsh/.credentials.yaml'],
+        },
+        {
+          text: 'Launch dsh and pick your configured model:',
+          commands: ['dsh web'],
+        },
+      ],
+    },
+    {
+      key: 'grok-build',
+      name: 'Grok Build',
+      icon: 'Grok',
+      endpoint: 'responses',
+      intro: 'Grok Build (x.ai CLI) connects via the OpenAI Responses protocol.',
+      steps: [
+        {
+          text: 'Install Grok Build (on Windows PowerShell run: irm https://x.ai/cli/install.ps1 | iex):',
+          commands: ['curl -fsSL https://x.ai/cli/install.sh | bash'],
+        },
+        {
+          text: 'Write ~/.grok/config.toml:',
+          commands: ['mkdir -p ~/.grok'],
+          file: {
+            path: '~/.grok/config.toml',
+            language: 'toml',
+            content: grokConfig(ctx),
+          },
+        },
+        {
+          text: 'Start Grok Build and verify a reply:',
+          commands: ['grok'],
+        },
+      ],
+    },
+    {
+      key: 'opencode',
+      name: 'OpenCode',
+      icon: 'OpenCode',
+      endpoint: 'anthropic',
+      intro:
+        'OpenCode connects through @ai-sdk/anthropic with extended thinking enabled by default.',
+      steps: [
+        {
+          text: 'Install OpenCode globally (Node.js 18+ required):',
+          commands: ['npm install -g opencode-ai'],
+        },
+        {
+          text: 'Save ~/.config/opencode/opencode.json and restart OpenCode:',
+          commands: ['mkdir -p ~/.config/opencode'],
+          file: {
+            path: '~/.config/opencode/opencode.json',
+            language: 'json',
+            content: opencodeConfig(ctx),
+          },
+        },
+        { text: 'Run opencode and send a test prompt.' },
+      ],
+    },
+    {
+      key: 'openclaw',
+      name: 'OpenClaw',
+      icon: 'OpenClaw',
+      endpoint: 'anthropic',
+      intro:
+        'OpenClaw connects via a custom provider using the anthropic-messages protocol.',
+      steps: [
+        {
+          text: 'Merge the following provider configuration into ~/.openclaw/openclaw.json:',
+          file: {
+            path: '~/.openclaw/openclaw.json',
+            language: 'json',
+            content: openclawConfig(ctx),
+          },
+        },
+        {
+          text: 'Restart the gateway to apply changes:',
+          commands: ['openclaw gateway restart'],
+        },
+      ],
+    },
+    {
+      key: 'hermes',
+      name: 'Hermes',
+      endpoint: 'anthropic',
+      intro:
+        'Hermes connects via CLI config commands or ~/.hermes/config.yaml using anthropic_messages.',
+      steps: [
+        {
+          text: 'Install Hermes (Windows users should run inside WSL2):',
+          commands: [
+            'curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash',
+          ],
+        },
+        {
+          text: 'Configure provider, base URL, API key, default model, and api_mode:',
+          commands: [
+            'hermes config set model.provider custom',
+            `hermes config set model.base_url ${ctx.base}`,
+            `hermes config set model.api_key ${key}`,
+            `hermes config set model.default ${ctx.model}`,
+            'hermes config set model.api_mode anthropic_messages',
+          ],
+          file: {
+            path: '~/.hermes/config.yaml',
+            language: 'yaml',
+            content: hermesConfig(ctx),
+          },
+        },
+        {
+          text: 'Send a quick verification prompt:',
+          commands: ['hermes chat -q "Hello"'],
+        },
+      ],
+    },
+    {
+      key: 'cherry-studio',
+      name: 'Cherry Studio',
+      icon: 'CherryStudio',
+      endpoint: 'anthropic',
+      intro: 'Cherry Studio connects via an Anthropic-type provider.',
+      steps: [
+        { text: 'Create an API key on the API Keys page.' },
+        {
+          text: 'Open Settings → Model Service in Cherry Studio and add a provider with type Anthropic.',
+        },
+        {
+          text: `Set API Host to \`${ctx.base}\` (Cherry Studio appends /v1/messages automatically) and paste your API key.`,
+        },
+        {
+          text: 'Fetch the model list or add the selected model ID manually, then send a test message.',
+        },
+      ],
+    },
+    {
+      key: 'workbuddy',
+      name: 'WorkBuddy',
+      endpoint: 'openai',
+      intro: 'WorkBuddy uses the OpenAI-compatible Chat Completions endpoint.',
+      steps: [
+        {
+          text: 'Open WorkBuddy Settings → Models and click + Add Model.',
+        },
+        {
+          text: `Choose Custom provider, set the endpoint URL to \`${ctx.base}/v1/chat/completions\`, enter your API key and model ID, then click Save.`,
+        },
+        {
+          text: 'Select the saved model in your task view and send a test message.',
+        },
+      ],
+    },
+    {
+      key: 'zcode',
+      name: 'ZCode',
+      endpoint: 'openai',
+      steps: [
+        {
+          text: `Open ZCode Model settings → + Add provider. Set name to ${ctx.site}, API Base URL to \`${ctx.base}/v1\`, and paste your API key.`,
+        },
+        {
+          text: 'Add the selected Model ID under the provider, choose it in the workspace model picker, and send a test prompt.',
+        },
+      ],
+    },
+    {
+      key: 'cursor',
+      name: 'Cursor',
+      icon: 'Cursor',
+      endpoint: 'openai',
+      steps: [
+        {
+          text: 'Open Cursor Settings → Network and set HTTP Compatibility Mode to HTTP/1.1.',
+        },
+        {
+          text: `Go to Models → API Keys, paste your API key into OpenAI API Key, enable Override OpenAI Base URL, and enter \`${ctx.base}/v1\`.`,
+        },
+        {
+          text: 'Add the model name manually, save, and verify with a test chat.',
+        },
+      ],
+    },
+    {
+      key: 'trae',
+      name: 'TRAE SOLO',
+      icon: 'Trae',
+      endpoint: 'openai',
+      steps: [
+        {
+          text: 'Open TRAE SOLO Model Settings → Add Model → Custom Configuration.',
+        },
+        {
+          text: `Select OpenAI Chat Completions format, set Base URL to \`${ctx.base}/v1\` (keep Full URL off, with no trailing slash), enter the Model ID and API key, then save.`,
+        },
+      ],
+    },
+    {
+      key: 'code',
+      name: 'SDK & cURL',
+      endpoint: 'openai',
+      intro:
+        'Both OpenAI and Anthropic wire formats are supported. Replace the API key and model ID in any example below.',
+      steps: [
+        {
+          heading: 'OpenAI Format',
+          text: 'Install the OpenAI Python SDK and call Chat Completions:',
+          commands: ['pip install openai'],
+          files: [
+            {
+              path: 'Python (OpenAI)',
+              language: 'python',
+              content: openaiPython(ctx),
+            },
+            {
+              path: 'cURL (OpenAI)',
+              language: 'bash',
+              content: openaiCurl(ctx),
+            },
+          ],
+        },
+        {
+          heading: 'Anthropic Format',
+          text: 'Install the Anthropic Python SDK and call Messages:',
+          commands: ['pip install anthropic'],
+          files: [
+            {
+              path: 'Python (Anthropic)',
+              language: 'python',
+              content: anthropicPython(ctx),
+            },
+            {
+              path: 'cURL (Anthropic)',
+              language: 'bash',
+              content: anthropicCurl(ctx),
+            },
+          ],
+        },
+      ],
+      notes: [
+        `OpenAI-compatible base URL: \`${ctx.base}/v1\` (\`/chat/completions\`, \`/responses\`, \`/embeddings\`).`,
+        `Anthropic-compatible base URL: \`${ctx.base}\` (\`/v1/messages\` with \`anthropic-version\` header).`,
+      ],
+    },
+    {
+      key: 'drawing',
+      name: 'Image Generation',
+      endpoint: 'openai',
+      intro:
+        'OpenAI-compatible image generation and editing endpoints. Check Model Pricing for available image models.',
+      steps: [
+        {
+          heading: 'Generate Images',
+          text: 'Call POST /v1/images/generations using the OpenAI SDK or cURL:',
+          commands: ['pip install openai'],
+          files: [
+            {
+              path: 'Image Generation (Python)',
+              language: 'python',
+              content: `from openai import OpenAI\n\nclient = OpenAI(\n    base_url="${ctx.base}/v1",\n    api_key="${key}",\n)\n\nresult = client.images.generate(\n    model="gpt-image-1",\n    prompt="A flat vector illustration of a pelican riding a bicycle",\n    n=1,\n    size="1024x1024",\n)\n\nprint(result.data[0].url or result.data[0].b64_json[:80])`,
+            },
+            {
+              path: 'Image Generation (cURL)',
+              language: 'bash',
+              content: `curl ${ctx.base}/v1/images/generations \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "gpt-image-1",\n    "prompt": "A flat vector illustration of a pelican riding a bicycle",\n    "n": 1,\n    "size": "1024x1024"\n  }'`,
+            },
+          ],
+        },
+        {
+          heading: 'Edit Images',
+          text: 'Call POST /v1/images/edits with multipart form data:',
+          file: {
+            path: 'Image Edit (cURL)',
+            language: 'bash',
+            content: `curl ${ctx.base}/v1/images/edits \\\n  -H "Authorization: Bearer ${key}" \\\n  -F model="gpt-image-1" \\\n  -F image=@./input.png \\\n  -F prompt="Replace the background with a coastal sunset" \\\n  -F n=1`,
+          },
+        },
+      ],
+    },
+    {
+      key: 'read-frog',
+      name: 'Read Frog',
+      endpoint: 'anthropic',
+      steps: [
+        {
+          text: `Open Read Frog Settings → API Providers → Anthropic, set Base URL to \`${ctx.base}\`, enter your API key and custom model ID, then click Test Connection.`,
+        },
+      ],
+    },
+    {
+      key: 'kiss-translator',
+      name: 'Kiss Translator',
+      endpoint: 'anthropic',
+      steps: [
+        {
+          text: `Open Kiss Translator Settings → Add → Claude, set the full URL to \`${ctx.base}/v1/messages\`, enter your API key and model ID, then save.`,
+        },
+      ],
+    },
+    {
+      key: 'immersive-translate',
+      name: 'Immersive Translate',
+      endpoint: 'anthropic',
+      steps: [
+        {
+          text: `Open Immersive Translate Settings → Custom → Claude, set the full API URL to \`${ctx.base}/v1/messages\`, enable custom model name, enter your model ID and API key, and save.`,
+        },
       ],
     },
   ]

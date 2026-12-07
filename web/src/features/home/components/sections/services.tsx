@@ -82,7 +82,7 @@ export function Services() {
         <AnimateInView animation='fade-up'>
           <SectionHeading
             index='03'
-            label='Our services'
+            label={t('home.section.services')}
             title={t('home.services.heading')}
             description={
               <p>

@@ -60,6 +60,7 @@ import type {
 
 interface WalletProps {
   initialShowHistory?: boolean
+  initialDirectPayTradeNo?: string
 }
 
 export function Wallet(props: WalletProps) {
@@ -82,6 +83,7 @@ export function Wallet(props: WalletProps) {
   const [selectedCreemProduct, setSelectedCreemProduct] =
     useState<CreemProduct | null>(null)
   const [showSubscriptionPanel, setShowSubscriptionPanel] = useState(true)
+  const [subscriptionRefreshKey, setSubscriptionRefreshKey] = useState(0)
 
   const { status } = useStatus()
   const { currency } = useSystemConfig()
@@ -115,6 +117,7 @@ export function Wallet(props: WalletProps) {
     processing: directPayProcessing,
     activeOrder: directPayOrder,
     processDirectPayPayment,
+    resumeOrder: resumeDirectPayOrder,
     clearActiveOrder: clearDirectPayOrder,
   } = useDirectPayPayment()
 
@@ -144,6 +147,13 @@ export function Wallet(props: WalletProps) {
       window.history.replaceState({}, '', window.location.pathname)
     }
   }, [props.initialShowHistory])
+
+  useEffect(() => {
+    if (props.initialDirectPayTradeNo) {
+      resumeDirectPayOrder(props.initialDirectPayTradeNo)
+      window.history.replaceState({}, '', window.location.pathname)
+    }
+  }, [props.initialDirectPayTradeNo, resumeDirectPayOrder])
 
   // Initialize topup amount when topup info is loaded
   const topupAmountInitializedRef = useRef(false)
@@ -346,6 +356,7 @@ export function Wallet(props: WalletProps) {
                 onAvailabilityChange={handleSubscriptionAvailabilityChange}
                 userQuota={user?.quota}
                 onPurchaseSuccess={fetchUser}
+                refreshTrigger={subscriptionRefreshKey}
               />
             </div>
 
@@ -385,6 +396,9 @@ export function Wallet(props: WalletProps) {
         onClose={clearDirectPayOrder}
         onPaid={() => {
           void fetchUser()
+          if (directPayOrder?.trade_no?.startsWith('SUBUSR')) {
+            setSubscriptionRefreshKey((k) => k + 1)
+          }
         }}
       />
 

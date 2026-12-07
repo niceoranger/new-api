@@ -16,10 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { ChangeEvent, ReactNode } from 'react'
+import { Eye, EyeOff } from 'lucide-react'
+import { useState, type ChangeEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
@@ -83,6 +85,8 @@ interface DirectPaySecretFieldProps {
   onChange: (value: string) => void
   /** The console never receives the stored secret, only whether one exists. */
   configured: boolean
+  /** Single-line symmetric secrets (e.g. APIv3 key) render as a masked input. */
+  masked?: boolean
 }
 
 /**
@@ -90,7 +94,11 @@ interface DirectPaySecretFieldProps {
  */
 export function DirectPaySecretField(props: DirectPaySecretFieldProps) {
   const { t } = useTranslation()
+  const [revealed, setRevealed] = useState(false)
   const descriptionId = `${props.id}-description`
+  const placeholder = props.configured
+    ? t('payment.direct.secretPlaceholderConfigured')
+    : t('payment.direct.secretPlaceholder')
 
   return (
     <div className='min-w-0 space-y-2'>
@@ -104,21 +112,47 @@ export function DirectPaySecretField(props: DirectPaySecretFieldProps) {
           />
         ) : null}
       </div>
-      <Textarea
-        id={props.id}
-        rows={4}
-        aria-describedby={descriptionId}
-        autoComplete='new-password'
-        spellCheck={false}
-        className='font-mono text-xs break-all'
-        placeholder={
-          props.configured
-            ? t('payment.direct.secretPlaceholderConfigured')
-            : t('payment.direct.secretPlaceholder')
-        }
-        value={props.value}
-        onChange={(event) => props.onChange(event.target.value)}
-      />
+      {props.masked ? (
+        <div className='relative'>
+          <Input
+            id={props.id}
+            type={revealed ? 'text' : 'password'}
+            aria-describedby={descriptionId}
+            autoComplete='new-password'
+            spellCheck={false}
+            className='pr-10 font-mono text-xs'
+            placeholder={placeholder}
+            value={props.value}
+            onChange={(event) => props.onChange(event.target.value)}
+          />
+          <Button
+            type='button'
+            variant='ghost'
+            size='icon'
+            aria-label={revealed ? t('Hide') : t('Show')}
+            className='text-muted-foreground hover:text-foreground absolute top-1/2 right-1 h-7 w-7 -translate-y-1/2'
+            onClick={() => setRevealed((prev) => !prev)}
+          >
+            {revealed ? (
+              <EyeOff className='h-4 w-4' aria-hidden='true' />
+            ) : (
+              <Eye className='h-4 w-4' aria-hidden='true' />
+            )}
+          </Button>
+        </div>
+      ) : (
+        <Textarea
+          id={props.id}
+          rows={4}
+          aria-describedby={descriptionId}
+          autoComplete='new-password'
+          spellCheck={false}
+          className='font-mono text-xs break-all'
+          placeholder={placeholder}
+          value={props.value}
+          onChange={(event) => props.onChange(event.target.value)}
+        />
+      )}
       <p id={descriptionId} className='text-muted-foreground text-xs'>
         {props.description}
       </p>

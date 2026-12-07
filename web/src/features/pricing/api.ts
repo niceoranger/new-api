@@ -25,7 +25,17 @@ import type { PricingData } from './types'
 // ----------------------------------------------------------------------------
 
 // Get model pricing data
-export async function getPricing(): Promise<PricingData> {
-  const res = await api.get('/api/pricing')
+export async function getPricing(options?: {
+  silentAuth?: boolean
+}): Promise<PricingData> {
+  const res = await api.get(
+    '/api/pricing',
+    options?.silentAuth
+      ? {
+          skipAuthRefresh: true,
+          skipErrorHandler: true,
+        }
+      : undefined
+  )
   return res.data
 }

@@ -35,7 +35,7 @@ func Monitor() {
 // place a deployment is expected to keep writable.
 func writeCPUProfile(now time.Time) error {
 	dir := filepath.Join(*LogDir, "pprof")
-	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
+	if err := os.MkdirAll(dir, 0750); err != nil {
 		return err
 	}
 	f, err := os.Create(filepath.Join(dir, fmt.Sprintf("cpu-%s.pprof", now.Format("20060102150405"))))

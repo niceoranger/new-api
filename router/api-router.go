@@ -15,13 +15,38 @@ import (
 )
 
 func SetApiRouter(router *gin.Engine) {
+	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
+
+	// Payment gateway webhooks share NAT egress IPs across bursts and must not
+	// be throttled by the tight per-IP GlobalAPIRateLimit used for console APIs.
+	webhookRouter := router.Group("/api")
+	webhookRouter.Use(middleware.RouteTag("api"))
+	webhookRouter.Use(middleware.AccessTokenAudit())
+	webhookRouter.Use(middleware.BodyStorageCleanup())
+	webhookRouter.Use(middleware.WebhookRateLimit())
+	{
+		webhookRouter.POST("/stripe/webhook", anonymousRequestBodyLimit, controller.StripeWebhook)
+		webhookRouter.POST("/creem/webhook", anonymousRequestBodyLimit, controller.CreemWebhook)
+		webhookRouter.POST("/waffo/webhook", anonymousRequestBodyLimit, controller.WaffoWebhook)
+		// :env separates test vs prod URLs so the operator can register each
+		// in Pancake's matching webhook slot; handler enforces env match.
+		webhookRouter.POST("/waffo-pancake/webhook/:env", anonymousRequestBodyLimit, controller.WaffoPancakeWebhook)
+		webhookRouter.POST("/user/epay/notify", anonymousRequestBodyLimit, controller.EpayNotify)
+		webhookRouter.GET("/user/epay/notify", controller.EpayNotify)
+		webhookRouter.POST("/user/direct-pay/notify/alipay", anonymousRequestBodyLimit, controller.AlipayDirectNotify)
+		webhookRouter.POST("/user/direct-pay/notify/wechat", anonymousRequestBodyLimit, controller.WechatPayDirectNotify)
+		webhookRouter.POST("/subscription/epay/notify", anonymousRequestBodyLimit, controller.SubscriptionEpayNotify)
+		webhookRouter.GET("/subscription/epay/notify", controller.SubscriptionEpayNotify)
+		webhookRouter.GET("/subscription/epay/return", controller.SubscriptionEpayReturn)
+		webhookRouter.POST("/subscription/epay/return", anonymousRequestBodyLimit, controller.SubscriptionEpayReturn)
+	}
+
 	apiRouter := router.Group("/api")
 	apiRouter.Use(middleware.RouteTag("api"))
 	apiRouter.Use(gzip.Gzip(gzip.DefaultCompression))
 	apiRouter.Use(middleware.AccessTokenAudit())
 	apiRouter.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
-	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
 	{
 		apiRouter.GET("/setup", controller.GetSetup)
 		apiRouter.POST("/setup", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.PostSetup)
@@ -47,7 +72,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/rankings", middleware.HeaderNavModuleAuth("rankings"), controller.GetRankings)
 		apiRouter.GET("/verification", middleware.EmailVerificationRateLimit(), middleware.TurnstileCheck(), controller.SendEmailVerification)
 		apiRouter.GET("/reset_password", middleware.CriticalRateLimit(), middleware.TurnstileCheck(), controller.SendPasswordResetEmail)
-		apiRouter.POST("/user/reset", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.ResetPassword)
+		apiRouter.POST("/user/reset", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.ResetPassword)
 		// OAuth routes - specific routes must come before :provider wildcard
 		apiRouter.POST("/oauth/state", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.TryUserAuth(), anonymousRequestBodyLimit, controller.GenerateOAuthCode)
 		apiRouter.POST("/oauth/email/bind/start", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("account-security"), middleware.EmailVerificationRateLimit(), middleware.DisableCache(), controller.EmailBindStart)
@@ -62,13 +87,6 @@ func SetApiRouter(router *gin.Engine) {
 		// Standard OAuth providers (GitHub, Discord, OIDC, LinuxDO, Telegram) - unified route
 		apiRouter.GET("/oauth/:provider", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.TryUserAuth(), controller.HandleOAuth)
 		apiRouter.GET("/ratio_config", middleware.CriticalRateLimit(), controller.GetRatioConfig)
-
-		apiRouter.POST("/stripe/webhook", anonymousRequestBodyLimit, controller.StripeWebhook)
-		apiRouter.POST("/creem/webhook", anonymousRequestBodyLimit, controller.CreemWebhook)
-		apiRouter.POST("/waffo/webhook", anonymousRequestBodyLimit, controller.WaffoWebhook)
-		// :env separates test vs prod URLs so the operator can register each
-		// in Pancake's matching webhook slot; handler enforces env match.
-		apiRouter.POST("/waffo-pancake/webhook/:env", anonymousRequestBodyLimit, controller.WaffoPancakeWebhook)
 
 		// Universal secure verification routes
 		apiRouter.GET("/verify/methods", middleware.UserAuth(), middleware.DisableCache(), controller.GetVerificationMethods)
@@ -88,10 +106,6 @@ func SetApiRouter(router *gin.Engine) {
 			userRoute.POST("/passkey/login/begin", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.PasskeyLoginBegin)
 			userRoute.POST("/passkey/login/finish", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.PasskeyLoginFinish)
 			//userRoute.POST("/tokenlog", middleware.CriticalRateLimit(), controller.TokenLog)
-			userRoute.POST("/epay/notify", anonymousRequestBodyLimit, controller.EpayNotify)
-			userRoute.GET("/epay/notify", controller.EpayNotify)
-			userRoute.POST("/direct-pay/notify/alipay", anonymousRequestBodyLimit, controller.AlipayDirectNotify)
-			userRoute.POST("/direct-pay/notify/wechat", anonymousRequestBodyLimit, controller.WechatPayDirectNotify)
 			userRoute.GET("/groups", controller.GetUserGroups)
 
 			selfRoute := userRoute.Group("/")
@@ -129,14 +143,14 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.POST("/ticket/:id/reply", middleware.UserCriticalRateLimit("ticket"), controller.ReplySupportTicket)
 				selfRoute.PUT("/ticket/:id/close", controller.CloseSupportTicket)
 				selfRoute.GET("/lottery", controller.GetLotteryStatus)
-				selfRoute.POST("/lottery/draw", middleware.CriticalRateLimit(), middleware.TurnstileCheck(), controller.DrawLottery)
+				selfRoute.POST("/lottery/draw", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("lottery"), middleware.TurnstileCheck(), controller.DrawLottery)
 				selfRoute.POST("/invoice", middleware.UserCriticalRateLimit("invoice"), controller.CreateInvoiceRequest)
 				selfRoute.GET("/invoice", controller.ListInvoiceRequests)
 				selfRoute.GET("/invoice/summary", controller.GetInvoiceSummary)
 				selfRoute.DELETE("/invoice/:id", controller.CancelInvoiceRequest)
 				selfRoute.GET("/topup/info", controller.GetTopUpInfo)
 				selfRoute.GET("/topup/self", controller.GetUserTopUps)
-				selfRoute.POST("/topup", middleware.CriticalRateLimit(), controller.TopUp)
+				selfRoute.POST("/topup", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("topup"), controller.TopUp)
 				selfRoute.POST("/pay", middleware.CriticalRateLimit(), controller.RequestEpay)
 				selfRoute.POST("/amount", controller.RequestAmount)
 				selfRoute.POST("/stripe/pay", middleware.CriticalRateLimit(), controller.RequestStripePay)
@@ -147,7 +161,7 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.POST("/waffo-pancake/amount", controller.RequestWaffoPancakeAmount)
 				selfRoute.POST("/waffo-pancake/pay", middleware.CriticalRateLimit(), controller.RequestWaffoPancakePay)
 				selfRoute.POST("/direct-pay/amount", controller.RequestDirectPayAmount)
-				selfRoute.POST("/direct-pay/pay", middleware.CriticalRateLimit(), controller.RequestDirectPayPay)
+				selfRoute.POST("/direct-pay/pay", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("direct-pay"), controller.RequestDirectPayPay)
 				selfRoute.GET("/direct-pay/order/:trade_no", controller.GetDirectPayOrderStatus)
 				selfRoute.POST("/aff_transfer", middleware.UserCriticalRateLimit("aff-transfer"), controller.TransferAffQuota)
 				selfRoute.PUT("/setting", controller.UpdateUserSetting)
@@ -161,7 +175,7 @@ func SetApiRouter(router *gin.Engine) {
 
 				// Check-in routes
 				selfRoute.GET("/checkin", controller.GetCheckinStatus)
-				selfRoute.POST("/checkin", middleware.TurnstileCheck(), controller.DoCheckin)
+				selfRoute.POST("/checkin", middleware.UserCriticalRateLimit("checkin"), middleware.TurnstileCheck(), controller.DoCheckin)
 
 				// Custom OAuth bindings
 				selfRoute.GET("/oauth/bindings", controller.GetUserOAuthBindings)
@@ -172,14 +186,14 @@ func SetApiRouter(router *gin.Engine) {
 			adminRoute.Use(middleware.AdminAuth())
 			{
 				adminRoute.GET("/", controller.GetAllUsers)
-				adminRoute.GET("/topup", middleware.RequirePermission(authz.TopUpRead), controller.GetAllTopUps)
+				handlePermissionRoute(adminRoute, http.MethodGet, "/topup", authz.TopUpRead, controller.GetAllTopUps)
 				handlePermissionRoute(adminRoute, http.MethodGet, "/ticket-admin", authz.SupportTicketRead, controller.ListAllSupportTickets)
 				handlePermissionRoute(adminRoute, http.MethodPost, "/ticket-admin/:id/reply", authz.SupportTicketWrite, controller.AdminReplySupportTicket)
 				handlePermissionRoute(adminRoute, http.MethodPut, "/ticket-admin/:id/status", authz.SupportTicketWrite, controller.UpdateSupportTicketStatus)
 				handlePermissionRoute(adminRoute, http.MethodGet, "/invoice-admin", authz.InvoiceRead, controller.ListAllInvoiceRequests)
 				handlePermissionRoute(adminRoute, http.MethodPut, "/invoice-admin/:id/status", authz.InvoiceWrite, controller.UpdateInvoiceRequestStatus)
-				adminRoute.POST("/topup/complete", middleware.RequirePermission(authz.TopUpRefund), controller.AdminCompleteTopUp)
-				adminRoute.POST("/topup/refund", middleware.RequirePermission(authz.TopUpRefund), controller.AdminRefundTopUp)
+				handlePermissionRoute(adminRoute, http.MethodPost, "/topup/complete", authz.TopUpRefund, controller.AdminCompleteTopUp)
+				handlePermissionRoute(adminRoute, http.MethodPost, "/topup/refund", authz.TopUpRefund, controller.AdminRefundTopUp)
 				adminRoute.GET("/search", controller.SearchUsers)
 				adminRoute.GET("/:id/oauth/bindings", controller.GetUserOAuthBindingsByAdmin)
 				adminRoute.DELETE("/:id/oauth/bindings/:provider_id", controller.UnbindCustomOAuthByAdmin)
@@ -209,7 +223,7 @@ func SetApiRouter(router *gin.Engine) {
 			subscriptionRoute.POST("/stripe/pay", middleware.CriticalRateLimit(), controller.SubscriptionRequestStripePay)
 			subscriptionRoute.POST("/creem/pay", middleware.CriticalRateLimit(), controller.SubscriptionRequestCreemPay)
 			subscriptionRoute.POST("/waffo-pancake/pay", middleware.CriticalRateLimit(), controller.SubscriptionRequestWaffoPancakePay)
-			subscriptionRoute.POST("/direct-pay/pay", middleware.CriticalRateLimit(), controller.SubscriptionRequestDirectPay)
+			subscriptionRoute.POST("/direct-pay/pay", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("direct-pay"), controller.SubscriptionRequestDirectPay)
 			subscriptionRoute.GET("/direct-pay/order/:trade_no", controller.GetSubscriptionDirectPayOrderStatus)
 		}
 		subscriptionAdminRoute := apiRouter.Group("/subscription/admin")
@@ -230,11 +244,6 @@ func SetApiRouter(router *gin.Engine) {
 			subscriptionAdminRoute.DELETE("/user_subscriptions/:id", controller.AdminDeleteUserSubscription)
 		}
 
-		// Subscription payment callbacks (no auth)
-		apiRouter.POST("/subscription/epay/notify", anonymousRequestBodyLimit, controller.SubscriptionEpayNotify)
-		apiRouter.GET("/subscription/epay/notify", controller.SubscriptionEpayNotify)
-		apiRouter.GET("/subscription/epay/return", controller.SubscriptionEpayReturn)
-		apiRouter.POST("/subscription/epay/return", anonymousRequestBodyLimit, controller.SubscriptionEpayReturn)
 		optionRoute := apiRouter.Group("/option")
 		optionRoute.Use(middleware.RootAuth())
 		{
@@ -253,6 +262,7 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.DELETE("/channel_affinity_cache", controller.ClearChannelAffinityCache)
 			optionRoute.POST("/rest_model_ratio", controller.ResetModelRatio)
 			optionRoute.GET("/waffo-pancake/catalog", controller.ListWaffoPancakeCatalog)
+			optionRoute.POST("/waffo-pancake/catalog", controller.ListWaffoPancakeCatalog)
 			optionRoute.POST("/waffo-pancake/pair", controller.CreateWaffoPancakePair)
 			optionRoute.POST("/waffo-pancake/save", controller.SaveWaffoPancake)
 			optionRoute.POST("/waffo-pancake/subscription-product", controller.CreateWaffoPancakeSubscriptionProduct)

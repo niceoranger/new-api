@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -62,6 +63,11 @@ func PostSetup(c *gin.Context) {
 
 	// If root doesn't exist, validate and create admin account
 	if !rootExists {
+		req.Username = strings.TrimSpace(req.Username)
+		if req.Username == "" {
+			common.ApiErrorT(c, "Username cannot be empty")
+			return
+		}
 		// Validate username length: max 12 characters to align with model.User validation
 		if len(req.Username) > 12 {
 			common.ApiErrorT(c, "Username must be {{max}} characters or fewer", map[string]any{"max": 12})

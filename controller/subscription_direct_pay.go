@@ -60,7 +60,12 @@ func SubscriptionRequestDirectPay(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-		if count >= int64(plan.MaxPurchasePerUser) {
+		pendingCount, err := model.CountPendingSubscriptionOrdersByPlan(userId, plan.Id)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if count+pendingCount >= int64(plan.MaxPurchasePerUser) {
 			common.ApiErrorT(c, "Purchase limit for this plan has been reached")
 			return
 		}
@@ -113,7 +118,7 @@ func SubscriptionRequestDirectPay(c *gin.Context) {
 		Money:     money,
 		ExpiresAt: now.Add(directPayOrderTimeout),
 		NotifyURL: notifyURL,
-		ReturnURL: gateway.returnURL(),
+		ReturnURL: directPayReturnURLWithTradeNo(gateway.returnURL(), tradeNo),
 		ClientIP:  c.ClientIP(),
 		Mobile:    req.IsMobile,
 	})

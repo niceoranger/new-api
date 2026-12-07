@@ -187,6 +187,16 @@ func GlobalAPIRateLimit() func(c *gin.Context) {
 	return defNext
 }
 
+// WebhookRateLimit protects public payment callbacks from floods while keeping
+// a higher burst ceiling than GlobalAPIRateLimit so gateway NAT IPs do not drop
+// legitimate payment or refund webhooks.
+func WebhookRateLimit() func(c *gin.Context) {
+	if common.GlobalApiRateLimitEnable {
+		return rateLimitFactory(600, 60, "WH")
+	}
+	return defNext
+}
+
 func CriticalRateLimit() func(c *gin.Context) {
 	if common.CriticalRateLimitEnable {
 		return rateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "CT")

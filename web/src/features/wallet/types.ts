@@ -75,6 +75,8 @@ export interface DirectPayOrder {
   status: string
   /** ISO time after which the gateway no longer accepts the payment */
   expires_at?: string
+  /** True when resuming status polling after a mobile redirect return */
+  resuming?: boolean
 }
 
 export type DirectPayPayResponse = ApiResponse<DirectPayOrder>

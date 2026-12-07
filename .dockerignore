@@ -3,6 +3,15 @@
 *.md
 .vscode
 .gitignore
+.env
+.env.*
+*.db
+*.db-*
+logs
+data
+upload
+.zcode
+.agents
 Makefile
 docs
 .eslintcache

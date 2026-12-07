@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -41,6 +42,10 @@ func ConfirmPaymentCompliance(c *gin.Context) {
 	}
 	if !req.Confirmed {
 		common.ApiErrorT(c, "Please confirm the compliance statement")
+		return
+	}
+	if !system_setting.HasPublishedLegalDocs() {
+		common.ApiErrorT(c, "Please configure operator legal information and policies before confirming payment compliance")
 		return
 	}
 

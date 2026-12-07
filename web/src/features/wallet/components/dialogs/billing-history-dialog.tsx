@@ -75,6 +75,7 @@ export function BillingHistoryDialog({
     completing,
     refunding,
     isAdmin,
+    canManageOrders,
     handlePageChange,
     handlePageSizeChange,
     handleSearch,
@@ -292,19 +293,21 @@ export function BillingHistoryDialog({
                       ) : null}
 
                       {/* Admin Actions */}
-                      {isAdmin && record.status === 'pending' && (
-                        <div className='mt-4 flex justify-end'>
-                          <Button
-                            size='sm'
-                            variant='outline'
-                            onClick={() => setConfirmTradeNo(record.trade_no)}
-                            disabled={completing}
-                          >
-                            {t('Complete Order')}
-                          </Button>
-                        </div>
-                      )}
-                      {isAdmin && record.status === 'success' && (
+                      {canManageOrders &&
+                        (record.status === 'pending' ||
+                          record.status === 'expired') && (
+                          <div className='mt-4 flex justify-end'>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              onClick={() => setConfirmTradeNo(record.trade_no)}
+                              disabled={completing}
+                            >
+                              {t('Complete Order')}
+                            </Button>
+                          </div>
+                        )}
+                      {canManageOrders && record.status === 'success' && (
                         <div className='mt-4 flex justify-end'>
                           <Button
                             size='sm'

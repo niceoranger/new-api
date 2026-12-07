@@ -32,9 +32,9 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { hasPermission } from '@/lib/admin-permissions'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { ROLE } from '@/lib/roles'
 import { useDebounce } from '@/hooks/use-debounce'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -79,7 +79,8 @@ export function Tickets() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.auth.user)
-  const isAdmin = (user?.role ?? 0) >= ROLE.ADMIN
+  const canReadAllTickets = hasPermission(user, 'support_ticket', 'read')
+  const canManageTickets = hasPermission(user, 'support_ticket', 'write')
   const [scope, setScope] = useState<'mine' | 'all'>('mine')
   const [statusFilter, setStatusFilter] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('')
@@ -93,7 +94,7 @@ export function Tickets() {
   const [content, setContent] = useState('')
   const [reply, setReply] = useState('')
 
-  const showAll = scope === 'all' && isAdmin
+  const showAll = scope === 'all' && canReadAllTickets
   const listQuery = useQuery({
     queryKey: [
       'tickets',
@@ -152,7 +153,7 @@ export function Tickets() {
 
   const sendReply = () => {
     if (openTicketId === null) return Promise.resolve()
-    if (isAdmin && !isOwner) {
+    if (canManageTickets && !isOwner) {
       return adminReplyTicket(openTicketId, reply).then(() => undefined)
     }
     return replyTicket(openTicketId, reply).then(() => undefined)
@@ -170,7 +171,7 @@ export function Tickets() {
   const statusMutation = useMutation({
     mutationFn: (status: string) => {
       if (openTicketId === null) return Promise.resolve()
-      if (!isAdmin && status === 'closed') {
+      if (!canManageTickets && status === 'closed') {
         return closeTicket(openTicketId).then(() => undefined)
       }
       return updateTicketStatus(openTicketId, status).then(() => undefined)
@@ -342,7 +343,7 @@ export function Tickets() {
               </NativeSelectOption>
             ))}
           </NativeSelect>
-          {isAdmin && (
+          {canReadAllTickets && (
             <>
               <Tabs
                 value={scope}
@@ -496,7 +497,7 @@ export function Tickets() {
         footer={
           <div className='flex w-full items-center justify-between gap-2'>
             <div className='flex gap-2'>
-              {(isAdmin || isOwner) && detail && !isClosed && (
+              {(canManageTickets || isOwner) && detail && !isClosed && (
                 <Button
                   variant='outline'
                   size='sm'
@@ -506,7 +507,7 @@ export function Tickets() {
                   {t('tickets.close')}
                 </Button>
               )}
-              {isAdmin && detail && isClosed && (
+              {canManageTickets && detail && isClosed && (
                 <Button
                   variant='outline'
                   size='sm'

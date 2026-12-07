@@ -133,3 +133,57 @@ func TestSessionCookieOriginGuardDoesNotTrustForwardedProtoFromClient(t *testing
 
 	assert.Equal(t, http.StatusForbidden, response.Code)
 }
+
+func TestSessionCookieOriginGuardRejectsHTTPBehindReverseProxyInSecureMode(t *testing.T) {
+	previousSecure := common.SessionCookieSecure
+	previousTrustedURLs := common.SessionCookieTrustedURLs
+	common.SessionCookieSecure = true
+	common.SessionCookieTrustedURLs = nil
+	t.Cleanup(func() {
+		common.SessionCookieSecure = previousSecure
+		common.SessionCookieTrustedURLs = previousTrustedURLs
+	})
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/api/user/auth/refresh", SessionCookieOriginGuard(), func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	})
+	request := httptest.NewRequest(http.MethodPost, "http://panel.example.com/api/user/auth/refresh", nil)
+	request.Host = "panel.example.com"
+	request.Header.Set("Origin", "http://panel.example.com")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+
+	assert.Equal(t, http.StatusForbidden, response.Code)
+}
+
+func TestSecurityHeadersAndCORSBoundaries(t *testing.T) {
+	previousSecure := common.SessionCookieSecure
+	t.Cleanup(func() { common.SessionCookieSecure = previousSecure })
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(SecurityHeaders(), CORS())
+	router.GET("/api/status", func(c *gin.Context) { c.Status(http.StatusOK) })
+	router.GET("/v1/models", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	common.SessionCookieSecure = true
+	reqAPI := httptest.NewRequest(http.MethodGet, "https://panel.example.com/api/status", nil)
+	reqAPI.Header.Set("Origin", "https://evil.example.com")
+	resAPI := httptest.NewRecorder()
+	router.ServeHTTP(resAPI, reqAPI)
+	assert.Equal(t, "nosniff", resAPI.Header().Get("X-Content-Type-Options"))
+	assert.Equal(t, "SAMEORIGIN", resAPI.Header().Get("X-Frame-Options"))
+	assert.Equal(t, "max-age=31536000; includeSubDomains", resAPI.Header().Get("Strict-Transport-Security"))
+	assert.Empty(t, resAPI.Header().Get("Access-Control-Allow-Origin"))
+
+	common.SessionCookieSecure = false
+	reqRelay := httptest.NewRequest(http.MethodGet, "http://panel.example.com/v1/models", nil)
+	reqRelay.Header.Set("Origin", "https://app.example.com")
+	resRelay := httptest.NewRecorder()
+	router.ServeHTTP(resRelay, reqRelay)
+	assert.Empty(t, resRelay.Header().Get("Strict-Transport-Security"))
+	assert.Equal(t, "*", resRelay.Header().Get("Access-Control-Allow-Origin"))
+	assert.Empty(t, resRelay.Header().Get("Access-Control-Allow-Credentials"))
+}

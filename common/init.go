@@ -23,10 +23,8 @@ var (
 )
 
 func printHelp() {
-	fmt.Println("NewAPI(Based OneAPI) " + Version + " - The next-generation LLM gateway and AI asset management system supports multiple languages.")
-	fmt.Println("Original Project: OneAPI by JustSong - https://github.com/songquanpeng/one-api")
-	fmt.Println("Maintainer: QuantumNous - https://github.com/QuantumNous/new-api")
-	fmt.Println("Usage: newapi [--port <port>] [--log-dir <log directory>] [--version] [--help]")
+	fmt.Println(SystemName + " " + Version + " - Unified LLM gateway and AI API management system.")
+	fmt.Println("Usage: api-gateway [--port <port>] [--log-dir <log directory>] [--version] [--help]")
 }
 
 func InitEnv() {
@@ -67,8 +65,10 @@ func InitEnv() {
 	}
 	if cs := os.Getenv("CRYPTO_SECRET"); cs != "" {
 		CryptoSecret = cs
+		CryptoSecretConfigured = true
 	} else {
 		CryptoSecret = SessionSecret
+		CryptoSecretConfigured = os.Getenv("SESSION_SECRET") != ""
 	}
 	if err := InitSessionCookieSettings(); err != nil {
 		log.Fatal(err)
@@ -84,7 +84,7 @@ func InitEnv() {
 			log.Fatal(err)
 		}
 		if _, err := os.Stat(*LogDir); os.IsNotExist(err) {
-			err = os.Mkdir(*LogDir, 0777)
+			err = os.MkdirAll(*LogDir, 0750)
 			if err != nil {
 				log.Fatal(err)
 			}

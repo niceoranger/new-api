@@ -16,6 +16,7 @@ type LegalSettings struct {
 	OperatorName  string `json:"operator_name"`
 	ContactEmail  string `json:"contact_email"`
 	ICPLicense    string `json:"icp_license"`
+	PSBLicense    string `json:"psb_license"`
 	LicenseNotice string `json:"license_notice"`
 }
 
@@ -136,6 +137,7 @@ var defaultLegalSettings = LegalSettings{
 	OperatorName:  "",
 	ContactEmail:  "",
 	ICPLicense:    "",
+	PSBLicense:    "",
 	LicenseNotice: "",
 }
 
@@ -163,27 +165,53 @@ func EffectiveRefundPolicy() string {
 	return resolveLegalText(defaultLegalSettings.RefundPolicy)
 }
 
+// HasPublishedLegalDocs reports whether all three core legal documents resolve
+// to publishable text (with required placeholders replaced or customized).
+func HasPublishedLegalDocs() bool {
+	return EffectiveUserAgreement() != "" && EffectivePrivacyPolicy() != "" && EffectiveRefundPolicy() != ""
+}
+
 func resolveLegalText(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return ""
 	}
-	replacements := []struct {
+	required := []struct {
 		placeholder string
 		value       string
 	}{
 		{"【运营主体】", defaultLegalSettings.OperatorName},
 		{"【联系邮箱】", defaultLegalSettings.ContactEmail},
-		{"【ICP备案号】", defaultLegalSettings.ICPLicense},
 	}
-	for _, replacement := range replacements {
+	for _, replacement := range required {
 		if !strings.Contains(text, replacement.placeholder) {
 			continue
 		}
-		if strings.TrimSpace(replacement.value) == "" {
+		val := strings.TrimSpace(replacement.value)
+		if val == "" {
 			return ""
 		}
-		text = strings.ReplaceAll(text, replacement.placeholder, strings.TrimSpace(replacement.value))
+		text = strings.ReplaceAll(text, replacement.placeholder, val)
+	}
+	// ICP filing is China-specific; overseas deployments leave ICPLicense empty,
+	// so strip lines containing the optional placeholder instead of withholding
+	// the entire legal document.
+	const icpPlaceholder = "【ICP备案号】"
+	if strings.Contains(text, icpPlaceholder) {
+		icp := strings.TrimSpace(defaultLegalSettings.ICPLicense)
+		if icp != "" {
+			text = strings.ReplaceAll(text, icpPlaceholder, icp)
+		} else {
+			lines := strings.Split(text, "\n")
+			kept := make([]string, 0, len(lines))
+			for _, line := range lines {
+				if strings.Contains(line, icpPlaceholder) {
+					continue
+				}
+				kept = append(kept, line)
+			}
+			text = strings.TrimSpace(strings.Join(kept, "\n"))
+		}
 	}
 	return text
 }

@@ -29,11 +29,12 @@ import {
 } from '@/components/ui/accordion'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { DEFAULT_DOCS_URL, HOME_CONTAINER } from '../../constants'
 import { SectionHeading } from '../section-heading'
 
-type FaqLinkTarget = 'pricing' | 'integration' | 'docs'
+type FaqLinkTarget = 'pricing' | 'pricingSection' | 'integration' | 'docs'
 
 interface FaqLink {
   target: FaqLinkTarget
@@ -72,7 +73,7 @@ const FAQ_ITEMS: FaqItem[] = [
     id: 'plan',
     questionKey: 'home.faq.q6',
     answerKey: 'home.faq.a6',
-    link: { target: 'pricing', labelKey: 'home.faq.viewPlans' },
+    link: { target: 'pricingSection', labelKey: 'home.faq.viewPlans' },
   },
 ]
 
@@ -89,6 +90,15 @@ function FaqAnswerLink(props: { link: FaqLink; docsUrl: string }) {
   if (props.link.target === 'integration') {
     return (
       <a href='#integration' className={className}>
+        <span>{label}</span>
+        {arrow}
+      </a>
+    )
+  }
+
+  if (props.link.target === 'pricingSection') {
+    return (
+      <a href='#pricing' className={className}>
         <span>{label}</span>
         {arrow}
       </a>
@@ -158,10 +168,11 @@ export function FAQ() {
   const { t } = useTranslation()
   const { status } = useStatus()
   const { systemName } = useSystemConfig()
+  const isAuthenticated = useAuthStore((s) => Boolean(s.auth.user))
   const docsUrl = (status?.docs_link as string | undefined) || DEFAULT_DOCS_URL
   // Questions and answers name the deployment; answers show its own base URL
   const values = { name: systemName, baseUrl: window.location.origin }
-  const isExternalDocs = docsUrl.startsWith('http')
+  const supportTarget = isAuthenticated ? '/tickets' : '/about'
   const supportLinkClassName =
     'text-primary inline-flex shrink-0 items-center gap-1 text-[13px] font-medium transition-opacity hover:opacity-80'
 
@@ -171,27 +182,15 @@ export function FAQ() {
         <AnimateInView animation='fade-up'>
           <SectionHeading
             index='05'
-            label='FAQ'
+            label={t('home.section.faq')}
             title={t('home.faq.title')}
             description={<p>{t('home.faq.subtitle')}</p>}
             className='mb-4'
             aside={
-              isExternalDocs ? (
-                <a
-                  href={docsUrl}
-                  target='_blank'
-                  rel='noopener noreferrer'
-                  className={supportLinkClassName}
-                >
-                  <span>{t('home.faq.support')}</span>
-                  <ArrowRight className='size-4' aria-hidden='true' />
-                </a>
-              ) : (
-                <Link to={docsUrl} className={supportLinkClassName}>
-                  <span>{t('home.faq.support')}</span>
-                  <ArrowRight className='size-4' aria-hidden='true' />
-                </Link>
-              )
+              <Link to={supportTarget} className={supportLinkClassName}>
+                <span>{t('home.faq.support')}</span>
+                <ArrowRight className='size-4' aria-hidden='true' />
+              </Link>
             }
           />
         </AnimateInView>

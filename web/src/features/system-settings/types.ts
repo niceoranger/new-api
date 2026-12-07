@@ -156,6 +156,7 @@ export type SiteSettings = {
   'legal.operator_name': string
   'legal.contact_email': string
   'legal.icp_license': string
+  'legal.psb_license': string
   'legal.license_notice': string
   HeaderNavModules: string
   SidebarModulesAdmin: string

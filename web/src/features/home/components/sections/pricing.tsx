@@ -106,7 +106,7 @@ export function Pricing() {
         <AnimateInView animation='fade-up'>
           <SectionHeading
             index='04'
-            label='Pricing'
+            label={t('home.section.pricing')}
             title={
               plans.length > 0
                 ? t('home.pricing.title', { count: plans.length })

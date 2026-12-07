@@ -20,10 +20,13 @@ package controller
 
 import (
 	"fmt"
+	"html"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 
 	"github.com/QuantumNous/new-api/common"
@@ -91,7 +94,7 @@ func CreateSupportTicket(c *gin.Context) {
 	}
 	service.NotifyTicketAdmins(func(_ string) (string, string) {
 		return "New support ticket", fmt.Sprintf(
-			"User %d opened ticket #%d: %s", ticket.UserId, ticket.Id, ticket.Title,
+			"User %d opened ticket #%d: %s", ticket.UserId, ticket.Id, html.EscapeString(ticket.Title),
 		)
 	})
 	common.ApiSuccess(c, ticket)
@@ -129,11 +132,21 @@ func GetSupportTicket(c *gin.Context) {
 		return
 	}
 	userId := c.GetInt("id")
-	// Operators need the ticket-read permission to open someone else's ticket;
+	// Operators need the ticket-read permission (and matching PAT scope when
+	// authenticating with an access token) to open someone else's ticket;
 	// being an administrator alone is not enough.
-	if ticket.UserId != userId && (!isAdminContext(c) || !authz.Can(userId, c.GetInt("role"), authz.SupportTicketRead)) {
-		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Permission denied"))
-		return
+	if ticket.UserId != userId {
+		hasAccess := isAdminContext(c) && authz.Can(userId, c.GetInt("role"), authz.SupportTicketRead)
+		if hasAccess && c.GetBool("use_access_token") {
+			hasAccess = slices.Contains(
+				c.GetStringSlice("access_token_scopes"),
+				service.AccessTokenScopeOf(authz.SupportTicketRead),
+			)
+		}
+		if !hasAccess {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Permission denied"))
+			return
+		}
 	}
 	messages, err := model.ListSupportTicketMessages(ticketId)
 	if err != nil {
@@ -197,7 +210,7 @@ func handleTicketReply(c *gin.Context, isAdmin bool) {
 	} else {
 		service.NotifyTicketAdmins(func(_ string) (string, string) {
 			return "New support ticket reply", fmt.Sprintf(
-				"User %d replied to ticket #%d: %s", ticket.UserId, ticket.Id, ticket.Title,
+				"User %d replied to ticket #%d: %s", ticket.UserId, ticket.Id, html.EscapeString(ticket.Title),
 			)
 		})
 	}
@@ -254,7 +267,7 @@ func UpdateSupportTicketStatus(c *gin.Context) {
 	}
 	if ticket, err := model.GetSupportTicket(ticketId); err == nil && ticket != nil {
 		notifyTicketOwner(ticket, "Support ticket updated", fmt.Sprintf(
-			"Ticket #%d status changed to %s.", ticket.Id, ticket.Status,
+			"Ticket #%d status changed to %s.", ticket.Id, html.EscapeString(ticket.Status),
 		))
 		recordManageAuditFor(c, ticket.UserId, "support_ticket.admin_status", map[string]any{
 			"ticket_id": ticket.Id,
@@ -273,9 +286,15 @@ func notifyTicketOwner(ticket *model.SupportTicket, title, content string) {
 		return
 	}
 	userSetting, _ := model.GetUserSetting(user.Id, false)
-	if notifyErr := service.NotifyUser(user.Id, user.Email, userSetting, dto.NewNotify(dto.NotifyTypeTicketUpdate, title, content, nil)); notifyErr != nil {
-		common.SysLog(common.LogText("failed to notify user %d about ticket update: %s", user.Id, notifyErr.Error()))
+	if strings.TrimSpace(user.Email) == "" && strings.TrimSpace(userSetting.NotificationEmail) == "" && strings.TrimSpace(userSetting.WebhookUrl) == "" && strings.TrimSpace(userSetting.BarkUrl) == "" && strings.TrimSpace(userSetting.GotifyUrl) == "" {
+		return
 	}
+	uid, email := user.Id, user.Email
+	gopool.Go(func() {
+		if notifyErr := service.NotifyUser(uid, email, userSetting, dto.NewNotify(dto.NotifyTypeTicketUpdate, title, content, nil)); notifyErr != nil {
+			common.SysLog(common.LogText("failed to notify user %d about ticket update: %s", uid, notifyErr.Error()))
+		}
+	})
 }
 
 func isAdminContext(c *gin.Context) bool {

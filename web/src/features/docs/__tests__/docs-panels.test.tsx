@@ -26,7 +26,7 @@ import enTranslations from '@/i18n/locales/en.json'
 
 import { FaqPanel } from '../components/faq-panel'
 import { GuidePanel } from '../components/guide-panel'
-import { buildGuides } from '../content'
+import { buildGuides, getFaqItems } from '../content'
 
 const BASE = 'https://api.example.com'
 
@@ -107,14 +107,15 @@ test('FAQ search and category filters narrow the list and can end up empty', asy
   const user = userEvent.setup()
   render(<FaqPanel />)
 
-  // The FAQ body copy is Chinese, so the questions are matched as written
   expect(screen.getByRole('button', { name: /429 \/ 5xx/ })).toBeVisible()
-  expect(screen.getByRole('button', { name: /提示余额不足/ })).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: /insufficient balance/i })
+  ).toBeVisible()
 
   const search = screen.getByRole('textbox', { name: 'Search questions' })
   await user.type(search, '429')
   expect(
-    screen.queryByRole('button', { name: /提示余额不足/ })
+    screen.queryByRole('button', { name: /insufficient balance/i })
   ).not.toBeInTheDocument()
 
   await user.type(search, 'zzz-no-match')
@@ -125,5 +126,14 @@ test('FAQ search and category filters narrow the list and can end up empty', asy
   expect(
     screen.queryByRole('button', { name: /429 \/ 5xx/ })
   ).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: /提示余额不足/ })).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: /insufficient balance/i })
+  ).toBeVisible()
+
+  // Chinese locales continue to receive the Chinese guides and FAQ copy
+  expect(getFaqItems('zhCN').some((item) => item.q.includes('提示余额不足'))).toBe(true)
+  expect(
+    buildGuides({ base: BASE, model: 'demo-model', site: 'Acme', locale: 'zhCN' })[0]
+      ?.intro
+  ).toContain('本站原生支持')
 })

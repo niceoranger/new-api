@@ -36,6 +36,7 @@ function OperatorInfoCard(props: { info?: LegalInfo }) {
   const operator = props.info?.operator_name?.trim() ?? ''
   const contact = props.info?.contact_email?.trim() ?? ''
   const icp = props.info?.icp_license?.trim() ?? ''
+  const psb = props.info?.psb_license?.trim() ?? ''
   const licenseNotice = props.info?.license_notice?.trim() ?? ''
 
   return (
@@ -49,8 +50,20 @@ function OperatorInfoCard(props: { info?: LegalInfo }) {
           <span>{operator || t('Not configured')}</span>
           <span className='text-muted-foreground'>{t('Contact')}</span>
           <span>{contact || t('Not configured')}</span>
-          <span className='text-muted-foreground'>{t('ICP License')}</span>
-          <span>{icp || t('Not configured')}</span>
+          {icp && (
+            <>
+              <span className='text-muted-foreground'>{t('ICP License')}</span>
+              <span>{icp}</span>
+            </>
+          )}
+          {psb && (
+            <>
+              <span className='text-muted-foreground'>
+                {t('Public Security Filing')}
+              </span>
+              <span>{psb}</span>
+            </>
+          )}
         </div>
         {licenseNotice && (
           <div className='border-border/60 space-y-1 border-t pt-3'>
@@ -65,75 +78,13 @@ function OperatorInfoCard(props: { info?: LegalInfo }) {
   )
 }
 
-// ComplianceNotice carries the operator identity, AGPL attribution and legal
-// links. It is rendered for every about page variant, including one with
-// custom content.
+// ComplianceNotice renders site-specific legal links beneath the operator
+// information card on every about page variant.
 function ComplianceNotice(props: { info?: LegalInfo }) {
   const { t } = useTranslation()
-  const currentYear = new Date().getFullYear()
 
   return (
     <div className='space-y-4 text-sm'>
-      <p>
-        {t('New API Project Repository:')}{' '}
-        <a
-          href='https://github.com/QuantumNous/new-api'
-          target='_blank'
-          rel='noopener noreferrer'
-          className='text-primary hover:underline'
-        >
-          {t('https://github.com/QuantumNous/new-api')}
-        </a>
-      </p>
-      <p className='text-muted-foreground'>
-        <a
-          href='https://github.com/QuantumNous/new-api'
-          target='_blank'
-          rel='noopener noreferrer'
-          className='text-primary hover:underline'
-        >
-          {t('NewAPI')}
-        </a>{' '}
-        © {currentYear}{' '}
-        <a
-          href='https://github.com/QuantumNous'
-          target='_blank'
-          rel='noopener noreferrer'
-          className='text-primary hover:underline'
-        >
-          {t('QuantumNous')}
-        </a>{' '}
-        {t('| Based on')}{' '}
-        <a
-          href='https://github.com/songquanpeng/one-api'
-          target='_blank'
-          rel='noopener noreferrer'
-          className='text-primary hover:underline'
-        >
-          {t('One API')}
-        </a>{' '}
-        © 2023{' '}
-        <a
-          href='https://github.com/songquanpeng'
-          target='_blank'
-          rel='noopener noreferrer'
-          className='text-primary hover:underline'
-        >
-          {t('JustSong')}
-        </a>
-      </p>
-      <p className='text-muted-foreground'>
-        {t('This project must be used in compliance with the')}{' '}
-        <a
-          href='https://github.com/QuantumNous/new-api/blob/main/LICENSE'
-          target='_blank'
-          rel='noopener noreferrer'
-          className='text-primary hover:underline'
-        >
-          {t('AGPL v3.0 License')}
-        </a>
-        .
-      </p>
       <div className='flex flex-wrap gap-x-4 gap-y-2'>
         <Link to='/user-agreement' className='text-primary hover:underline'>
           {t('User Agreement')}

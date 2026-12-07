@@ -50,8 +50,8 @@ func getAlipayDirectClient() *alipay.Client {
 		ps.AlipayAppCert, ps.AlipayPublicCert, ps.AlipayRootCert,
 		strconv.FormatBool(ps.AlipaySandbox),
 	}, "\x00")
-	directPayClientMu.Lock()
-	defer directPayClientMu.Unlock()
+	alipayDirectClientMu.Lock()
+	defer alipayDirectClientMu.Unlock()
 	if alipayDirectClient != nil && alipayDirectClientKey == key {
 		return alipayDirectClient
 	}
@@ -102,9 +102,11 @@ func verifyAlipayDirectSyncSign(signData, sign string) error {
 }
 
 // verifyAlipayDirectNotify checks a notification signature with the material of
-// the configured key mode. Certificate mode also requires the certificate
-// serial numbers in the notification to be the configured ones, so a payload
-// signed under another certificate cannot pose as this app's Alipay certificate.
+// the configured key mode. In certificate mode Alipay's standard async
+// notifications omit app_cert_sn (an outbound request field) and may omit
+// alipay_cert_sn; when either serial is present it must match the configured
+// certificate, and VerifySignWithCert cryptographically binds the signature to
+// the configured Alipay public key certificate.
 func verifyAlipayDirectNotify(notify gopay.BodyMap) bool {
 	ps := operation_setting.SnapshotPaymentSetting()
 	var (
@@ -113,7 +115,13 @@ func verifyAlipayDirectNotify(notify gopay.BodyMap) bool {
 	)
 	if alipayDirectCertMode(&ps) {
 		client := getAlipayDirectClient()
-		if client == nil || notify.GetString("app_cert_sn") != client.AppCertSN || notify.GetString("alipay_cert_sn") != client.AliPayPublicCertSN {
+		if client == nil {
+			return false
+		}
+		if appSN := strings.TrimSpace(notify.GetString("app_cert_sn")); appSN != "" && appSN != client.AppCertSN {
+			return false
+		}
+		if alipaySN := strings.TrimSpace(notify.GetString("alipay_cert_sn")); alipaySN != "" && alipaySN != client.AliPayPublicCertSN {
 			return false
 		}
 		ok, err = alipay.VerifySignWithCert([]byte(ps.AlipayPublicCert), notify)
@@ -338,15 +346,12 @@ func applyAlipayRefundNotify(ctx context.Context, tradeNo string, notify gopay.B
 	if err != nil || !reported.IsPositive() {
 		return true
 	}
-	if strings.HasPrefix(tradeNo, "SUBUSR") {
-		// A subscription order does not credit the wallet, so there is no quota
-		// to take back. Record the event and accept the notification.
-		logger.LogWarn(ctx, common.LogText("Alipay subscription refund reported trade_no=%s refund_fee=%s", tradeNo, notify.GetString("refund_fee")))
-		return true
-	}
 	refundNo := strings.TrimSpace(notify.GetString("out_biz_no"))
 	if refundNo == "" {
 		refundNo = "alipay:" + tradeNo + ":" + reported.StringFixed(2)
+	}
+	if strings.HasPrefix(tradeNo, "SUBUSR") {
+		return applyGatewaySubscriptionRefundNotification(ctx, model.PaymentProviderAlipay, tradeNo, refundNo, reported, true, "Alipay refund")
 	}
 	return applyGatewayRefundNotification(ctx, model.PaymentProviderAlipay, tradeNo, refundNo, reported, true, "Alipay refund")
 }

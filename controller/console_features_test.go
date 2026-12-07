@@ -6,14 +6,18 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -37,6 +41,7 @@ func setupConsoleFeaturesTestEnv(t *testing.T) (user, otherUser, admin *model.Us
 	require.NoError(t, db.AutoMigrate(
 		&model.User{},
 		&model.TopUp{},
+		&model.TopUpRefund{},
 		&model.Log{},
 		&model.LotteryRecord{},
 		&model.InvoiceRequest{},
@@ -435,4 +440,141 @@ func TestConsoleFeaturesChannelAndModelHealth(t *testing.T) {
 	assert.Equal(t, float64(3000), byModel["gpt-4o"].AvgLatencyMs)
 	assert.Equal(t, float64(0), byModel["claude-broken"].AvgLatencySeconds)
 	assert.Equal(t, float64(0), byModel["claude-broken"].AvgLatencyMs)
+}
+
+func TestSecurityBatch2Hardening(t *testing.T) {
+	user, _, admin, cleanup := setupConsoleFeaturesTestEnv(t)
+	defer cleanup()
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.TwoFA{}, &model.CasbinRule{}, &model.AuthzRole{}))
+	prevMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	t.Cleanup(func() { common.IsMasterNode = prevMaster })
+	require.NoError(t, authz.Init(model.DB))
+	common.OptionMapRWMutex.Lock()
+	prevOptionMap := common.OptionMap
+	common.OptionMap = map[string]string{}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = prevOptionMap
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	// 1. PAT scope check on GET /api/user/ticket/:id prevents reading other users'
+	// tickets when the admin PAT lacks support_ticket:read.
+	ticket := &model.SupportTicket{UserId: user.Id, Title: "Private billing question", Category: "billing", Status: model.TicketStatusOpen}
+	require.NoError(t, model.CreateSupportTicket(ticket, "Please check invoice"))
+	ticketIDStr := strconv.Itoa(ticket.Id)
+
+	wNoScope := httptest.NewRecorder()
+	cNoScope, _ := gin.CreateTestContext(wNoScope)
+	cNoScope.Request = httptest.NewRequest(http.MethodGet, "/api/user/ticket/"+ticketIDStr, nil)
+	cNoScope.Params = gin.Params{{Key: "id", Value: ticketIDStr}}
+	cNoScope.Set("id", admin.Id)
+	cNoScope.Set("role", admin.Role)
+	cNoScope.Set("use_access_token", true)
+	cNoScope.Set("access_token_scopes", []string{"wallet:read"})
+	GetSupportTicket(cNoScope)
+	assert.Equal(t, http.StatusForbidden, wNoScope.Code)
+
+	wWithScope := httptest.NewRecorder()
+	cWithScope, _ := gin.CreateTestContext(wWithScope)
+	cWithScope.Request = httptest.NewRequest(http.MethodGet, "/api/user/ticket/"+ticketIDStr, nil)
+	cWithScope.Params = gin.Params{{Key: "id", Value: ticketIDStr}}
+	cWithScope.Set("id", admin.Id)
+	cWithScope.Set("role", admin.Role)
+	cWithScope.Set("use_access_token", true)
+	cWithScope.Set("access_token_scopes", []string{"support_ticket:read"})
+	GetSupportTicket(cWithScope)
+	assert.Equal(t, http.StatusOK, wWithScope.Code)
+
+	// 2. GET /api/option/waffo-pancake/catalog rejects private_key in URL query.
+	wLeak := httptest.NewRecorder()
+	cLeak, _ := gin.CreateTestContext(wLeak)
+	cLeak.Request = httptest.NewRequest(http.MethodGet, "/api/option/waffo-pancake/catalog?merchant_id=m1&private_key=secret-key", nil)
+	ListWaffoPancakeCatalog(cLeak)
+	assert.Contains(t, wLeak.Body.String(), `"message":"error"`)
+	assert.Equal(t, "no-store", wLeak.Header().Get("Cache-Control"))
+
+	// 3. Overseas legal documents publish when ICPLicense is empty, and
+	// ConfirmPaymentCompliance requires published legal docs first.
+	legal := system_setting.GetLegalSettings()
+	prevLegal := *legal
+	t.Cleanup(func() { *legal = prevLegal })
+	legal.OperatorName = ""
+	legal.ContactEmail = ""
+	legal.ICPLicense = ""
+	assert.False(t, system_setting.HasPublishedLegalDocs())
+
+	wCompBlocked := doJSONRequest(t, ConfirmPaymentCompliance, http.MethodPost, "/api/option/payment_compliance", admin, nil, map[string]any{"confirmed": true})
+	assert.Contains(t, wCompBlocked.Body.String(), `"success":false`)
+
+	legal.OperatorName = "Global AI Corp"
+	legal.ContactEmail = "support@globalai.example"
+	legal.ICPLicense = ""
+	assert.True(t, system_setting.HasPublishedLegalDocs())
+	assert.Contains(t, system_setting.EffectiveUserAgreement(), "Global AI Corp")
+	assert.NotContains(t, system_setting.EffectiveUserAgreement(), "【ICP备案号】")
+
+	// 4. Sensitive options are encrypted at rest in DB and decrypted on load.
+	prevConfigured := common.CryptoSecretConfigured
+	prevSecret := common.CryptoSecret
+	common.CryptoSecretConfigured = true
+	common.CryptoSecret = "test-at-rest-encryption-secret"
+	t.Cleanup(func() {
+		common.CryptoSecretConfigured = prevConfigured
+		common.CryptoSecret = prevSecret
+	})
+	require.NoError(t, model.UpdateOption("EpayKey", "epay-super-secret"))
+	var storedOpt model.Option
+	require.NoError(t, model.DB.Where("`key` = ?", "EpayKey").First(&storedOpt).Error)
+	assert.NotEqual(t, "epay-super-secret", storedOpt.Value)
+	assert.True(t, strings.HasPrefix(storedOpt.Value, "enc:v1:"))
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap["EpayKey"] = ""
+	common.OptionMapRWMutex.Unlock()
+	require.NoError(t, model.LoadOptionsFromDatabase())
+	common.OptionMapRWMutex.RLock()
+	loadedEpayKey := common.OptionMap["EpayKey"]
+	common.OptionMapRWMutex.RUnlock()
+	assert.Equal(t, "epay-super-secret", loadedEpayKey)
+
+	// 5. TwoFA.ValidateTOTPAndUpdateUsage rejects replay within the same step.
+	key, err := common.GenerateTOTPSecret(user.Username)
+	require.NoError(t, err)
+	twoFA := &model.TwoFA{UserId: user.Id, Secret: key.Secret(), IsEnabled: true}
+	require.NoError(t, model.DB.Create(twoFA).Error)
+	code, err := totp.GenerateCode(key.Secret(), time.Now())
+	require.NoError(t, err)
+	ok, err := twoFA.ValidateTOTPAndUpdateUsage(code)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	okReplay, err := twoFA.ValidateTOTPAndUpdateUsage(code)
+	require.NoError(t, err)
+	assert.False(t, okReplay, "replaying the same 30s TOTP code must be rejected")
+
+	// 6. Batch 3: health endpoints, case-insensitive substring ticket search,
+	// and subscription plan duration validation.
+	wHealth := httptest.NewRecorder()
+	cHealth, _ := gin.CreateTestContext(wHealth)
+	cHealth.Request = httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	Healthz(cHealth)
+	assert.Equal(t, http.StatusOK, wHealth.Code)
+
+	wReady := httptest.NewRecorder()
+	cReady, _ := gin.CreateTestContext(wReady)
+	cReady.Request = httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	Readyz(cReady)
+	assert.Equal(t, http.StatusOK, wReady.Code)
+
+	tickets, total, err := model.ListUserSupportTickets(user.Id, &common.PageInfo{Page: 1, PageSize: 10}, model.SupportTicketFilter{Keyword: "INVOICE"})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, tickets, 1)
+	assert.Equal(t, ticket.Id, tickets[0].Id)
+
+	assert.Error(t, validateSubscriptionPlanDuration("bogus", 0))
+	assert.Error(t, validateSubscriptionPlanDuration(model.SubscriptionDurationCustom, 0))
+	assert.NoError(t, validateSubscriptionPlanDuration(model.SubscriptionDurationCustom, 3600))
+	assert.NoError(t, validateSubscriptionPlanDuration(model.SubscriptionDurationMonth, 0))
 }

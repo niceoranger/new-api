@@ -42,16 +42,16 @@ interface HeroProps {
 }
 
 interface HeroMetric {
-  /** Fixed figure; omitted for the plan count, which follows the published groups */
-  value?: string
+  /** Fixed i18n key; omitted for the plan count, which follows the published groups */
+  valueKey?: string
   labelKey: string
 }
 
 const HERO_METRICS: HeroMetric[] = [
   { labelKey: 'home.metric.plansLabel' },
-  { value: HERO_CLAIMS.stability, labelKey: 'home.metric.stability' },
-  { value: HERO_CLAIMS.routingLatency, labelKey: 'home.metric.routing' },
-  { value: HERO_CLAIMS.models, labelKey: 'home.metric.chatgpt' },
+  { valueKey: HERO_CLAIMS.stability, labelKey: 'home.metric.stability' },
+  { valueKey: HERO_CLAIMS.routingLatency, labelKey: 'home.metric.routing' },
+  { valueKey: HERO_CLAIMS.models, labelKey: 'home.metric.chatgpt' },
 ]
 
 const PROOF_ICONS = [ShieldCheck, Waypoints, Plug] as const
@@ -291,22 +291,27 @@ export function Hero(props: HeroProps) {
       <div className={cn(HOME_CONTAINER, 'relative z-10')}>
         <AnimateInView animation='fade-up'>
           <div className='grid grid-cols-2 border-t md:grid-cols-4 lg:grid-cols-[1fr_1fr_1fr_1.18fr] lg:divide-x'>
-            {HERO_METRICS.map((metric) => (
-              <div
-                key={metric.labelKey}
-                className='flex flex-col items-center gap-0.5 py-5 text-center lg:py-6'
-              >
-                <strong className='text-foreground text-[20px] leading-tight font-bold md:text-[25px] lg:text-[22px]'>
-                  {metric.value ??
-                    (planCount > 0
-                      ? t('home.metric.plansValue', { count: planCount })
-                      : '—')}
-                </strong>
-                <span className='text-muted-foreground text-[11.5px] md:text-xs'>
-                  {t(metric.labelKey)}
-                </span>
-              </div>
-            ))}
+            {HERO_METRICS.map((metric) => {
+              let displayValue = '—'
+              if (metric.valueKey) {
+                displayValue = t(metric.valueKey)
+              } else if (planCount > 0) {
+                displayValue = t('home.metric.plansValue', { count: planCount })
+              }
+              return (
+                <div
+                  key={metric.labelKey}
+                  className='flex flex-col items-center gap-0.5 py-5 text-center lg:py-6'
+                >
+                  <strong className='text-foreground text-[20px] leading-tight font-bold md:text-[25px] lg:text-[22px]'>
+                    {displayValue}
+                  </strong>
+                  <span className='text-muted-foreground text-[11.5px] md:text-xs'>
+                    {t(metric.labelKey)}
+                  </span>
+                </div>
+              )
+            })}
           </div>
         </AnimateInView>
       </div>

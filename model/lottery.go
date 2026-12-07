@@ -19,8 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 package model
 
 import (
+	"crypto/rand"
 	"errors"
-	"math/rand"
+	"math/big"
 	"strings"
 	"time"
 
@@ -60,7 +61,7 @@ var (
 // GetLotteryPrizes returns the configured prize table, or the built-in table
 // when the administrator has not configured one.
 func GetLotteryPrizes() []LotteryPrize {
-	configured := operation_setting.GetLotterySetting().Prizes
+	configured := operation_setting.SnapshotLotterySetting().Prizes
 	if len(configured) == 0 {
 		return DefaultLotteryPrizes
 	}
@@ -76,7 +77,7 @@ func GetLotteryPrizes() []LotteryPrize {
 }
 
 func lotteryLocation() *time.Location {
-	name := strings.TrimSpace(operation_setting.GetLotterySetting().Timezone)
+	name := strings.TrimSpace(operation_setting.SnapshotLotterySetting().Timezone)
 	if name == "" {
 		name = "Asia/Shanghai"
 	}
@@ -141,7 +142,7 @@ func DrawLottery(userId int) (*LotteryRecord, error) {
 	}
 
 	prize := pickLotteryPrize(GetLotteryPrizes())
-	budget := operation_setting.GetLotterySetting().DailyBudgetQuota
+	budget := operation_setting.SnapshotLotterySetting().DailyBudgetQuota
 
 	record := &LotteryRecord{
 		UserId:     userId,
@@ -227,7 +228,11 @@ func pickLotteryPrize(prizes []LotteryPrize) LotteryPrize {
 	if total <= 0 {
 		return LotteryPrize{Label: "lottery.prize.thanks", Quota: 0}
 	}
-	roll := rand.Intn(total)
+	nBig, err := rand.Int(rand.Reader, big.NewInt(int64(total)))
+	if err != nil {
+		return LotteryPrize{Label: "lottery.prize.thanks", Quota: 0}
+	}
+	roll := int(nBig.Int64())
 	for _, prize := range prizes {
 		if prize.Weight <= 0 {
 			continue

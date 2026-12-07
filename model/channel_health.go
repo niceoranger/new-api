@@ -63,7 +63,8 @@ func ResetHealthCaches() {
 // sweepHealthCachesLocked drops expired entries so a per-user cache cannot grow
 // without bound on a long-running process. Callers must hold the write lock.
 func sweepHealthCachesLocked(now time.Time) {
-	if len(modelHealthCache) < 1024 && now.Sub(healthCacheLastSweep) < time.Minute {
+	const maxModelHealthCacheEntries = 4096
+	if now.Sub(healthCacheLastSweep) < time.Minute && len(modelHealthCache) < maxModelHealthCacheEntries {
 		return
 	}
 	healthCacheLastSweep = now
@@ -76,6 +77,9 @@ func sweepHealthCachesLocked(now time.Time) {
 		if now.After(entry.expiresAt) {
 			delete(modelHealthCache, key)
 		}
+	}
+	if len(modelHealthCache) > maxModelHealthCacheEntries {
+		clear(modelHealthCache)
 	}
 }
 
@@ -117,18 +121,32 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 		return nil, err
 	}
 	if len(channelIds) == 0 {
+		healthCacheMu.Lock()
+		channelHealthCache[group] = cachedChannelHealth{
+			expiresAt: now.Add(channelHealthCacheTTL),
+			items:     []ChannelHealth{},
+		}
+		sweepHealthCachesLocked(now)
+		healthCacheMu.Unlock()
 		return []ChannelHealth{}, nil
 	}
 
 	var channels []Channel
 	if err := DB.
-		Select("id", "name", "status", "response_time", "test_time").
+		Select("id", "status", "response_time", "test_time").
 		Where("id IN ?", channelIds).
 		Order("id asc").
 		Find(&channels).Error; err != nil {
 		return nil, err
 	}
 	if len(channels) == 0 {
+		healthCacheMu.Lock()
+		channelHealthCache[group] = cachedChannelHealth{
+			expiresAt: now.Add(channelHealthCacheTTL),
+			items:     []ChannelHealth{},
+		}
+		sweepHealthCachesLocked(now)
+		healthCacheMu.Unlock()
 		return []ChannelHealth{}, nil
 	}
 

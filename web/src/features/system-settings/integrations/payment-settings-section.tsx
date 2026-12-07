@@ -60,6 +60,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { cn } from '@/lib/utils'
 
 import { confirmPaymentCompliance } from '../api'
+import { FormNavigationGuard } from '../components/form-navigation-guard'
 import {
   SettingsForm,
   SettingsSwitchContent,
@@ -1009,8 +1010,13 @@ export function PaymentSettingsSection({
       return
     }
 
-    for (const update of updates) {
-      await updateOption.mutateAsync(update)
+    try {
+      for (const update of updates) {
+        await updateOption.mutateAsync(update)
+      }
+    } catch (error) {
+      handleServerError(error, t('Failed to save settings'))
+      return
     }
 
     // Write-only secrets are never echoed back. Clear the submitted plaintext
@@ -1196,9 +1202,13 @@ export function PaymentSettingsSection({
         onConfirm={() => confirmComplianceMutation.mutate()}
       />
 
+      <FormNavigationGuard when={form.formState.isDirty} />
+
       <Form {...form}>
         <SettingsForm
-          onSubmit={form.handleSubmit(onSubmit)}
+          onSubmit={form.handleSubmit(onSubmit, () => {
+            toast.error(t('Please check invalid fields before saving'))
+          })}
           className={cn(
             'gap-y-8',
             !complianceConfirmed && 'pointer-events-none opacity-40'
@@ -1206,7 +1216,9 @@ export function PaymentSettingsSection({
           data-no-autosubmit='true'
         >
           <SettingsPageFormActions
-            onSave={form.handleSubmit(onSubmit)}
+            onSave={form.handleSubmit(onSubmit, () => {
+              toast.error(t('Please check invalid fields before saving'))
+            })}
             isSaving={updateOption.isPending || isSubmitting}
             saveLabel='Save all settings'
           />

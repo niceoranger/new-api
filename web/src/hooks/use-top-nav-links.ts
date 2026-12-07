@@ -86,10 +86,15 @@ export function useTopNavLinks(): TopNavLink[] {
     links.push({ title: t('Rankings'), href: '/rankings', requiresAuth })
   }
 
-  // Docs (supports external links)
+  // Docs (supports external links or internal paths)
   if (modules?.docs !== false) {
-    if (docsLink) {
-      links.push({ title: t('Docs'), href: docsLink, external: true })
+    const trimmedDocsLink = docsLink?.trim()
+    if (trimmedDocsLink) {
+      links.push({
+        title: t('Docs'),
+        href: trimmedDocsLink,
+        external: /^https?:\/\//i.test(trimmedDocsLink),
+      })
     } else {
       links.push({ title: t('Docs'), href: '/docs' })
     }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
+	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/go-pay/gopay/alipay"
 	"github.com/go-pay/gopay/pkg/xhttp"
@@ -32,6 +35,7 @@ const (
 	directPayMinMoney            = 1.0
 	directPayMaxMoney            = 100000.0
 	directPayOrderTimeout        = 2 * time.Hour
+	directPayCloseGracePeriod    = 2 * time.Minute
 	directPayPollCooldown        = 2 * time.Second
 	directPayHTTPTimeout         = 15 * time.Second
 	directPayMaxResponseBodySize = 1 << 20
@@ -39,20 +43,22 @@ const (
 
 // States a gateway reports for an order, normalized for the shared handlers.
 const (
-	directPayRemotePending = "pending"
-	directPayRemotePaid    = "paid"
-	directPayRemoteClosed  = "closed"
+	directPayRemotePending  = "pending"
+	directPayRemotePaid     = "paid"
+	directPayRemoteClosed   = "closed"
+	directPayRemoteRefunded = "refunded"
 )
 
 var errDirectPayGatewayUnavailable = errors.New("payment gateway credentials are not configured")
 
 var (
-	directPayClientMu      sync.Mutex
 	directPayHTTPTransport http.RoundTripper
-	// The per-gateway clients (declared next to their gateway) are cached under
-	// a key made of their credentials, because each owns a connection pool.
+	// Each gateway caches its own SDK client under its own mutex so slow
+	// WeChat certificate fetches never stall Alipay checkouts or callbacks.
+	alipayDirectClientMu     sync.Mutex
 	alipayDirectClientKey    string
 	alipayDirectClient       *alipay.Client
+	wechatPayDirectClientMu  sync.Mutex
 	wechatPayDirectClientKey string
 	wechatPayDirectClient    *wechat.ClientV3
 
@@ -121,10 +127,12 @@ func newDirectPayHTTPClient() *xhttp.Client {
 // resetDirectPayClients drops the cached gateway clients; tests call it after
 // changing credentials or the HTTP transport.
 func resetDirectPayClients() {
-	directPayClientMu.Lock()
+	alipayDirectClientMu.Lock()
 	alipayDirectClientKey, alipayDirectClient = "", nil
+	alipayDirectClientMu.Unlock()
+	wechatPayDirectClientMu.Lock()
 	wechatPayDirectClientKey, wechatPayDirectClient = "", nil
-	directPayClientMu.Unlock()
+	wechatPayDirectClientMu.Unlock()
 }
 
 func resolveDirectPayGateway(paymentMethod string) (directPayGateway, bool) {
@@ -192,7 +200,7 @@ func quoteDirectPayTopUp(c *gin.Context, amount int64) (directPayQuote, bool) {
 }
 
 func getDirectPayMinTopup() int64 {
-	minTopup := max(operation_setting.GetPaymentSetting().DirectPayMinTopUp, 1)
+	minTopup := max(operation_setting.SnapshotPaymentSetting().DirectPayMinTopUp, 1)
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
 		dMinTopup := decimal.NewFromInt(int64(minTopup))
 		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
@@ -275,6 +283,24 @@ func directPayWalletURL() string {
 		return ""
 	}
 	return paymentReturnPath("/wallet")
+}
+
+// directPayReturnURLWithTradeNo attaches the order's trade_no to the return URL
+// so mobile browsers returning from Alipay WAP or WeChat H5 can resume polling.
+func directPayReturnURLWithTradeNo(baseURL, tradeNo string) string {
+	baseURL = strings.TrimSpace(baseURL)
+	tradeNo = strings.TrimSpace(tradeNo)
+	if baseURL == "" || tradeNo == "" {
+		return baseURL
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		return baseURL
+	}
+	q := parsed.Query()
+	q.Set("direct_pay_trade_no", tradeNo)
+	parsed.RawQuery = q.Encode()
+	return parsed.String()
 }
 
 func directPayOrderExpiry(topUp *model.TopUp) time.Time {
@@ -368,7 +394,7 @@ func RequestDirectPayPay(c *gin.Context) {
 		Money:     quote.money,
 		ExpiresAt: expiresAt,
 		NotifyURL: notifyURL,
-		ReturnURL: gateway.returnURL(),
+		ReturnURL: directPayReturnURLWithTradeNo(gateway.returnURL(), tradeNo),
 		ClientIP:  c.ClientIP(),
 		Mobile:    req.IsMobile,
 	})
@@ -487,8 +513,12 @@ func settleDirectPayTopUp(ctx context.Context, gateway directPayGateway, topUp *
 			return directPayStoredStatus(topUp)
 		}
 		return common.TopUpStatusExpired
+	case directPayRemoteRefunded:
+		// Refunded orders are settled by the refund webhook; do not attempt to
+		// close them repeatedly after expiry.
+		return topUp.Status
 	}
-	if !time.Now().After(directPayOrderExpiry(topUp)) {
+	if !time.Now().After(directPayOrderExpiry(topUp).Add(directPayCloseGracePeriod)) {
 		return topUp.Status
 	}
 	// The order can no longer be paid. Release it at the gateway first so an
@@ -533,8 +563,10 @@ func settleDirectPaySubscriptionOrder(ctx context.Context, gateway directPayGate
 			return directPayStoredSubscriptionStatus(order)
 		}
 		return common.TopUpStatusExpired
+	case directPayRemoteRefunded:
+		return order.Status
 	}
-	if !time.Now().After(time.Unix(order.CreateTime, 0).Add(directPayOrderTimeout)) {
+	if !time.Now().After(time.Unix(order.CreateTime, 0).Add(directPayOrderTimeout + directPayCloseGracePeriod)) {
 		return order.Status
 	}
 	if err := gateway.closeOrder(ctx, order.TradeNo); err != nil {
@@ -603,20 +635,74 @@ func applyGatewayRefundNotification(ctx context.Context, provider, tradeNo, refu
 	return true
 }
 
-// notifyTopUpRefunded tells a user that quota was taken back for a refund.
-func notifyTopUpRefunded(ctx context.Context, userId, deducted, shortfall int, reason string) {
+// applyGatewaySubscriptionRefundNotification applies a gateway refund for a
+// SubscriptionOrder, revoking the active subscription on full refund and
+// notifying the user asynchronously.
+func applyGatewaySubscriptionRefundNotification(ctx context.Context, provider, tradeNo, refundNo string, refundMoney decimal.Decimal, cumulative bool, reason string) bool {
+	if !refundMoney.IsPositive() {
+		return true
+	}
+	result, err := model.ApplyGatewaySubscriptionRefund(tradeNo, provider, refundNo, refundMoney, cumulative, reason)
+	if err != nil {
+		switch {
+		case errors.Is(err, model.ErrSubscriptionOrderNotFound), errors.Is(err, model.ErrPaymentMethodMismatch), errors.Is(err, model.ErrSubscriptionOrderStatusInvalid):
+			logger.LogWarn(ctx, common.LogText("Gateway subscription refund notification skipped provider=%s trade_no=%s refund_no=%s error=%q", provider, tradeNo, refundNo, err.Error()))
+			return true
+		default:
+			logger.LogError(ctx, common.LogText("Gateway subscription refund failed provider=%s trade_no=%s refund_no=%s error=%q", provider, tradeNo, refundNo, err.Error()))
+			return false
+		}
+	}
+	if result.Applied && result.UserId > 0 {
+		notifySubscriptionRefunded(result.UserId, tradeNo, reason)
+	} else if result.AlreadyRefunded {
+		logger.LogInfo(ctx, common.LogText("Gateway duplicate subscription refund notification ignored provider=%s trade_no=%s refund_no=%s", provider, tradeNo, refundNo))
+	}
+	return true
+}
+
+// notifyTopUpRefunded tells a user asynchronously that quota was taken back for
+// a refund, so slow SMTP or user webhooks never delay payment gateway callbacks.
+func notifyTopUpRefunded(_ context.Context, userId, deducted, shortfall int, reason string) {
 	user, err := model.GetUserById(userId, false)
 	if err != nil || user == nil {
 		return
 	}
 	userSetting, _ := model.GetUserSetting(user.Id, false)
+	if strings.TrimSpace(user.Email) == "" && strings.TrimSpace(userSetting.NotificationEmail) == "" && strings.TrimSpace(userSetting.WebhookUrl) == "" && strings.TrimSpace(userSetting.BarkUrl) == "" && strings.TrimSpace(userSetting.GotifyUrl) == "" {
+		return
+	}
 	content := fmt.Sprintf(
 		"A top-up order was refunded. Deducted quota: %s, shortfall: %s. Reason: %s",
-		logger.FormatQuota(deducted), logger.FormatQuota(shortfall), reason,
+		logger.FormatQuota(deducted), logger.FormatQuota(shortfall), html.EscapeString(reason),
 	)
-	if notifyErr := service.NotifyUser(user.Id, user.Email, userSetting, dto.NewNotify(dto.NotifyTypeTopUpRefunded, "Top-up refunded", content, nil)); notifyErr != nil {
-		logger.LogWarn(ctx, common.LogText("failed to notify user %d about top-up refund: %s", user.Id, notifyErr.Error()))
+	uid, email := user.Id, user.Email
+	gopool.Go(func() {
+		if notifyErr := service.NotifyUser(uid, email, userSetting, dto.NewNotify(dto.NotifyTypeTopUpRefunded, "Top-up refunded", content, nil)); notifyErr != nil {
+			common.SysLog(common.LogText("failed to notify user %d about top-up refund: %s", uid, notifyErr.Error()))
+		}
+	})
+}
+
+func notifySubscriptionRefunded(userId int, tradeNo, reason string) {
+	user, err := model.GetUserById(userId, false)
+	if err != nil || user == nil {
+		return
 	}
+	userSetting, _ := model.GetUserSetting(user.Id, false)
+	if strings.TrimSpace(user.Email) == "" && strings.TrimSpace(userSetting.NotificationEmail) == "" && strings.TrimSpace(userSetting.WebhookUrl) == "" && strings.TrimSpace(userSetting.BarkUrl) == "" && strings.TrimSpace(userSetting.GotifyUrl) == "" {
+		return
+	}
+	content := fmt.Sprintf(
+		"Subscription order %s was refunded and the associated subscription has been cancelled. Reason: %s",
+		html.EscapeString(tradeNo), html.EscapeString(reason),
+	)
+	uid, email := user.Id, user.Email
+	gopool.Go(func() {
+		if notifyErr := service.NotifyUser(uid, email, userSetting, dto.NewNotify(dto.NotifyTypeTopUpRefunded, "Subscription refunded", content, nil)); notifyErr != nil {
+			common.SysLog(common.LogText("failed to notify user %d about subscription refund: %s", uid, notifyErr.Error()))
+		}
+	})
 }
 
 // creditDirectPayOrder fulfills a signature-verified payment notification. It
@@ -677,6 +763,10 @@ func creditDirectSubscriptionOrder(c *gin.Context, provider, tradeNo string, pai
 	if order.PaymentProvider != provider {
 		logger.LogWarn(c.Request.Context(), common.LogText("Direct pay subscription webhook provider mismatch provider=%s trade_no=%s order_provider=%s client_ip=%s", provider, tradeNo, order.PaymentProvider, c.ClientIP()))
 		return false
+	}
+	if order.Status == common.TopUpStatusRefunded {
+		logger.LogInfo(c.Request.Context(), common.LogText("Direct pay subscription webhook ignored for refunded order provider=%s trade_no=%s client_ip=%s", provider, tradeNo, c.ClientIP()))
+		return true
 	}
 	if order.Status != common.TopUpStatusSuccess && !directPayMoneyMatches(order.Money, paidMoney) {
 		logger.LogError(c.Request.Context(), common.LogText("Direct pay subscription webhook amount mismatch provider=%s trade_no=%s expected=%.2f got=%s client_ip=%s", provider, tradeNo, order.Money, paidMoney.String(), c.ClientIP()))

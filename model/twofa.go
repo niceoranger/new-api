@@ -19,6 +19,7 @@ type TwoFA struct {
 	FailedAttempts int            `json:"failed_attempts" gorm:"default:0"`
 	LockedUntil    *time.Time     `json:"locked_until,omitempty"`
 	LastUsedAt     *time.Time     `json:"last_used_at,omitempty"`
+	LastUsedStep   int64          `json:"-" gorm:"default:0"`
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
 	DeletedAt      gorm.DeletedAt `json:"-" gorm:"index"`
@@ -273,32 +274,59 @@ func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity) erro
 	return PublishUserAuthCache(userId)
 }
 
-// ValidateTOTPAndUpdateUsage 验证TOTP并更新使用记录
+// ValidateTOTPAndUpdateUsage validates a TOTP code and atomically records
+// last_used_step under a row lock so the same 30-second code cannot be replayed
+// concurrently or sequentially (OWASP ASVS V2.8.4).
 func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
-	// 检查是否被锁定
-	if t.IsLocked() {
-		return false, fmt.Errorf("the account is locked, retry after %v", t.LockedUntil.Format("2006-01-02 15:04:05"))
+	if t.Id == 0 {
+		return false, errors.New("2FA record ID is empty")
 	}
 
-	// 验证TOTP码
-	if !common.ValidateTOTPCode(t.Secret, code) {
-		// 增加失败次数
+	var matched bool
+	var lockedUntil *time.Time
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var current TwoFA
+		if err := lockForUpdate(tx).First(&current, t.Id).Error; err != nil {
+			return err
+		}
+		if current.IsLocked() {
+			lockedUntil = current.LockedUntil
+			t.FailedAttempts = current.FailedAttempts
+			t.LockedUntil = current.LockedUntil
+			return nil
+		}
+		step, valid := common.ValidateTOTPCodeWithStep(current.Secret, code, current.LastUsedStep)
+		if !valid {
+			return nil
+		}
+		now := time.Now()
+		if err := tx.Model(&TwoFA{}).Where("id = ?", current.Id).Updates(map[string]any{
+			"failed_attempts": 0,
+			"locked_until":    nil,
+			"last_used_at":    &now,
+			"last_used_step":  step,
+		}).Error; err != nil {
+			return err
+		}
+		t.FailedAttempts = 0
+		t.LockedUntil = nil
+		t.LastUsedAt = &now
+		t.LastUsedStep = step
+		matched = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if lockedUntil != nil {
+		return false, fmt.Errorf("the account is locked, retry after %v", lockedUntil.Format("2006-01-02 15:04:05"))
+	}
+	if !matched {
 		if err := t.IncrementFailedAttempts(); err != nil {
 			return false, err
 		}
 		return false, nil
 	}
-
-	// 验证成功，重置失败次数并更新最后使用时间
-	now := time.Now()
-	t.FailedAttempts = 0
-	t.LockedUntil = nil
-	t.LastUsedAt = &now
-
-	if err := t.updateUsageState(); err != nil {
-		return false, err
-	}
-
 	return true, nil
 }
 

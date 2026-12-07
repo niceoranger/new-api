@@ -24,7 +24,13 @@ import {
   XCircle,
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -54,43 +60,67 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
 
   const onPaidRef = useRef(props.onPaid)
   onPaidRef.current = props.onPaid
+  const mountedRef = useRef(true)
   const inFlightRef = useRef(false)
   const settledRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const order = props.order
   const tradeNo = order?.trade_no ?? ''
   const open = !!order
   const isAlipay = order?.payment_method === PAYMENT_TYPES.ALIPAY_DIRECT
+  const isSubscription = tradeNo.startsWith('SUBUSR')
+  const isResuming = Boolean(order?.resuming)
   const safePayUrl = getSafeHttpUrl(order?.pay_url)
   // Only a gateway-generated QR code is a QR payload. A pay URL is a cashier
   // page (for example WeChat's H5 page), never something to encode as a code.
   const qrValue = order?.qr_code ?? ''
+  const isMobileCashier = !qrValue && Boolean(safePayUrl)
+  const successMessage = isSubscription
+    ? t('payment.direct.subscriptionPaySuccess')
+    : t('payment.direct.paySuccess')
   // Direct pay is always charged in CNY by Alipay and WeChat Pay, independent
   // of the currency the console uses to display wallet quota.
-  const formattedMoney = new Intl.NumberFormat(locale, {
-    style: 'currency',
-    currency: 'CNY',
-  }).format(order?.money ?? 0)
+  const formattedMoney =
+    order && order.money > 0
+      ? new Intl.NumberFormat(locale, {
+          style: 'currency',
+          currency: 'CNY',
+        }).format(order.money)
+      : null
+
+  const expiresAtMs = (() => {
+    if (!order?.expires_at) return 0
+    const parsed = Date.parse(order.expires_at)
+    return Number.isNaN(parsed) ? 0 : parsed
+  })()
 
   const pollStatus = useCallback(
     async (manual: boolean) => {
       if (!tradeNo || settledRef.current || inFlightRef.current) return
       inFlightRef.current = true
       try {
-        if (manual) setChecking(true)
+        if (manual && mountedRef.current) setChecking(true)
         const res = await getDirectPayOrderStatus(tradeNo)
+        if (!mountedRef.current) return
         const nextStatus = res.data?.status
         if (nextStatus === 'success') {
           if (!settledRef.current) {
             settledRef.current = true
             setStatus('success')
-            toast.success(t('payment.direct.paySuccess'))
+            toast.success(successMessage)
             onPaidRef.current()
           }
         } else if (nextStatus === 'expired') {
           settledRef.current = true
           setStatus('expired')
-        } else if (nextStatus === 'failed') {
+        } else if (nextStatus === 'failed' || nextStatus === 'refunded') {
           // The gateway rejected or closed the payment. Stop polling and tell
           // the user, instead of leaving the dialog on the QR code forever.
           settledRef.current = true
@@ -99,15 +129,15 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
           toast.info(t('payment.direct.stillPending'))
         }
       } catch {
-        if (manual) {
+        if (manual && mountedRef.current) {
           toast.error(t('payment.direct.queryFailed'))
         }
       } finally {
         inFlightRef.current = false
-        if (manual) setChecking(false)
+        if (manual && mountedRef.current) setChecking(false)
       }
     },
-    [tradeNo, t]
+    [tradeNo, successMessage, t]
   )
 
   useEffect(() => {
@@ -118,7 +148,15 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
 
   useEffect(() => {
     if (!tradeNo || status !== 'pending') return
+    if (isResuming) {
+      void pollStatus(false)
+    }
     const timer = window.setInterval(() => {
+      if (expiresAtMs > 0 && Date.now() > expiresAtMs + 120_000) {
+        settledRef.current = true
+        setStatus('expired')
+        return
+      }
       void pollStatus(false)
     }, 3000)
     // The H5 cashier opens in a new tab. Re-check as soon as the user comes
@@ -135,7 +173,7 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener('focus', resume)
     }
-  }, [tradeNo, status, pollStatus])
+  }, [tradeNo, status, isResuming, expiresAtMs, pollStatus])
 
   let formattedExpiry: string | null = null
   if (order?.expires_at) {
@@ -148,14 +186,25 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
     }
   }
 
+  let dialogDescription: string
+  if (isResuming) {
+    dialogDescription = t('payment.direct.resumingHint')
+  } else if (isMobileCashier) {
+    dialogDescription = isAlipay
+      ? t('payment.direct.mobileAlipayHint')
+      : t('payment.direct.mobileWxpayHint')
+  } else {
+    dialogDescription = isAlipay
+      ? t('payment.direct.scanAlipayHint')
+      : t('payment.direct.scanWxpayHint')
+  }
+
   const renderStatusContent = () => {
     if (status === 'success') {
       return (
         <div className='flex flex-col items-center gap-2 py-6 text-center'>
           <CheckCircle2 className='h-12 w-12 text-emerald-500' />
-          <p className='text-base font-medium'>
-            {t('payment.direct.paySuccess')}
-          </p>
+          <p className='text-base font-medium'>{successMessage}</p>
         </div>
       )
     }
@@ -179,19 +228,44 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
         </div>
       )
     }
+    let payTargetContent: ReactNode = null
+    if (qrValue) {
+      payTargetContent = (
+        <div className='rounded-xl border bg-white p-4 shadow-xs'>
+          <QRCodeSVG value={qrValue} size={216} level='M' marginSize={0} />
+        </div>
+      )
+    } else if (safePayUrl) {
+      payTargetContent = (
+        <div className='flex w-full flex-col items-center gap-3 py-2 text-center'>
+          <p className='text-muted-foreground text-sm'>
+            {t('payment.direct.mobileRedirectHint')}
+          </p>
+          <Button
+            type='button'
+            className='w-full sm:w-auto'
+            onClick={() => {
+              window.open(safePayUrl, '_blank', 'noopener')
+            }}
+          >
+            <ExternalLink className='mr-1.5 h-4 w-4' />
+            {t('payment.direct.openPayUrl')}
+          </Button>
+        </div>
+      )
+    } else if (!isResuming) {
+      payTargetContent = (
+        <p className='text-muted-foreground py-4 text-center text-sm'>
+          {t('payment.direct.missingPayTarget')}
+        </p>
+      )
+    }
+
     return (
       <>
-        {qrValue ? (
-          <div className='rounded-xl border bg-white p-4 shadow-xs'>
-            <QRCodeSVG value={qrValue} size={216} level='M' marginSize={0} />
-          </div>
-        ) : (
-          <p className='text-muted-foreground py-4 text-center text-sm'>
-            {t('payment.direct.missingPayTarget')}
-          </p>
-        )}
+        {payTargetContent}
 
-        {safePayUrl ? (
+        {qrValue && safePayUrl ? (
           <Button
             type='button'
             variant='outline'
@@ -224,11 +298,7 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
           ? t('payment.direct.alipayPayTitle')
           : t('payment.direct.wxpayPayTitle')
       }
-      description={
-        isAlipay
-          ? t('payment.direct.scanAlipayHint')
-          : t('payment.direct.scanWxpayHint')
-      }
+      description={dialogDescription}
       contentClassName='max-sm:w-[calc(100vw-1.5rem)] sm:max-w-md'
       titleClassName='text-lg font-semibold'
       contentHeight='auto'
@@ -258,10 +328,12 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
     >
       {order ? (
         <div className='flex flex-col items-center gap-4 py-2'>
-          <div className='flex items-center gap-2 text-2xl font-bold tracking-tight'>
-            {getPaymentIcon(order.payment_method, 'h-6 w-6')}
-            <span>{formattedMoney}</span>
-          </div>
+          {formattedMoney ? (
+            <div className='flex items-center gap-2 text-2xl font-bold tracking-tight'>
+              {getPaymentIcon(order.payment_method, 'h-6 w-6')}
+              <span>{formattedMoney}</span>
+            </div>
+          ) : null}
 
           {renderStatusContent()}
 

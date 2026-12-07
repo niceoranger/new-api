@@ -1052,7 +1052,8 @@ func TestDirectPayCheckoutFollowsDeviceAndGatewayAvailability(t *testing.T) {
 		require.NoError(t, common.UnmarshalJsonStr(query.Get("biz_content"), &bizContent))
 		assert.Equal(t, "QUICK_WAP_WAY", bizContent["product_code"])
 		assert.Equal(t, "71.50", bizContent["total_amount"])
-		assert.Equal(t, "https://dashboard.example.com/wallet", bizContent["quit_url"])
+		wantReturnURL := "https://dashboard.example.com/wallet?direct_pay_trade_no=" + response.Order.TradeNo
+		assert.Equal(t, wantReturnURL, bizContent["quit_url"])
 		assert.Equal(t, query.Get("return_url"), bizContent["quit_url"])
 		assert.Equal(t, "https://dashboard.example.com"+directPayTestNotifyPath+"alipay", bizContent["notify_url"])
 		assert.Empty(t, env.fake.alipayPrecreates)
@@ -1071,7 +1072,8 @@ func TestDirectPayCheckoutFollowsDeviceAndGatewayAvailability(t *testing.T) {
 		operation_setting.GetPaymentSetting().WechatPayH5Enabled = true
 		response := env.requestDirectPay(t, `{"amount":10,"payment_method":"wxpay_direct","is_mobile":true}`)
 		assert.Equal(t, "success", response.Message)
-		assert.Equal(t, "https://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb?prepay_id=wx1", response.Order.PayURL)
+		wantReturnURL := "https://dashboard.example.com/wallet?direct_pay_trade_no=" + response.Order.TradeNo
+		assert.Equal(t, "https://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb?prepay_id=wx1&redirect_url="+url.QueryEscape(wantReturnURL), response.Order.PayURL)
 		assert.Empty(t, response.Order.QRCode)
 		require.Len(t, env.fake.wechatOrders, 1)
 		scene, ok := env.fake.wechatOrders[0]["scene_info"].(map[string]any)
@@ -1081,7 +1083,7 @@ func TestDirectPayCheckoutFollowsDeviceAndGatewayAvailability(t *testing.T) {
 		h5Info, ok := scene["h5_info"].(map[string]any)
 		require.True(t, ok, "WeChat H5 requires a nested h5_info object")
 		assert.Equal(t, "Wap", h5Info["type"])
-		assert.Equal(t, "https://dashboard.example.com/wallet", h5Info["wap_url"])
+		assert.Equal(t, wantReturnURL, h5Info["wap_url"])
 		assert.NotEmpty(t, h5Info["wap_name"])
 	})
 
@@ -1143,7 +1145,17 @@ func TestDirectPayAlipayCertificateModeChecksCertificateSerialNumbers(t *testing
 	assert.Equal(t, "success", recorder.Body.String())
 	assert.Equal(t, 10*500000, env.userQuota(t))
 
-	// A correctly signed notification for another Alipay certificate is still rejected.
+	// Real Alipay async notifications omit app_cert_sn and alipay_cert_sn in
+	// certificate mode; VerifySignWithCert cryptographically binds the configured
+	// Alipay public key certificate.
+	omitSNOrder := env.insertPendingDirectPayOrder(t, model.PaymentProviderAlipay, model.PaymentMethodAlipayDirect)
+	fields = env.fake.alipayPaidFields(omitSNOrder.TradeNo, "TRADE_SUCCESS", "71.50")
+	recorder = postDirectPayNotification(t, AlipayDirectNotify, alipayDirectTestRequest(env.fake.alipayNotification(fields)))
+	assert.Equal(t, "success", recorder.Body.String())
+	assert.Equal(t, common.TopUpStatusSuccess, env.storedOrder(t, omitSNOrder.TradeNo).Status)
+	assert.Equal(t, 20*500000, env.userQuota(t))
+
+	// A correctly signed notification naming a different Alipay certificate is still rejected.
 	pending := env.insertPendingDirectPayOrder(t, model.PaymentProviderAlipay, model.PaymentMethodAlipayDirect)
 	fields = env.fake.alipayPaidFields(pending.TradeNo, "TRADE_SUCCESS", "71.50")
 	fields["app_cert_sn"] = appCertSN
@@ -1151,7 +1163,7 @@ func TestDirectPayAlipayCertificateModeChecksCertificateSerialNumbers(t *testing
 	recorder = postDirectPayNotification(t, AlipayDirectNotify, alipayDirectTestRequest(env.fake.alipayNotification(fields)))
 	assert.Equal(t, "fail", recorder.Body.String())
 	assert.Equal(t, common.TopUpStatusPending, env.storedOrder(t, pending.TradeNo).Status)
-	assert.Equal(t, 10*500000, env.userQuota(t))
+	assert.Equal(t, 20*500000, env.userQuota(t))
 }
 
 func TestDirectPayAmountQuote(t *testing.T) {
@@ -1332,6 +1344,7 @@ func TestDirectPaySubscriptionOrderWebhookIsIdempotent(t *testing.T) {
 		&model.SubscriptionPlan{},
 		&model.SubscriptionOrder{},
 		&model.UserSubscription{},
+		&model.TopUpRefund{},
 	))
 
 	plan := &model.SubscriptionPlan{
@@ -1385,4 +1398,17 @@ func TestDirectPaySubscriptionOrderWebhookIsIdempotent(t *testing.T) {
 	repeated, err := model.GetAllActiveUserSubscriptions(env.user.Id)
 	require.NoError(t, err)
 	require.Len(t, repeated, len(subscriptions))
+
+	// A gateway refund notification revokes the subscription and marks both the
+	// subscription order and its mirrored top-up order refunded.
+	refundFields := env.fake.alipayPaidFields(order.TradeNo, "TRADE_CLOSED", paid.StringFixed(2))
+	refundFields["refund_fee"] = paid.StringFixed(2)
+	refundFields["out_biz_no"] = "alipay-sub-refund-1"
+	refundRec := postDirectPayNotification(t, AlipayDirectNotify, alipayDirectTestRequest(env.fake.alipayNotification(refundFields)))
+	assert.Equal(t, "success", refundRec.Body.String())
+	assert.Equal(t, common.TopUpStatusRefunded, model.GetSubscriptionOrderByTradeNo(order.TradeNo).Status)
+	assert.Equal(t, common.TopUpStatusRefunded, model.GetTopUpByTradeNo(order.TradeNo).Status)
+	afterRefund, err := model.GetAllActiveUserSubscriptions(env.user.Id)
+	require.NoError(t, err)
+	assert.Empty(t, afterRefund)
 }

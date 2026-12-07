@@ -32,6 +32,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { DEFAULT_SYSTEM_NAME } from '@/lib/constants'
 
 import { FormDirtyIndicator } from '../components/form-dirty-indicator'
 import { FormNavigationGuard } from '../components/form-navigation-guard'
@@ -64,6 +65,7 @@ const _systemInfoSchema = z.object({
     operator_name: z.string().optional(),
     contact_email: z.string().optional(),
     icp_license: z.string().optional(),
+    psb_license: z.string().optional(),
     license_notice: z.string().optional(),
   }),
 })
@@ -101,6 +103,7 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
       operator_name: normalizeValue(defaultValues.legal?.operator_name),
       contact_email: normalizeValue(defaultValues.legal?.contact_email),
       icp_license: normalizeValue(defaultValues.legal?.icp_license),
+      psb_license: normalizeValue(defaultValues.legal?.psb_license),
       license_notice: normalizeValue(defaultValues.legal?.license_notice),
     },
   }
@@ -130,6 +133,7 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
       operator_name: z.string().optional(),
       contact_email: z.string().optional(),
       icp_license: z.string().optional(),
+      psb_license: z.string().optional(),
       license_notice: z.string().optional(),
     }),
   })
@@ -178,7 +182,7 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
                   <FormItem>
                     <FormLabel>{t('System Name')}</FormLabel>
                     <FormControl>
-                      <Input placeholder={t('New API')} {...field} />
+                      <Input placeholder={DEFAULT_SYSTEM_NAME} {...field} />
                     </FormControl>
                     <FormDescription>
                       {t('The name displayed across the application')}
@@ -326,7 +330,7 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
                       <FormLabel>{t('Home Page Content')}</FormLabel>
                       <FormControl>
                         <Textarea
-                          placeholder={t('Welcome to our New API...')}
+                          placeholder={t('Welcome to our API platform...')}
                           rows={6}
                           {...field}
                         />
@@ -469,7 +473,29 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
                       />
                     </FormControl>
                     <FormDescription>
-                      {t('Displayed in the about page footer')}
+                      {t('Optional; displayed in the footer and about page')}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='legal.psb_license'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Public Security Filing')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        placeholder={t(
+                          'Public security filing number (optional)'
+                        )}
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t('Optional; displayed in the footer and about page')}
                     </FormDescription>
                     <FormMessage />
                   </FormItem>

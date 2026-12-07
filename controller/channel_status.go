@@ -27,7 +27,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/service"
 )
 
 // GetChannelStatus returns the health of the channels serving the caller's
@@ -50,7 +50,7 @@ func GetChannelStatus(c *gin.Context) {
 		group = ownGroup
 	}
 	if group != ownGroup {
-		if _, ok := setting.GetUserUsableGroupsCopy()[group]; !ok {
+		if !service.GroupInUserUsableGroups(ownGroup, group) {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Permission denied"))
 			return
 		}

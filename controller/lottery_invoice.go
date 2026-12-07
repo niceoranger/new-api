@@ -20,11 +20,13 @@ package controller
 
 import (
 	"fmt"
+	"html"
 	"math"
 	"net/mail"
 	"strconv"
 	"strings"
 
+	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 
 	"github.com/QuantumNous/new-api/common"
@@ -156,7 +158,7 @@ func CreateInvoiceRequest(c *gin.Context) {
 	service.NotifyInvoiceAdmins(func(_ string) (string, string) {
 		return "New invoice request", fmt.Sprintf(
 			"User %d requested an invoice for %.2f %s (request #%d).",
-			record.UserId, record.Amount, record.Currency, record.Id,
+			record.UserId, record.Amount, html.EscapeString(record.Currency), record.Id,
 		)
 	})
 	common.ApiSuccess(c, record)
@@ -229,15 +231,20 @@ func UpdateInvoiceRequestStatus(c *gin.Context) {
 
 	if user, err := model.GetUserById(record.UserId, false); err == nil && user != nil {
 		userSetting, _ := model.GetUserSetting(user.Id, false)
-		content := fmt.Sprintf("Your invoice request #%d has been %s.", record.Id, record.Status)
-		if record.Status == model.InvoiceStatusRejected && record.RejectReason != "" {
-			content += " Reason: " + record.RejectReason
-		}
-		if record.FileUrl != "" {
-			content += " File: " + record.FileUrl
-		}
-		if notifyErr := service.NotifyUser(user.Id, user.Email, userSetting, dto.NewNotify(dto.NotifyTypeInvoiceUpdate, "Invoice request updated", content, nil)); notifyErr != nil {
-			common.SysLog(common.LogText("failed to notify user %d about invoice update: %s", user.Id, notifyErr.Error()))
+		if strings.TrimSpace(user.Email) != "" || strings.TrimSpace(userSetting.NotificationEmail) != "" || strings.TrimSpace(userSetting.WebhookUrl) != "" || strings.TrimSpace(userSetting.BarkUrl) != "" || strings.TrimSpace(userSetting.GotifyUrl) != "" {
+			content := fmt.Sprintf("Your invoice request #%d has been %s.", record.Id, html.EscapeString(record.Status))
+			if (record.Status == model.InvoiceStatusRejected || record.Status == model.InvoiceStatusVoided) && record.RejectReason != "" {
+				content += " Reason: " + html.EscapeString(record.RejectReason)
+			}
+			if record.FileUrl != "" {
+				content += " File: " + html.EscapeString(record.FileUrl)
+			}
+			uid, email := user.Id, user.Email
+			gopool.Go(func() {
+				if notifyErr := service.NotifyUser(uid, email, userSetting, dto.NewNotify(dto.NotifyTypeInvoiceUpdate, "Invoice request updated", content, nil)); notifyErr != nil {
+					common.SysLog(common.LogText("failed to notify user %d about invoice update: %s", uid, notifyErr.Error()))
+				}
+			})
 		}
 	}
 

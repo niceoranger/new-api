@@ -84,6 +84,9 @@ var accessTokenExemptRoutes = []string{
 var accessTokenHelperRoutes = map[string]authz.Permission{
 	"GET /api/task_plugin_options":           authz.TaskPluginBind,
 	"GET /api/audit":                         authz.AuditRead,
+	"GET /api/user/topup":                    authz.TopUpRead,
+	"POST /api/user/topup/complete":          authz.TopUpRefund,
+	"POST /api/user/topup/refund":            authz.TopUpRefund,
 	"GET /api/user/ticket-admin":             authz.SupportTicketRead,
 	"POST /api/user/ticket-admin/:id/reply":  authz.SupportTicketWrite,
 	"PUT /api/user/ticket-admin/:id/status":  authz.SupportTicketWrite,

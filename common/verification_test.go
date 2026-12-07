@@ -2,8 +2,11 @@ package common
 
 import (
 	"testing"
+	"time"
 
+	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestVerificationCodeDiscardsAfterTooManyWrongAttempts protects the limit that
@@ -32,4 +35,54 @@ func TestVerificationCodeDiscardsAfterTooManyWrongAttempts(t *testing.T) {
 	// A new code for the same key starts from zero again.
 	RegisterVerificationCodeWithKey(key, "def456", PasswordResetPurpose)
 	assert.True(t, ConsumeCodeWithKey(key, "def456", PasswordResetPurpose))
+}
+
+func TestEncryptDecryptSecretRoundTrip(t *testing.T) {
+	prevSecret := CryptoSecret
+	CryptoSecret = "unit-test-crypto-secret-value"
+	t.Cleanup(func() { CryptoSecret = prevSecret })
+
+	enc, err := EncryptSecret("sk-live-payment-secret")
+	require.NoError(t, err)
+	assert.NotEqual(t, "sk-live-payment-secret", enc)
+	assert.Contains(t, enc, secretBoxPrefix)
+
+	// Re-encrypting an already-encrypted payload is a no-op.
+	encAgain, err := EncryptSecret(enc)
+	require.NoError(t, err)
+	assert.Equal(t, enc, encAgain)
+
+	dec, err := DecryptSecret(enc)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-live-payment-secret", dec)
+
+	// Legacy plaintext values pass through unchanged.
+	legacy, err := DecryptSecret("legacy-plaintext-key")
+	require.NoError(t, err)
+	assert.Equal(t, "legacy-plaintext-key", legacy)
+}
+
+func TestValidateTOTPCodeWithStepRejectsReplay(t *testing.T) {
+	key, err := GenerateTOTPSecret("alice")
+	require.NoError(t, err)
+
+	baseTime := time.Unix(1_700_000_100, 0)
+	code, err := totp.GenerateCode(key.Secret(), baseTime)
+	require.NoError(t, err)
+
+	step, ok := validateTOTPCodeAtTime(key.Secret(), code, 0, baseTime)
+	require.True(t, ok)
+	assert.Equal(t, baseTime.Unix()/30, step)
+
+	// Replaying the same code against lastUsedStep >= step must fail.
+	_, ok = validateTOTPCodeAtTime(key.Secret(), code, step, baseTime)
+	assert.False(t, ok)
+
+	// Next 30-second window succeeds and advances the step.
+	nextTime := baseTime.Add(30 * time.Second)
+	nextCode, err := totp.GenerateCode(key.Secret(), nextTime)
+	require.NoError(t, err)
+	nextStep, ok := validateTOTPCodeAtTime(key.Secret(), nextCode, step, nextTime)
+	require.True(t, ok)
+	assert.Equal(t, step+1, nextStep)
 }

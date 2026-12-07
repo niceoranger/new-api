@@ -30,7 +30,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
-import { FAQ_CATEGORIES, FAQ_ITEMS, type FaqCategory } from '../content'
+import { FAQ_CATEGORIES, getFaqItems, type FaqCategory } from '../content'
 
 const CATEGORY_LABELS: Record<FaqCategory, string> = {
   all: 'docs.category.all',
@@ -41,13 +41,14 @@ const CATEGORY_LABELS: Record<FaqCategory, string> = {
 }
 
 export function FaqPanel() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const lang = i18n.resolvedLanguage || i18n.language
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<FaqCategory>('all')
 
   const items = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    return FAQ_ITEMS.filter((item) => {
+    return getFaqItems(lang).filter((item) => {
       if (category !== 'all' && item.category !== category) return false
       if (!needle) return true
       return (
@@ -55,7 +56,7 @@ export function FaqPanel() {
         item.a.toLowerCase().includes(needle)
       )
     })
-  }, [query, category])
+  }, [query, category, lang])
 
   return (
     <div className='space-y-5'>

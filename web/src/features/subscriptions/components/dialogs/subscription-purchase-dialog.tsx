@@ -29,7 +29,9 @@ import { Combobox } from '@/components/ui/combobox'
 import { Separator } from '@/components/ui/separator'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { DirectPayDialog } from '@/features/wallet/components/dialogs/direct-pay-dialog'
+import { savePendingDirectPayOrder } from '@/features/wallet/hooks/use-direct-pay'
 import type { DirectPayOrder } from '@/features/wallet/types'
+import { toIntlLocale } from '@/i18n/languages'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { DEFAULT_CURRENCY_CONFIG } from '@/stores/system-config-store'
@@ -42,7 +44,7 @@ import {
   paySubscriptionWaffoPancake,
   paySubscriptionBalance,
 } from '../../api'
-import { formatDuration, formatResetPeriod } from '../../lib'
+import { formatDuration, formatPlanPrice, formatResetPeriod } from '../../lib'
 import type { PlanRecord } from '../../types'
 
 interface PaymentMethod {
@@ -68,7 +70,8 @@ interface Props {
 }
 
 export function SubscriptionPurchaseDialog(props: Props) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const { currency } = useSystemConfig()
   const [paying, setPaying] = useState(false)
   const [selectedEpayMethod, setSelectedEpayMethod] = useState('')
@@ -110,7 +113,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
   const hasAnyPayment =
     hasStripe || hasCreem || hasWaffoPancake || hasEpay || hasDirectPay
   const totalAmount = Number(plan.total_amount || 0)
-  const price = Number(plan.price_amount || 0).toFixed(2)
+  const formattedPrice = formatPlanPrice(plan.price_amount, plan.currency, locale)
   const quotaPerUnit =
     currency?.quotaPerUnit && currency.quotaPerUnit > 0
       ? currency.quotaPerUnit
@@ -241,7 +244,9 @@ export function SubscriptionPurchaseDialog(props: Props) {
         is_mobile: isMobile,
       })
       if (res.message === 'success' && res.data?.trade_no) {
-        setActiveDirectOrder(res.data as DirectPayOrder)
+        const directOrder = res.data as DirectPayOrder
+        savePendingDirectPayOrder(directOrder)
+        setActiveDirectOrder(directOrder)
         props.onOpenChange(false)
       } else {
         handleServerError(res, t('Payment request failed'))
@@ -338,7 +343,9 @@ export function SubscriptionPurchaseDialog(props: Props) {
           <Separator />
           <div className='flex items-center justify-between'>
             <span className='text-sm font-medium'>{t('Amount Due')}</span>
-            <span className='text-primary text-lg font-bold'>${price}</span>
+            <span className='text-primary text-lg font-bold'>
+              {formattedPrice}
+            </span>
           </div>
         </div>
 

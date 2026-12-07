@@ -233,15 +233,38 @@ func CreateWaffoPancakePair(c *gin.Context) {
 	})
 }
 
+type listWaffoPancakeCatalogRequest struct {
+	MerchantID string `json:"merchant_id"`
+	PrivateKey string `json:"private_key"`
+}
+
 // ListWaffoPancakeCatalog returns the merchant's Stores + OnetimeProducts.
 // Doubles as a credential probe (a successful 200 proves the resolved creds
-// authenticate). See resolveWaffoPancakeAdminCreds for credential resolution.
+// authenticate). Unsaved credentials must be sent in the POST JSON body; GET
+// rejects private_key in the URL query string so keys never leak into access
+// logs or browser history.
 func ListWaffoPancakeCatalog(c *gin.Context) {
-	// Missing query creds mean "use persisted creds".
-	merchantID, privateKey := resolveWaffoPancakeAdminCreds(
-		strings.TrimSpace(c.Query("merchant_id")),
-		strings.TrimSpace(c.Query("private_key")),
-	)
+	c.Header("Cache-Control", "no-store")
+	var rawMerchantID, rawPrivateKey string
+	if c.Request.Method == http.MethodPost {
+		var req listWaffoPancakeCatalogRequest
+		if c.Request.ContentLength > 0 {
+			if err := c.ShouldBindJSON(&req); err != nil {
+				paymentError(c, common.NewMessage("Invalid parameters"))
+				return
+			}
+		}
+		rawMerchantID = strings.TrimSpace(req.MerchantID)
+		rawPrivateKey = strings.TrimSpace(req.PrivateKey)
+	} else {
+		if strings.TrimSpace(c.Query("private_key")) != "" {
+			paymentError(c, common.NewMessage("Invalid parameters"))
+			return
+		}
+		rawMerchantID = strings.TrimSpace(c.Query("merchant_id"))
+	}
+	// Missing inline creds mean "use persisted creds".
+	merchantID, privateKey := resolveWaffoPancakeAdminCreds(rawMerchantID, rawPrivateKey)
 	if merchantID == "" || privateKey == "" {
 		paymentError(c, common.NewMessage("Waffo Pancake credentials are not configured"))
 		return

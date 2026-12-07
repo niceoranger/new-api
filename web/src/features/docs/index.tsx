@@ -37,7 +37,8 @@ const MODEL_OPTION_LIMIT = 40
 type DocTab = 'guide' | 'faq'
 
 export function Docs() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const lang = i18n.resolvedLanguage || i18n.language
   const { status } = useStatus()
   const { systemName } = useSystemConfig()
   const { models } = usePricingData()
@@ -61,8 +62,8 @@ export function Docs() {
       : window.location.origin
 
   const guides = useMemo(
-    () => buildGuides({ base, model, site: systemName }),
-    [base, model, systemName]
+    () => buildGuides({ base, model, site: systemName, locale: lang }),
+    [base, model, systemName, lang]
   )
 
   return (

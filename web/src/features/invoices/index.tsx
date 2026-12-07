@@ -33,8 +33,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { formatTimestamp } from '@/lib/format'
+import { hasPermission } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
-import { ROLE } from '@/lib/roles'
 import { getSafeHttpUrl } from '@/lib/url'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -65,6 +65,9 @@ function InvoiceStatusBadge(props: { status: string }) {
   if (props.status === 'rejected') {
     return <Badge variant='destructive'>{t('invoices.status.rejected')}</Badge>
   }
+  if (props.status === 'voided') {
+    return <Badge variant='outline'>{t('invoices.status.voided')}</Badge>
+  }
   if (props.status === 'cancelled') {
     return <Badge variant='secondary'>{t('invoices.status.cancelled')}</Badge>
   }
@@ -75,7 +78,8 @@ export function Invoices() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.auth.user)
-  const isAdmin = (user?.role ?? 0) >= ROLE.ADMIN
+  const canReadAll = hasPermission(user, 'invoice', 'read')
+  const canReview = hasPermission(user, 'invoice', 'write')
   const [scope, setScope] = useState<'mine' | 'all'>('mine')
   const [statusFilter, setStatusFilter] = useState('')
   const [page, setPage] = useState(1)
@@ -88,14 +92,14 @@ export function Invoices() {
   const [remark, setRemark] = useState('')
 
   const [reviewRow, setReviewRow] = useState<InvoiceRequest | null>(null)
-  const [reviewStatus, setReviewStatus] = useState<'issued' | 'rejected'>(
-    'issued'
-  )
+  const [reviewStatus, setReviewStatus] = useState<
+    'issued' | 'rejected' | 'voided'
+  >('issued')
   const [invoiceNo, setInvoiceNo] = useState('')
   const [fileUrl, setFileUrl] = useState('')
   const [rejectReason, setRejectReason] = useState('')
 
-  const showAll = scope === 'all' && isAdmin
+  const showAll = scope === 'all' && canReadAll
   const summaryQuery = useQuery({
     queryKey: ['invoices', 'summary'],
     queryFn: getInvoiceSummary,
@@ -172,7 +176,7 @@ export function Invoices() {
   const statusMutation = useMutation({
     mutationFn: (input: {
       id: number
-      status: 'issued' | 'rejected'
+      status: 'issued' | 'rejected' | 'voided'
       invoice_no?: string
       file_url?: string
       reject_reason?: string
@@ -191,7 +195,10 @@ export function Invoices() {
     onError: (error) => handleServerError(error),
   })
 
-  const openReview = (row: InvoiceRequest, status: 'issued' | 'rejected') => {
+  const openReview = (
+    row: InvoiceRequest,
+    status: 'issued' | 'rejected' | 'voided'
+  ) => {
     setReviewRow(row)
     setReviewStatus(status)
     setInvoiceNo('')
@@ -311,7 +318,7 @@ export function Invoices() {
                 </td>
                 <td className='px-4 py-2.5'>
                   <div className='flex gap-2'>
-                    {showAll && row.status === 'pending' && (
+                    {showAll && canReview && row.status === 'pending' && (
                       <>
                         <Button
                           size='sm'
@@ -331,6 +338,16 @@ export function Invoices() {
                         </Button>
                       </>
                     )}
+                    {showAll && canReview && row.status === 'issued' && (
+                      <Button
+                        size='sm'
+                        variant='ghost'
+                        disabled={statusMutation.isPending}
+                        onClick={() => openReview(row, 'voided')}
+                      >
+                        {t('invoices.markVoided')}
+                      </Button>
+                    )}
                     {!showAll && row.status === 'pending' && (
                       <Button
                         size='sm'
@@ -341,7 +358,11 @@ export function Invoices() {
                         {t('Cancel')}
                       </Button>
                     )}
-                    {!showAll && row.status !== 'pending' && (
+                    {((!showAll && row.status !== 'pending') ||
+                      (showAll &&
+                        (!canReview ||
+                          (row.status !== 'pending' &&
+                            row.status !== 'issued')))) && (
                       <span className='text-muted-foreground text-xs'>—</span>
                     )}
                   </div>
@@ -353,6 +374,13 @@ export function Invoices() {
         </table>
       </div>
     )
+  }
+
+  let reviewDialogTitle = t('invoices.markRejected')
+  if (reviewStatus === 'issued') {
+    reviewDialogTitle = t('invoices.markIssued')
+  } else if (reviewStatus === 'voided') {
+    reviewDialogTitle = t('invoices.markVoided')
   }
 
   const submitDisabled =
@@ -367,7 +395,7 @@ export function Invoices() {
     <SectionPageLayout>
       <SectionPageLayout.Title>{t('Invoice Requests')}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
-        {isAdmin && (
+        {canReadAll && (
           <div className='flex flex-wrap items-center gap-2'>
             <Tabs
               value={scope}
@@ -400,6 +428,9 @@ export function Invoices() {
                 </NativeSelectOption>
                 <NativeSelectOption value='rejected'>
                   {t('invoices.status.rejected')}
+                </NativeSelectOption>
+                <NativeSelectOption value='voided'>
+                  {t('invoices.status.voided')}
                 </NativeSelectOption>
                 <NativeSelectOption value='cancelled'>
                   {t('invoices.status.cancelled')}
@@ -607,11 +638,7 @@ export function Invoices() {
       <Dialog
         open={!!reviewRow}
         onOpenChange={(open) => !open && setReviewRow(null)}
-        title={
-          reviewStatus === 'issued'
-            ? t('invoices.markIssued')
-            : t('invoices.markRejected')
-        }
+        title={reviewDialogTitle}
         contentHeight='auto'
       >
         <div className='space-y-3'>
@@ -642,7 +669,11 @@ export function Invoices() {
             <Textarea
               value={rejectReason}
               onChange={(event) => setRejectReason(event.target.value)}
-              placeholder={t('invoices.rejectReason')}
+              placeholder={
+                reviewStatus === 'voided'
+                  ? t('invoices.voidReason')
+                  : t('invoices.rejectReason')
+              }
               rows={3}
               maxLength={500}
             />

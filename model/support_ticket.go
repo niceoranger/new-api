@@ -41,19 +41,19 @@ var (
 
 // SupportTicket is a user-raised support thread with the operator.
 type SupportTicket struct {
-	Id              int    `json:"id" gorm:"primaryKey"`
-	UserId          int    `json:"user_id" gorm:"index"`
-	Username        string `json:"username,omitempty" gorm:"-"`
-	Title           string `json:"title" gorm:"type:varchar(200)"`
-	Category        string `json:"category" gorm:"type:varchar(32)"`
-	Status          string `json:"status" gorm:"type:varchar(16);index"`
-	LastReplyAt     int64  `json:"last_reply_at" gorm:"bigint;default:0"`
-	LastReplyByAdmin bool  `json:"last_reply_by_admin"`
-	UserLastReadAt  int64  `json:"user_last_read_at" gorm:"bigint;default:0"`
-	AdminLastReadAt int64  `json:"admin_last_read_at" gorm:"bigint;default:0"`
-	Unread          bool   `json:"unread" gorm:"-"`
-	CreatedAt       int64  `json:"created_at" gorm:"bigint"`
-	UpdatedAt       int64  `json:"updated_at" gorm:"bigint"`
+	Id               int    `json:"id" gorm:"primaryKey"`
+	UserId           int    `json:"user_id" gorm:"index;index:idx_support_tickets_user_reply,priority:1"`
+	Username         string `json:"username,omitempty" gorm:"-"`
+	Title            string `json:"title" gorm:"type:varchar(200)"`
+	Category         string `json:"category" gorm:"type:varchar(32)"`
+	Status           string `json:"status" gorm:"type:varchar(16);index"`
+	LastReplyAt      int64  `json:"last_reply_at" gorm:"bigint;default:0;index:idx_support_tickets_user_reply,priority:2"`
+	LastReplyByAdmin bool   `json:"last_reply_by_admin"`
+	UserLastReadAt   int64  `json:"user_last_read_at" gorm:"bigint;default:0"`
+	AdminLastReadAt  int64  `json:"admin_last_read_at" gorm:"bigint;default:0"`
+	Unread           bool   `json:"unread" gorm:"-"`
+	CreatedAt        int64  `json:"created_at" gorm:"bigint"`
+	UpdatedAt        int64  `json:"updated_at" gorm:"bigint"`
 }
 
 // SupportTicketMessage is one message inside a ticket; admin replies are
@@ -116,13 +116,13 @@ func applySupportTicketFilters(query *gorm.DB, filter SupportTicketFilter) (*gor
 	if filter.Category != "" {
 		query = query.Where("category = ?", filter.Category)
 	}
-	if filter.Keyword != "" {
-		pattern, err := sanitizeLikePattern(filter.Keyword)
-		if err != nil {
-			return nil, err
-		}
+	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
+		escaped := strings.ReplaceAll(kw, "!", "!!")
+		escaped = strings.ReplaceAll(escaped, "%", "!%")
+		escaped = strings.ReplaceAll(escaped, "_", "!_")
+		pattern := "%" + strings.ToLower(escaped) + "%"
 		query = query.Where(
-			"(title LIKE ? ESCAPE '!' OR EXISTS (SELECT 1 FROM support_ticket_messages m WHERE m.ticket_id = support_tickets.id AND m.content LIKE ? ESCAPE '!'))",
+			"(LOWER(title) LIKE ? ESCAPE '!' OR EXISTS (SELECT 1 FROM support_ticket_messages m WHERE m.ticket_id = support_tickets.id AND LOWER(m.content) LIKE ? ESCAPE '!'))",
 			pattern, pattern,
 		)
 	}

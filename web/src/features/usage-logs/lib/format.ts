@@ -479,6 +479,7 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'user.email_binding_resend': 'Email confirmation code resend',
 
   login: 'Logged in successfully via {{method}}',
+  login_failed: 'Failed password login attempt',
   // User management
   'user.create': 'Created user {{username}} (role {{role}})',
   'user.update': 'Updated user {{username}} (ID: {{id}})',
@@ -493,8 +494,16 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'user.passkey_register': 'Registered a passkey',
   'user.passkey_delete': 'Deleted a passkey',
   'user.topup_complete': 'Completed top-up order for the user',
+  'user.topup_refund': 'Refunded top-up order for the user',
   'user.reset_passkey': 'Reset the user passkey',
   'user.oauth_unbind': 'Removed an OAuth binding for the user',
+  // Support tickets & invoices
+  'support_ticket.admin_reply': 'Replied to support ticket #{{ticket_id}}',
+  'support_ticket.admin_status':
+    'Updated support ticket #{{ticket_id}} status to {{status}}',
+  'invoice.issued': 'Marked invoice request #{{invoice_id}} as issued',
+  'invoice.rejected': 'Rejected invoice request #{{invoice_id}}',
+  'invoice.voided': 'Voided invoice request #{{invoice_id}}',
   // System settings
   'option.update': 'Updated system setting {{key}}',
   'option.passkey_domains':
