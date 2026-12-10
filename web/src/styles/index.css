@@ -803,23 +803,45 @@ For commercial licensing, please contact support@quantumnous.com
   }
 }
 
-/* Sidebar typography: section titles stay sentence-case at 12px */
-.console-shell [data-slot='sidebar-group-label'] {
-  height: auto;
-  padding: 0.75rem 0.5rem 0.375rem;
-  font-size: 12px;
-  font-weight: 400;
+/* Sidebar typography, three levels: section titles stay sentence-case at
+ * 11px, entries sit at 14px and nested entries step down to 13px. Mobile
+ * sheets mount in a body portal outside `.console-shell`, so they are
+ * targeted directly. The title height is a variable because icon-collapsed
+ * mode collapses the row with a matching negative margin. */
+.console-shell [data-slot='sidebar-group-label'],
+[data-slot='sidebar'][data-mobile='true'] [data-slot='sidebar-group-label'] {
+  --sidebar-group-label-height: 1.75rem;
+  height: var(--sidebar-group-label-height);
+  padding: 0.375rem 0.5rem 0;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
   letter-spacing: 0;
   text-transform: none;
   color: var(--muted-foreground);
 }
 
-.console-shell [data-slot='sidebar-menu-button'] {
-  height: 2.5rem;
+/* Rows with nested entries are collapsible triggers and carry their own
+ * slot, so they are listed next to the plain buttons. */
+.console-shell [data-slot='sidebar-menu-button'],
+.console-shell [data-slot='collapsible-trigger'],
+[data-slot='sidebar'][data-mobile='true'] [data-slot='sidebar-menu-button'],
+[data-slot='sidebar'][data-mobile='true'] [data-slot='collapsible-trigger'] {
+  height: 2.25rem;
   border-radius: 8px;
   font-size: 14px;
   font-weight: 400;
   color: var(--sidebar-foreground);
+}
+
+.console-shell [data-slot='sidebar-menu-sub-button'],
+[data-slot='sidebar'][data-mobile='true']
+  [data-slot='sidebar-menu-sub-button'] {
+  font-size: 13px;
+}
+
+.console-shell [data-collapsible='icon'] [data-slot='sidebar-group-label'] {
+  margin-top: calc(-1 * var(--sidebar-group-label-height));
 }
 
 .console-shell [data-slot='sidebar-menu-button'][data-active='true'] {
@@ -862,24 +884,6 @@ html.light
 [data-slot='sidebar'][data-mobile='true'] {
   --sidebar: var(--card);
   --sidebar-foreground: var(--muted-foreground);
-}
-
-[data-slot='sidebar'][data-mobile='true'] [data-slot='sidebar-group-label'] {
-  height: auto;
-  padding: 0.75rem 0.5rem 0.375rem;
-  font-size: 12px;
-  font-weight: 400;
-  letter-spacing: 0;
-  text-transform: none;
-  color: var(--muted-foreground);
-}
-
-[data-slot='sidebar'][data-mobile='true'] [data-slot='sidebar-menu-button'] {
-  height: 2.5rem;
-  border-radius: 8px;
-  font-size: 14px;
-  font-weight: 400;
-  color: var(--sidebar-foreground);
 }
 
 [data-slot='sidebar'][data-mobile='true']

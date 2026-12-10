@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMemo } from 'react'
 
-import type { NavGroup, NavItem } from '@/components/layout/types'
+import type { NavGroup, NavItem, NavLink } from '@/components/layout/types'
 import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -210,6 +210,21 @@ function isModuleEnabled(
 }
 
 /**
+ * Check if a link is enabled. An entry that covers pages of several modules
+ * lists them in `configUrls`, and is enabled when any of them is.
+ */
+function isLinkEnabled(
+  item: Pick<NavLink, 'url' | 'configUrls'>,
+  adminConfig: SidebarModulesAdminConfig,
+  userConfig: SidebarModulesUserConfig
+): boolean {
+  const configUrls = item.configUrls ?? [item.url]
+  return configUrls.some((url) =>
+    isModuleEnabled(url as string, adminConfig, userConfig)
+  )
+}
+
+/**
  * Check if a navigation item should be visible
  */
 function isNavItemVisible(
@@ -231,17 +246,14 @@ function isNavItemVisible(
 
   // Handle direct link type
   if ('url' in item && item.url) {
-    const configUrls = item.configUrls ?? [item.url]
-    return configUrls.some((url) =>
-      isModuleEnabled(url as string, adminConfig, userConfig)
-    )
+    return isLinkEnabled(item as NavLink, adminConfig, userConfig)
   }
 
   // Handle collapsible type (with sub-items)
   if ('items' in item && item.items) {
     // If has sub-items, show this collapsible item if at least one sub-item is visible
     return item.items.some((subItem) =>
-      isModuleEnabled(subItem.url as string, adminConfig, userConfig)
+      isLinkEnabled(subItem, adminConfig, userConfig)
     )
   }
 
@@ -261,7 +273,7 @@ function filterNavItems(
       // If collapsible item, also filter its sub-items
       if ('items' in item && item.items) {
         const filteredSubItems = item.items.filter((subItem) =>
-          isModuleEnabled(subItem.url as string, adminConfig, userConfig)
+          isLinkEnabled(subItem, adminConfig, userConfig)
         )
 
         return {

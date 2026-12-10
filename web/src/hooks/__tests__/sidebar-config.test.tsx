@@ -35,6 +35,7 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { checkIsActive } from '@/components/layout/lib/url-utils'
+import type { NavCollapsible, NavGroup } from '@/components/layout/types'
 import { invalidateModelPricing } from '@/features/model-pricing/api'
 import {
   parseSidebarModulesAdmin,
@@ -92,6 +93,25 @@ function sidebarFor(admin?: object, user?: object, canConfigure = true) {
     { wrapper: Wrapper }
   )
   return result
+}
+
+/** Titles of every entry a user can reach, entries nested under a parent included. */
+function allEntryTitles(groups: NavGroup[]): string[] {
+  return groups
+    .flatMap((group) => group.items)
+    .flatMap((item) => [
+      item.title,
+      ...(item.items ?? []).map((sub) => sub.title),
+    ])
+}
+
+/** The collapsible Logs entry of the General section. */
+function logsEntry(groups: NavGroup[]) {
+  const logs = groups
+    .find((group) => group.id === 'general')
+    ?.items.find((item) => item.title === 'Logs')
+  expect(logs).toBeDefined()
+  return logs as NavCollapsible
 }
 
 describe('security sidebar visibility', () => {
@@ -191,29 +211,26 @@ describe('audit log sidebar entry', () => {
     config.console.audit = false
     const saved = parseSidebarModulesAdmin(serializeSidebarModulesAdmin(config))
     const { result } = sidebarFor(saved)
-    const titles = result.current
-      .flatMap((group) => group.items)
-      .map((item) => item.title)
+    const titles = allEntryTitles(result.current)
     expect(titles).not.toContain('Audit Logs')
     expect(titles).toContain('Usage Logs')
   })
 
-  it('legacy configurations show a separate Audit Logs link immediately after Usage Logs', () => {
+  it('legacy configurations nest Usage Logs, Audit Logs and Task Logs under one Logs entry', () => {
     const { result } = sidebarFor(
       { console: { enabled: true, log: true } },
       { console: { enabled: true, log: true } }
     )
-    const items =
-      result.current.find((group) => group.id === 'general')?.items ?? []
-    const usageIndex = items.findIndex((item) => item.title === 'Usage Logs')
-    expect(items[usageIndex + 1]).toMatchObject({
-      title: 'Audit Logs',
-      url: '/usage-logs/audit',
-    })
-    const selected = items.filter((item) =>
-      checkIsActive('/usage-logs/audit', item)
+    const logs = logsEntry(result.current)
+    expect(logs.items.map((subItem) => subItem.title)).toEqual([
+      'Usage Logs',
+      'Audit Logs',
+      'Task Logs',
+    ])
+    const selected = logs.items.filter((subItem) =>
+      checkIsActive('/usage-logs/audit', subItem)
     )
-    expect(selected.map((item) => item.title)).toEqual(['Audit Logs'])
+    expect(selected.map((subItem) => subItem.title)).toEqual(['Audit Logs'])
   })
 
   it.each([
@@ -225,21 +242,52 @@ describe('audit log sidebar entry', () => {
     'admin and personal visibility rules can hide Audit Logs (%j, %j)',
     (admin, user) => {
       const { result } = sidebarFor(admin, user)
-      expect(
-        result.current
-          .flatMap((group) => group.items)
-          .some((item) => item.title === 'Audit Logs')
-      ).toBe(false)
+      expect(allEntryTitles(result.current)).not.toContain('Audit Logs')
     }
   )
 
   it('hiding Usage Logs does not hide the independently configured Audit Logs entry', () => {
     const { result } = sidebarFor({ console: { enabled: true, log: false } })
-    const titles = result.current
-      .flatMap((group) => group.items)
-      .map((item) => item.title)
-    expect(titles).not.toContain('Usage Logs')
-    expect(titles).toContain('Audit Logs')
+    expect(allEntryTitles(result.current)).not.toContain('Usage Logs')
+    expect(
+      logsEntry(result.current).items.map((subItem) => subItem.title)
+    ).toEqual(['Audit Logs', 'Task Logs'])
+  })
+
+  it('the Logs entry is hidden when every log module is disabled', () => {
+    const { result } = sidebarFor({
+      console: {
+        enabled: true,
+        log: false,
+        audit: false,
+        midjourney: false,
+        task: false,
+      },
+    })
+    expect(allEntryTitles(result.current)).not.toContain('Logs')
+  })
+
+  it('Task Logs stays reachable under Logs when only the drawing module is enabled', () => {
+    const { result } = sidebarFor({
+      console: {
+        enabled: true,
+        log: false,
+        audit: false,
+        midjourney: true,
+        task: false,
+      },
+    })
+    expect(
+      logsEntry(result.current).items.map((subItem) => subItem.title)
+    ).toEqual(['Task Logs'])
+  })
+
+  it('the Logs entry opens on the drawing section owned by Task Logs', () => {
+    const { result } = sidebarFor()
+    const logs = logsEntry(result.current)
+    expect(checkIsActive('/usage-logs/drawing', logs)).toBe(true)
+    expect(checkIsActive('/usage-logs/audit', logs)).toBe(true)
+    expect(checkIsActive('/dashboard/overview', logs)).toBe(false)
   })
 })
 
