@@ -18,9 +18,22 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { expect, test } from 'vitest'
 
 import { PasswordInput } from '../password-input'
+
+function ControlledPasswordInput() {
+  const [value, setValue] = useState('')
+
+  return (
+    <PasswordInput
+      aria-label='Password'
+      value={value}
+      onChange={(event) => setValue(event.target.value)}
+    />
+  )
+}
 
 test('the visibility toggle names the action it will take and unmasks the value', async () => {
   const user = userEvent.setup()
@@ -34,4 +47,17 @@ test('the visibility toggle names the action it will take and unmasks the value'
   expect(
     screen.getByRole('button', { name: 'Hide password' })
   ).toBeInTheDocument()
+})
+
+test('revealing keeps a value that was filled into the field without the form being told', async () => {
+  const user = userEvent.setup()
+  render(<ControlledPasswordInput />)
+  const input = screen.getByLabelText<HTMLInputElement>('Password')
+  // A password manager that writes the value without dispatching input events.
+  input.value = 'browser-filled'
+
+  await user.click(screen.getByRole('button', { name: 'Show password' }))
+
+  expect(input).toHaveAttribute('type', 'text')
+  expect(input).toHaveValue('browser-filled')
 })

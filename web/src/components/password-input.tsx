@@ -35,19 +35,38 @@ type PasswordInputProps = Omit<
 export function PasswordInput({
   className,
   disabled,
+  onChange,
   ref,
+  value,
   ...props
 }: PasswordInputProps) {
   const { t } = useTranslation()
   const [showPassword, setShowPassword] = React.useState(false)
+  const containerRef = React.useRef<HTMLDivElement>(null)
   const visibilityLabel = showPassword ? t('Hide password') : t('Show password')
 
+  function toggleVisibility() {
+    const element = containerRef.current?.querySelector('input')
+    // A password manager may fill the field without the form being told.
+    // Report the DOM value before re-rendering, otherwise React restores the
+    // stale controlled value and erases the password.
+    if (value !== undefined && element && onChange && element.value !== value) {
+      onChange({
+        target: element,
+        currentTarget: element,
+      } as React.ChangeEvent<HTMLInputElement>)
+    }
+    setShowPassword((current) => !current)
+  }
+
   return (
-    <div className={cn('relative rounded-md', className)}>
+    <div ref={containerRef} className={cn('relative rounded-md', className)}>
       <Input
         type={showPassword ? 'text' : 'password'}
         ref={ref}
         disabled={disabled}
+        value={value}
+        onChange={onChange}
         {...props}
       />
       <Button
@@ -56,7 +75,7 @@ export function PasswordInput({
         variant='ghost'
         disabled={disabled}
         className='text-muted-foreground absolute end-1 top-1/2 h-6 w-6 -translate-y-1/2 rounded-md'
-        onClick={() => setShowPassword((prev) => !prev)}
+        onClick={toggleVisibility}
         aria-label={visibilityLabel}
       >
         {showPassword ? (
