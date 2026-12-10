@@ -14,6 +14,16 @@
 # new-api `build:` block and set NEW_API_IMAGE:
 #   NEW_API_IMAGE=registry.example.com/your-org/new-api:tag docker compose up -d
 #
+# Production (HTTPS through the bundled Caddy reverse proxy):
+#   Add these to the same .env file:
+#        SITE_ADDRESS=api.example.com   (public domain, without scheme or path)
+#        COMPOSE_PROFILES=https         (starts the caddy service)
+#        TRUSTED_PROXIES=172.28.0.0/24  (the proxy-network subnet defined below)
+#   Point the domain at this host, open ports 80 and 443, then run
+#   docker compose up -d. Caddy obtains and renews the certificate. Once
+#   SITE_ADDRESS is set, port 3000 binds to 127.0.0.1 only and
+#   SESSION_COOKIE_SECURE / SESSION_COOKIE_TRUSTED_URL are derived from it.
+#
 # Using MySQL instead of PostgreSQL:
 #   1. Comment out the postgres service and SQL_DSN line
 #   2. Uncomment the mysql service and SQL_DSN line
@@ -34,7 +44,11 @@ services:
     stop_grace_period: 130s
     command: --log-dir /app/logs
     ports:
-      - "3000:3000"
+      # 3000:3000 publishes the port on every host interface, 127.0.0.1:3000:3000
+      # on this machine only. Defaults to the latter once SITE_ADDRESS is set,
+      # leaving the reverse proxy as the only public entry. Override with
+      # NEW_API_PORT_BINDING in .env (留空时监听所有网卡；设置 SITE_ADDRESS 后默认只绑定 127.0.0.1)
+      - "${NEW_API_PORT_BINDING:-${SITE_ADDRESS:+127.0.0.1:}3000:3000}"
     volumes:
       - ./data:/data
       - ./logs:/app/logs
@@ -61,9 +75,16 @@ services:
 #      - DEFAULT_LANGUAGE=zh-CN  # 默认语言：日志输出，以及对方没有指定语言时返回的提示、邮件和通知；可选 en、zh-CN、zh-TW，不设置为 en (Default language of logs and of messages, emails and notifications when the reader states none: en, zh-CN or zh-TW; en if unset)
 #      - STREAMING_TIMEOUT=300  # 流模式无响应超时时间，单位秒，默认300秒，如果出现空补全可以尝试改为更大值 (Streaming timeout in seconds, default is 300s. Increase if experiencing empty completions)
 #      - RELAY_IDLE_CONN_TIMEOUT=90  # Relay HTTP 客户端空闲连接超时时间，单位秒，默认跟随 Go 标准库，设置为0表示不限制 (Relay HTTP client idle keep-alive timeout in seconds, defaults to Go standard library; set 0 to disable)
-#      - SESSION_COOKIE_SECURE=true  # true：启用 Secure Refresh Cookie 和严格 refresh/logout OriginGuard；false/未配置：关闭 OriginGuard，仅用于本地 HTTP (true: Secure cookie + strict refresh/logout OriginGuard; false/unset: guard disabled for local HTTP only)
-#      - SESSION_COOKIE_TRUSTED_URL=https://example.com,https://admin.example.com  # Secure=true 时必填的精确 HTTPS Origin；不是 relay CORS 白名单，不支持通配符/路径 (Required exact HTTPS origins when Secure=true; not a relay CORS allowlist, no wildcard/path)
-#      - TRUSTED_PROXIES=172.20.0.0/16  # 未配置时信任回环/RFC1918/fc00::/7 并告警，none 为严格模式，显式列表替代默认值 (Unset trusts loopback/RFC 1918/fc00::/7 with a warning; none trusts no proxies; an explicit list replaces defaults)
+      # Console origin and proxy trust. The defaults keep local HTTP development
+      # working; once SITE_ADDRESS is set they switch to production values:
+      # SESSION_COOKIE_SECURE=true and SESSION_COOKIE_TRUSTED_URL=https://<SITE_ADDRESS>.
+      # Set them explicitly in .env to override (true：启用 Secure Refresh Cookie 和严格
+      # refresh/logout OriginGuard；SESSION_COOKIE_TRUSTED_URL 必须是精确 HTTPS Origin，
+      # 不是 relay CORS 白名单，不支持通配符/路径)
+      - SESSION_COOKIE_SECURE=${SESSION_COOKIE_SECURE:-${SITE_ADDRESS:+true}}
+      - SESSION_COOKIE_TRUSTED_URL=${SESSION_COOKIE_TRUSTED_URL:-${SITE_ADDRESS:+https://$SITE_ADDRESS}}
+      # Gin 可信反向代理：生产环境填 Caddy 所在 proxy-network 的网段 (Trusted reverse proxy IPs/CIDRs: the proxy-network subnet below)
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
 #      - USER_SESSION_ACTIVE_LIMIT=50
 #      - USER_SESSION_ISSUANCE_LIMIT=100
 #      - USER_SESSION_ISSUANCE_WINDOW_SECONDS=86400  # 不得大于 revoked 保留期 (must not exceed revoked retention)
@@ -85,12 +106,44 @@ services:
 #        condition: service_started  # Uncomment if using ClickHouse for LOG_SQL_DSN
     networks:
       - new-api-network
+      # Reached by the reverse proxy; only this network may supply forwarded client IPs
+      - proxy-network
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/readyz || exit 1"]
       interval: 30s
       timeout: 5s
       start_period: 15s
       retries: 3
+
+  # Optional HTTPS reverse proxy, enabled with COMPOSE_PROFILES=https in .env.
+  # It needs SITE_ADDRESS and publishes ports 80 and 443 on the host; see Caddyfile.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    container_name: caddy
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    environment:
+      - SITE_ADDRESS=${SITE_ADDRESS:-}
+      - NEW_API_UPSTREAM=new-api:3000
+    # With an empty SITE_ADDRESS, Caddy would start and serve plain HTTP on
+    # port 443 for any host, so refuse to start until .env names the domain.
+    command:
+      - sh
+      - -c
+      - |
+        case "$$SITE_ADDRESS" in
+          ''|*[!A-Za-z0-9.-]*) echo "Set SITE_ADDRESS in .env to the bare public domain of this site, e.g. api.example.com (no scheme, path or port)" >&2; exit 1 ;;
+        esac
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    networks:
+      - proxy-network
 
   redis:
     image: redis:7-alpine
@@ -177,9 +230,19 @@ services:
 volumes:
   pg_data:
   redis_data:
+  caddy_data:  # Caddy 证书与账号密钥 (certificates and account keys)
+  caddy_config:
 #  mysql_data:
 #  clickhouse_data:
 
 networks:
   new-api-network:
     driver: bridge
+  # Joined by new-api and the reverse proxy only. The subnet is fixed so that
+  # new-api can trust exactly this range through TRUSTED_PROXIES; if it overlaps
+  # an existing Docker network on the host, change it here and in .env together.
+  proxy-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

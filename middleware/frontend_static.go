@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"html"
 	"io"
 	"mime"
 	"net/http"
@@ -12,10 +13,37 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/QuantumNous/new-api/common"
 	ginGzip "github.com/gin-contrib/gzip"
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
 )
+
+// RenderIndexPage sets the SPA entry document's title to the current system
+// name, so the browser tab shows the branded name on first paint instead of
+// the build-time title until the JavaScript bundle replaces it.
+func RenderIndexPage(indexPage []byte) []byte {
+	openTag := []byte("<title>")
+	start := bytes.Index(indexPage, openTag)
+	if start < 0 {
+		return indexPage
+	}
+	contentStart := start + len(openTag)
+	end := bytes.Index(indexPage[contentStart:], []byte("</title>"))
+	if end < 0 {
+		return indexPage
+	}
+	systemName := strings.TrimSpace(common.SystemName)
+	if systemName == "" {
+		return indexPage
+	}
+	title := []byte(html.EscapeString(systemName))
+	rendered := make([]byte, 0, len(indexPage)-end+len(title))
+	rendered = append(rendered, indexPage[:contentStart]...)
+	rendered = append(rendered, title...)
+	rendered = append(rendered, indexPage[contentStart+end:]...)
+	return rendered
+}
 
 // precompressedFile is the gzip encoding of one frontend build file.
 type precompressedFile struct {

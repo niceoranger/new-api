@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -103,4 +104,22 @@ func TestServeFrontendFilesCompressesEachFileOnce(t *testing.T) {
 	missing := performFrontendRequest(router, http.MethodGet, "/static/js/missing.js", "gzip")
 	assert.Equal(t, http.StatusTeapot, missing.Code)
 	assert.Equal(t, "fallback", missing.Body.String())
+}
+
+func TestRenderIndexPageUsesSystemName(t *testing.T) {
+	original := common.SystemName
+	t.Cleanup(func() { common.SystemName = original })
+	common.SystemName = "稳得AI <b>"
+
+	page := []byte(`<html><head><title>API Gateway</title></head></html>`)
+	assert.Equal(t,
+		`<html><head><title>稳得AI &lt;b&gt;</title></head></html>`,
+		string(RenderIndexPage(page)),
+	)
+
+	noTitle := []byte(`<html></html>`)
+	assert.Equal(t, noTitle, RenderIndexPage(noTitle))
+
+	common.SystemName = "  "
+	assert.Equal(t, string(page), string(RenderIndexPage(page)))
 }

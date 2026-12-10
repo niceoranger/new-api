@@ -1,0 +1,40 @@
+# HTTPS reverse proxy for new-api.
+#
+# Caddy obtains and renews the certificate for SITE_ADDRESS, redirects HTTP to
+# HTTPS, and passes WebSocket upgrades through without extra configuration.
+#
+# This file is mounted by the `caddy` service in docker-compose.yml. Both values
+# below come from the service environment:
+#   SITE_ADDRESS      Public domain of the site, without scheme or path.
+#                     Required: the compose service refuses to start while it
+#                     is empty or malformed.
+#   NEW_API_UPSTREAM  Address new-api listens on. Defaults to 127.0.0.1:3000;
+#                     the compose service sets it to new-api:3000.
+#
+# new-api 的 HTTPS 反向代理：证书自动申请与续期，HTTP 自动跳转 HTTPS，
+# WebSocket 无需额外配置。
+{
+	# Serve HTTP/1.1 and HTTP/2 only: the caddy service in docker-compose.yml
+	# publishes TCP ports, so HTTP/3 would be advertised but unreachable.
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://{$SITE_ADDRESS} {
+	# Access log, one JSON line per request: `docker compose logs caddy`.
+	# 访问日志
+	log
+
+	# Once a browser has reached this host over HTTPS, refuse plain HTTP for a
+	# year so the console login cannot be downgraded.
+	# 已通过 HTTPS 访问过的浏览器一年内强制使用 HTTPS
+	header Strict-Transport-Security "max-age=31536000"
+
+	reverse_proxy {$NEW_API_UPSTREAM:127.0.0.1:3000} {
+		# Forward streamed responses as they arrive instead of buffering them.
+		# Model output and console event streams depend on this.
+		# 流式响应即时转发，不做缓冲
+		flush_interval -1
+	}
+}

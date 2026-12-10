@@ -21,6 +21,10 @@ type WebAssets struct {
 func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.HandlerFunc) {
 	frontendFS := common.EmbedFolder(assets.BuildFS, "web/dist")
 	compress := gzip.Gzip(gzip.DefaultCompression)
+	serveIndexPage := func(c *gin.Context) {
+		c.Header("Cache-Control", "no-cache")
+		c.Data(http.StatusOK, "text/html; charset=utf-8", middleware.RenderIndexPage(assets.IndexPage))
+	}
 
 	router.NoRoute(
 		pluginDispatcher,
@@ -34,14 +38,22 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 		middleware.AccessTokenAudit(),
 		middleware.GlobalWebRateLimit(frontendFS),
 		middleware.Cache(),
+		func(c *gin.Context) {
+			// The entry document is served here instead of by the file server
+			// so its title carries the current system name on first paint.
+			if c.Request.URL.Path != "/" {
+				return
+			}
+			serveIndexPage(c)
+			c.Abort()
+		},
 		middleware.ServeFrontendFiles(frontendFS),
 		func(c *gin.Context) {
 			if strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") || strings.HasPrefix(c.Request.RequestURI, "/assets") {
 				controller.RelayNotFound(c)
 				return
 			}
-			c.Header("Cache-Control", "no-cache")
-			c.Data(http.StatusOK, "text/html; charset=utf-8", assets.IndexPage)
+			serveIndexPage(c)
 		},
 	)
 }

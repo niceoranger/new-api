@@ -1137,6 +1137,11 @@ func TestWebFallbackDoesNotCacheMissingAPIOrAssets(t *testing.T) {
 	assert.Equal(t, http.StatusOK, page.Code)
 	assert.Equal(t, "dashboard", page.Body.String())
 	assert.Equal(t, "no-cache", page.Header().Get("Cache-Control"))
+
+	root := performPluginRequest(outer, http.MethodGet, "/")
+	assert.Equal(t, http.StatusOK, root.Code)
+	assert.Equal(t, "dashboard", root.Body.String())
+	assert.Equal(t, "no-cache", root.Header().Get("Cache-Control"))
 }
 
 func TestSecurityRoutesDisableCachingBeforeAuthentication(t *testing.T) {
