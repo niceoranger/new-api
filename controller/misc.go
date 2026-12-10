@@ -332,37 +332,55 @@ func SendPasswordResetEmail(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if user, err := model.GetUniqueUserByEmail(email); err == nil {
-		storedEmail := model.NormalizeEmail(user.Email)
-		if storedEmail != "" && storedEmail == email {
-			code := common.GenerateVerificationCode(0)
-			common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
-			link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", system_setting.ServerAddress, url.QueryEscape(storedEmail), url.QueryEscape(code))
-			lang := user.GetSetting().Language
-			if lang == "" {
-				lang = i18n.StatedLang(c)
-			}
-			systemName := map[string]any{"SystemName": common.SystemName}
-			linkParams := map[string]any{"Link": link}
-			subject := i18n.Translate(lang, i18n.MsgEmailPasswordResetSubject, systemName)
-			content := fmt.Sprintf("<p>%s</p>"+
-				"<p>%s</p>"+
-				"<p>%s </p>"+
-				"<p>%s</p>",
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetGreeting, systemName),
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetLink, linkParams),
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, linkParams),
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
-			// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
-			err := common.SendEmail(subject, strings.TrimSpace(user.Email), content)
-			if err != nil {
-				// A newer delivery may already have replaced this code.
-				common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
-				logger.LogError(c.Request.Context(), common.LogText("failed to send password reset email to %s: %s", storedEmail, err.Error()))
-			}
+	user, err := model.GetUniqueUserByEmail(email)
+	if errors.Is(err, model.ErrEmailNotFound) {
+		// The address may have been typed as the username at sign-up. It was never
+		// verified there, so it is not a recovery address for that account. The
+		// username match is exact, as it is when signing in.
+		named, lookupErr := model.CheckUserExistOrDeleted(email, "")
+		switch {
+		case lookupErr != nil:
+			err = lookupErr
+		case !named:
+			common.ApiErrorT(c, "Account is not registered")
+			return
+		default:
+			err = nil
 		}
-	} else if err != nil && !errors.Is(err, model.ErrEmailNotFound) {
+	}
+	if err != nil {
 		logger.LogWarn(c.Request.Context(), common.LogText("skip password reset email for %s: %s", email, err.Error()))
+	}
+	if user == nil {
+		// Nothing is delivered, so the request must not be reported as sent.
+		common.ApiErrorT(c, "This email is not bound to any account, so the password cannot be reset by email. Contact the administrator.")
+		return
+	}
+	storedEmail := model.NormalizeEmail(user.Email)
+	code := common.GenerateVerificationCode(0)
+	common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+	link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", system_setting.ServerAddress, url.QueryEscape(storedEmail), url.QueryEscape(code))
+	lang := user.GetSetting().Language
+	if lang == "" {
+		lang = i18n.StatedLang(c)
+	}
+	systemName := map[string]any{"SystemName": common.SystemName}
+	linkParams := map[string]any{"Link": link}
+	subject := i18n.Translate(lang, i18n.MsgEmailPasswordResetSubject, systemName)
+	content := fmt.Sprintf("<p>%s</p>"+
+		"<p>%s</p>"+
+		"<p>%s </p>"+
+		"<p>%s</p>",
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetGreeting, systemName),
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetLink, linkParams),
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, linkParams),
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
+	// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
+	err = common.SendEmail(subject, strings.TrimSpace(user.Email), content)
+	if err != nil {
+		// A newer delivery may already have replaced this code.
+		common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+		logger.LogError(c.Request.Context(), common.LogText("failed to send password reset email to %s: %s", storedEmail, err.Error()))
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

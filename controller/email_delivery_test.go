@@ -289,6 +289,13 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 		AffCode:  "oth1",
 		Status:   common.UserStatusEnabled,
 	}).Error)
+	// Signed up with the address typed as the username, without an email on file.
+	require.NoError(t, db.Create(&model.User{
+		Username: "typed@example.com",
+		Password: originalHash,
+		AffCode:  "typ1",
+		Status:   common.UserStatusEnabled,
+	}).Error)
 
 	type deliveredEmail struct {
 		To   []string
@@ -320,21 +327,34 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 
 	tokenRe := regexp.MustCompile(`https://gateway\.example/user/reset\?email=([^&'"<\s]+)&token=([0-9a-f]+)`)
 
-	// 1. Accent look-alike address does not match victim and sends no mail.
+	// 1. Accent look-alike address matches no account: nothing is sent and the
+	// response says so instead of claiming the email was sent.
 	resp := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(resp)
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("victim+tag@exámple.com"), nil)
 	SendPasswordResetEmail(ctx)
 	require.Equal(t, http.StatusOK, resp.Code)
-	assert.Contains(t, resp.Body.String(), `"success":true`)
+	assert.Contains(t, resp.Body.String(), `"success":false`)
+	assert.Contains(t, resp.Body.String(), `"message_key":"Account is not registered"`)
 	assert.Empty(t, delivered)
 
-	// 2. Preserve the mailbox on file for delivery, but use the normalized key in the URL.
+	// 2. An address that was only typed as the username is not a recovery address.
+	resp = httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(resp)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("Typed@example.com"), nil)
+	SendPasswordResetEmail(ctx)
+	require.Equal(t, http.StatusOK, resp.Code)
+	assert.Contains(t, resp.Body.String(), `"success":false`)
+	assert.Contains(t, resp.Body.String(), `"message_key":"This email is not bound to any account`)
+	assert.Empty(t, delivered)
+
+	// 3. Preserve the mailbox on file for delivery, but use the normalized key in the URL.
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("VICTIM+TAG@EXAMPLE.COM"), nil)
 	SendPasswordResetEmail(ctx)
 	require.Equal(t, http.StatusOK, resp.Code)
+	assert.Contains(t, resp.Body.String(), `"success":true`)
 	require.Len(t, delivered, 1)
 	assert.Equal(t, []string{victim.Email}, delivered[0].To)
 	matches := tokenRe.FindStringSubmatch(delivered[0].HTML)
@@ -342,14 +362,14 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	assert.Equal(t, url.QueryEscape("victim+tag@example.com"), matches[1])
 	token := matches[2]
 
-	// 3. Redeeming with look-alike email fails even with the real token.
+	// 4. Redeeming with look-alike email fails even with the real token.
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@exámple.com","token":"`+token+`"}`))
 	ResetPassword(ctx)
 	assert.Contains(t, resp.Body.String(), `"success":false`)
 
-	// 4. Redeeming once with the real email resets the password and rotates auth version.
+	// 5. Redeeming once with the real email resets the password and rotates auth version.
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"Victim+Tag@Example.com","token":"`+token+`"}`))
@@ -369,14 +389,14 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	assert.False(t, common.ValidatePasswordAndHash("OriginalPass123!", updated.Password))
 	assert.Equal(t, int64(2), updated.AuthVersion)
 
-	// 5. Replaying the same token is rejected.
+	// 6. Replaying the same token is rejected.
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@example.com","token":"`+token+`"}`))
 	ResetPassword(ctx)
 	assert.Contains(t, resp.Body.String(), `"success":false`)
 
-	// 6. Failed delivery revokes the generated token so no undelivered code remains active.
+	// 7. Failed delivery revokes the generated token so no undelivered code remains active.
 	failDelivery = true
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
@@ -395,7 +415,7 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	require.Len(t, delivered, 3)
 	assert.True(t, common.ConsumeCodeWithKey(model.NormalizeEmail(victim.Email), replacementCode, common.PasswordResetPurpose))
 
-	// 7. Expired token is rejected and cleared.
+	// 8. Expired token is rejected and cleared.
 	failDelivery = false
 	common.VerificationValidMinutes = 0
 	common.RegisterVerificationCodeWithKey("victim+tag@example.com", "expired-token-value", common.PasswordResetPurpose)
@@ -404,4 +424,21 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@example.com","token":"expired-token-value"}`))
 	ResetPassword(ctx)
 	assert.Contains(t, resp.Body.String(), `"success":false`)
+
+	// 9. An email shared by two accounts identifies neither, so nothing is sent.
+	require.NoError(t, db.Create(&model.User{
+		Username: "twin",
+		Password: originalHash,
+		Email:    "victim+tag@example.com",
+		AffCode:  "twn1",
+		Status:   common.UserStatusEnabled,
+	}).Error)
+	resp = httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(resp)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("victim+tag@example.com"), nil)
+	SendPasswordResetEmail(ctx)
+	require.Equal(t, http.StatusOK, resp.Code)
+	assert.Contains(t, resp.Body.String(), `"success":false`)
+	assert.Contains(t, resp.Body.String(), `"message_key":"This email is not bound to any account`)
+	assert.Len(t, delivered, 3)
 }
