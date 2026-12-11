@@ -47,7 +47,10 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
           className='console-shell flex-col'
         >
           <SkipToMain />
-          <AppHeader />
+          {/* No site tabs (Home / Console / Docs / About) in the console
+              header: the sidebar navigates the console and the brand links
+              back home. */}
+          <AppHeader showTopNav={false} />
           <div className='flex min-h-0 w-full flex-1'>
             <AppSidebar />
             <SidebarInset
