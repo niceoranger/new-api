@@ -301,7 +301,6 @@ describe('audit log sidebar entry', () => {
 describe('model list entry', () => {
   const PRICING_MODULE = {
     pricing: { enabled: true, requireAuth: false },
-    rankings: { enabled: true, requireAuth: false },
   }
 
   it('lists Model List directly above Channel Status in the General section', () => {
@@ -342,10 +341,31 @@ describe('model list entry', () => {
     expect(result.current.map((link) => link.href)).toEqual([
       '/',
       '/dashboard',
-      '/rankings',
       '/docs',
       '/about',
     ])
+  })
+})
+
+describe('removed rankings page', () => {
+  it('stays out of the header links even when an older configuration still enables it', () => {
+    const { Wrapper } = sidebarFor(undefined, undefined, true, {
+      // HeaderNavModules saved before the page was removed still carries the
+      // rankings entry.
+      HeaderNavModules: {
+        pricing: { enabled: true, requireAuth: false },
+        rankings: { enabled: true, requireAuth: false },
+      },
+    })
+    const { result } = renderHook(() => useTopNavLinks(), { wrapper: Wrapper })
+
+    expect(result.current.map((link) => link.href)).toEqual([
+      '/',
+      '/dashboard',
+      '/docs',
+      '/about',
+    ])
+    expect(result.current.map((link) => link.title)).not.toContain('Rankings')
   })
 })
 

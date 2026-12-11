@@ -14,12 +14,16 @@ import (
 
 // ModelSquareOrder lists model names for the model square sorts. Models
 // missing from a list follow it by name. It holds no usage figures, because
-// the model square can be public while the rankings page is off.
+// the model square can be public.
 type ModelSquareOrder struct {
 	Recommended []string `json:"recommended"`
 	Requests    []string `json:"requests"`
 	Tokens      []string `json:"tokens"`
 }
+
+// modelUsageCacheTTL is how long one usage snapshot serves the model square
+// sorts before the dashboard data is summed again.
+const modelUsageCacheTTL = 5 * time.Minute
 
 type modelUsageCacheItem struct {
 	expiresAt time.Time
@@ -32,7 +36,7 @@ var (
 )
 
 // GetModelUsageTotals returns each model's usage over the last days, cached
-// like the rankings. Without dashboard data there is no usage.
+// for modelUsageCacheTTL. Without dashboard data there is no usage.
 func GetModelUsageTotals(days int) ([]model.ModelUsageTotal, error) {
 	if !common.DataExportEnabled {
 		return nil, nil
@@ -50,7 +54,7 @@ func GetModelUsageTotals(days int) ([]model.ModelUsageTotal, error) {
 		return nil, err
 	}
 	modelUsageCacheMu.Lock()
-	modelUsageCache[days] = modelUsageCacheItem{expiresAt: now.Add(rankingCacheTTL), totals: totals}
+	modelUsageCache[days] = modelUsageCacheItem{expiresAt: now.Add(modelUsageCacheTTL), totals: totals}
 	modelUsageCacheMu.Unlock()
 	return totals, nil
 }

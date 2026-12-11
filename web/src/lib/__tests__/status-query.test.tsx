@@ -23,10 +23,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 
 import { useStatus } from '@/hooks/use-status'
 import { api } from '@/lib/api'
-import {
-  getModuleAccessForGuard,
-  type HeaderNavModule,
-} from '@/lib/nav-modules'
+import { getModuleAccessForGuard } from '@/lib/nav-modules'
 import {
   STATUS_QUERY_KEY,
   ensureStatus,
@@ -99,7 +96,7 @@ describe('shared status query deduplication', () => {
           STATUS_QUERY_KEY,
           {
             system_name: 'old',
-            HeaderNavModules: { pricing: false, rankings: false },
+            HeaderNavModules: { pricing: false },
           },
           { updatedAt: Date.now() - 600_000 }
         )
@@ -108,7 +105,6 @@ describe('shared status query deduplication', () => {
         system_name: 'shared',
         HeaderNavModules: {
           pricing: { enabled: true, requireAuth: true },
-          rankings: { enabled: true, requireAuth: false },
         },
       }
       let resolveStatus!: (value: { data: unknown }) => void
@@ -122,7 +118,7 @@ describe('shared status query deduplication', () => {
       let guardsResolved = false
       const guards = Promise.all([
         getModuleAccessForGuard(queryClient, 'pricing'),
-        getModuleAccessForGuard(queryClient, 'rankings'),
+        getModuleAccessForGuard(queryClient, 'pricing'),
       ]).then((result) => {
         guardsResolved = true
         return result
@@ -135,7 +131,7 @@ describe('shared status query deduplication', () => {
       resolveStatus({ data: { success: true, data: status } })
       expect(await guards).toEqual([
         { enabled: true, requireAuth: true },
-        { enabled: true, requireAuth: false },
+        { enabled: true, requireAuth: true },
       ])
       await waitFor(() =>
         expect(hook.result.current.status?.system_name).toBe('shared')
@@ -183,44 +179,41 @@ describe('shared status query deduplication', () => {
 describe('module guard status freshness', () => {
   test.each([
     {
-      module: 'pricing',
+      name: 'module is turned on',
       before: { enabled: false, requireAuth: false },
       after: { enabled: true, requireAuth: false },
     },
     {
-      module: 'rankings',
+      name: 'module is turned off',
       before: { enabled: true, requireAuth: false },
       after: { enabled: false, requireAuth: false },
     },
     {
-      module: 'pricing',
+      name: 'login becomes required',
       before: { enabled: true, requireAuth: false },
       after: { enabled: true, requireAuth: true },
     },
     {
-      module: 'rankings',
+      name: 'login is no longer required',
       before: { enabled: true, requireAuth: true },
       after: { enabled: true, requireAuth: false },
     },
-  ])('uses refreshed $module access: $before -> $after', async (scenario) => {
+  ])('uses refreshed pricing access when the $name', async (scenario) => {
     const queryClient = createQueryClient()
     queryClient.setQueryData(
       STATUS_QUERY_KEY,
-      { HeaderNavModules: { [scenario.module]: scenario.before } },
+      { HeaderNavModules: { pricing: scenario.before } },
       { updatedAt: Date.now() - 600_000 }
     )
     apiClient.get = async () => ({
       data: {
         success: true,
-        data: { HeaderNavModules: { [scenario.module]: scenario.after } },
+        data: { HeaderNavModules: { pricing: scenario.after } },
       },
     })
-    expect(
-      await getModuleAccessForGuard(
-        queryClient,
-        scenario.module as HeaderNavModule
-      )
-    ).toEqual(scenario.after)
+    expect(await getModuleAccessForGuard(queryClient, 'pricing')).toEqual(
+      scenario.after
+    )
   })
 
   test('reuses fresh access but refreshes explicitly invalidated access', async () => {
