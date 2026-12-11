@@ -26,6 +26,7 @@ import {
   Gift,
   Key,
   LayoutDashboard,
+  LayoutList,
   LifeBuoy,
   MessageSquare,
   PlugZap,
@@ -45,6 +46,8 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import type { SidebarBadges, SidebarData } from '@/components/layout/types'
+import { useStatus } from '@/hooks/use-status'
+import { getModuleAccessFromStatus } from '@/lib/nav-modules'
 import { ROLE } from '@/lib/roles'
 
 /**
@@ -55,6 +58,11 @@ import { ROLE } from '@/lib/roles'
  */
 export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
+  const { status } = useStatus()
+
+  // The model catalog shares the header "pricing" module switch: turning the
+  // module off closes `/api/pricing`, so its sidebar entry goes away too.
+  const modelListEnabled = getModuleAccessFromStatus(status, 'pricing').enabled
 
   return {
     navGroups: [
@@ -115,6 +123,9 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
               },
             ],
           },
+          ...(modelListEnabled
+            ? [{ title: t('Model List'), url: '/pricing', icon: LayoutList }]
+            : []),
           {
             title: t('Channel Status'),
             url: '/channel-status',

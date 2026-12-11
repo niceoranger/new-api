@@ -102,7 +102,7 @@ test('columns passed by a page render outside demo mode and keep # links as nati
   await renderFooter(HOME_COLUMNS)
 
   expect(screen.getByText('Product')).toBeVisible()
-  expect(screen.getByRole('link', { name: 'Model plaza' })).toHaveAttribute(
+  expect(screen.getByRole('link', { name: 'Model List' })).toHaveAttribute(
     'href',
     '/pricing'
   )

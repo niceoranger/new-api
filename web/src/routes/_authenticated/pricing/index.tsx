@@ -21,7 +21,6 @@ import z from 'zod'
 
 import { Pricing } from '@/features/pricing'
 import { getModuleAccessForGuard } from '@/lib/nav-modules'
-import { useAuthStore } from '@/stores/auth-store'
 
 const pricingSearchSchema = z.object({
   search: z.string().optional(),
@@ -36,21 +35,14 @@ const pricingSearchSchema = z.object({
   rechargePrice: z.boolean().optional(),
 })
 
-export const Route = createFileRoute('/pricing/')({
+export const Route = createFileRoute('/_authenticated/pricing/')({
   validateSearch: pricingSearchSchema,
-  beforeLoad: async ({ context, location }) => {
+  beforeLoad: async ({ context }) => {
+    // The authenticated layout already requires a session, so this only
+    // closes the page when the admin turns the model catalog off.
     const access = await getModuleAccessForGuard(context.queryClient, 'pricing')
     if (!access.enabled) {
       throw redirect({ to: '/' })
-    }
-    if (access.requireAuth) {
-      const { auth } = useAuthStore.getState()
-      if (!auth.user) {
-        throw redirect({
-          to: '/sign-in',
-          search: { redirect: location.href },
-        })
-      }
     }
   },
   component: Pricing,

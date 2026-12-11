@@ -42,6 +42,9 @@ export type TopNavLink = {
  *   docs: true,
  *   about: true
  * }
+ *
+ * The `pricing` entry has no link here: the model catalog is a console
+ * sub-page reached from the sidebar, and the entry only switches it on or off.
  */
 export function useTopNavLinks(): TopNavLink[] {
   const { t } = useTranslation()
@@ -70,13 +73,6 @@ export function useTopNavLinks(): TopNavLink[] {
   // Console -> /dashboard (new console path)
   if (modules?.console !== false) {
     links.push({ title: t('Console'), href: '/dashboard' })
-  }
-
-  // Pricing
-  const pricing = modules?.pricing
-  if (pricing && typeof pricing === 'object' && pricing.enabled) {
-    const requiresAuth = pricing.requireAuth && !isAuthed
-    links.push({ title: t('Model Square'), href: '/pricing', requiresAuth })
   }
 
   // Rankings

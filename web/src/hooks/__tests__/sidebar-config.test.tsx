@@ -52,6 +52,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { useSidebarConfig } from '../use-sidebar-config'
 import { useSidebarData } from '../use-sidebar-data'
 import { useSidebarView } from '../use-sidebar-view'
+import { useTopNavLinks } from '../use-top-nav-links'
 
 beforeEach(() => {
   vi.stubGlobal('localStorage', {
@@ -67,11 +68,17 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-function sidebarFor(admin?: object, user?: object, canConfigure = true) {
+function sidebarFor(
+  admin?: object,
+  user?: object,
+  canConfigure = true,
+  status: Record<string, unknown> = {}
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   client.setQueryData(['status'], {
+    ...status,
     SidebarModulesAdmin: admin ? JSON.stringify(admin) : '',
   })
   useAuthStore.getState().auth.setUser({
@@ -88,11 +95,11 @@ function sidebarFor(admin?: object, user?: object, canConfigure = true) {
       </QueryClientProvider>
     )
   }
-  const result = renderHook(
+  const rendered = renderHook(
     () => useSidebarConfig(useSidebarData().navGroups),
     { wrapper: Wrapper }
   )
-  return result
+  return { ...rendered, Wrapper }
 }
 
 /** Titles of every entry a user can reach, entries nested under a parent included. */
@@ -288,6 +295,57 @@ describe('audit log sidebar entry', () => {
     expect(checkIsActive('/usage-logs/drawing', logs)).toBe(true)
     expect(checkIsActive('/usage-logs/audit', logs)).toBe(true)
     expect(checkIsActive('/dashboard/overview', logs)).toBe(false)
+  })
+})
+
+describe('model list entry', () => {
+  const PRICING_MODULE = {
+    pricing: { enabled: true, requireAuth: false },
+    rankings: { enabled: true, requireAuth: false },
+  }
+
+  it('lists Model List directly above Channel Status in the General section', () => {
+    const { result } = sidebarFor(undefined, undefined, true, {
+      HeaderNavModules: PRICING_MODULE,
+    })
+    const general = result.current.find((group) => group.id === 'general')
+    const titles = general?.items.map((item) => item.title) ?? []
+    expect(titles).toEqual([
+      'Overview',
+      'Dashboard',
+      'API Keys',
+      'Logs',
+      'Model List',
+      'Channel Status',
+      'Model Monitor',
+    ])
+    expect(
+      general?.items.find((item) => item.title === 'Model List')?.url
+    ).toBe('/pricing')
+  })
+
+  it('hides Model List together with the page when the pricing module is off', () => {
+    const { result } = sidebarFor(undefined, undefined, true, {
+      HeaderNavModules: { ...PRICING_MODULE, pricing: { enabled: false } },
+    })
+
+    expect(allEntryTitles(result.current)).not.toContain('Model List')
+    expect(allEntryTitles(result.current)).toContain('Channel Status')
+  })
+
+  it('keeps the model catalog out of the header links, where it used to sit', () => {
+    const { Wrapper } = sidebarFor(undefined, undefined, true, {
+      HeaderNavModules: PRICING_MODULE,
+    })
+    const { result } = renderHook(() => useTopNavLinks(), { wrapper: Wrapper })
+
+    expect(result.current.map((link) => link.href)).toEqual([
+      '/',
+      '/dashboard',
+      '/rankings',
+      '/docs',
+      '/about',
+    ])
   })
 })
 
