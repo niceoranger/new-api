@@ -348,17 +348,21 @@ describe('model list entry', () => {
 })
 
 describe('account information group', () => {
-  it('opens with the dashboard overview entry and keeps the chat presets below it', () => {
+  it('holds only the dashboard overview entry', () => {
     const { result } = sidebarFor()
     const group = result.current.find((item) => item.id === 'chat')
 
     expect(group?.title).toBe('Account information')
     expect(group?.items.map((item) => item.title)).toEqual([
       'Dashboard Overview',
-      'Chat',
     ])
     expect(group?.items[0]?.url).toBe('/dashboard/overview')
-    expect(group?.items[1]).toMatchObject({ type: 'chat-presets' })
+  })
+
+  it('no longer offers the removed chat entry', () => {
+    const { result } = sidebarFor()
+
+    expect(allEntryTitles(result.current)).not.toContain('Chat')
   })
 
   it('takes the overview entry out of the General section', () => {
@@ -376,7 +380,7 @@ describe('account information group', () => {
     })
 
     expect(allEntryTitles(result.current)).not.toContain('Dashboard Overview')
-    expect(allEntryTitles(result.current)).toContain('Chat')
+    expect(allEntryTitles(result.current)).toContain('API Keys')
   })
 })
 
@@ -395,7 +399,7 @@ describe('playground entry', () => {
       result.current
         .find((group) => group.id === 'chat')
         ?.items.map((item) => item.title)
-    ).toEqual(['Dashboard Overview', 'Chat'])
+    ).toEqual(['Dashboard Overview'])
   })
 
   it.each([

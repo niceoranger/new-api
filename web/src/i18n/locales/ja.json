@@ -7026,6 +7026,7 @@
     "Test Mode": "テストモード",
     "Test Model": "モデルをテスト",
     "Test models and prompts from the browser": "ブラウザでモデルとプロンプトをテスト",
+    "Test prompts and models in the playground.": "プレイグラウンドでプロンプトとモデルを試せます。",
     "Test selected models": "選択したモデルをテスト",
     "Testing all enabled channels started. Please refresh to see results.": "有効な全チャネルのテストを開始しました。結果を確認するにはページを更新してください。",
     "Testing...": "テスト中...",

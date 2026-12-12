@@ -86,13 +86,6 @@ export function resolveLegacyRoute(rawHref: string): string | null {
     const target = legacySettingsTabs[tab] ?? '/system-settings'
     return buildTargetHref(target, source)
   }
-  if (pathname === '/console/chat') {
-    return buildTargetHref('/dashboard', source)
-  }
-  if (pathname.startsWith('/console/chat/')) {
-    const chatID = pathname.slice('/console/chat/'.length)
-    return buildTargetHref(chatID ? `/chat/${chatID}` : '/dashboard', source)
-  }
 
   const target = legacyConsoleRoutes[pathname]
   if (target) return buildTargetHref(target, source)
