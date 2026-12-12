@@ -78,7 +78,8 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
   const isSubscription = tradeNo.startsWith('SUBUSR')
   const isResuming = Boolean(order?.resuming)
   const safePayUrl = getSafeHttpUrl(order?.pay_url)
-  // Only a gateway-generated QR code is a QR payload. A pay URL is a cashier
+  // Only qr_code is a QR payload: a gateway-generated code, or the Alipay
+  // 手机网站支付 link for an application without 当面付. A pay URL is a cashier
   // page (for example WeChat's H5 page), never something to encode as a code.
   const qrValue = order?.qr_code ?? ''
   const isMobileCashier = !qrValue && Boolean(safePayUrl)
@@ -230,9 +231,12 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
     }
     let payTargetContent: ReactNode = null
     if (qrValue) {
+      // A long payload such as Alipay's 手机网站支付 link makes a dense code;
+      // the larger size keeps every module wide enough for a phone camera.
+      const qrSize = qrValue.length > 500 ? 288 : 216
       payTargetContent = (
         <div className='rounded-xl border bg-white p-4 shadow-xs'>
-          <QRCodeSVG value={qrValue} size={216} level='M' marginSize={0} />
+          <QRCodeSVG value={qrValue} size={qrSize} level='M' marginSize={0} />
         </div>
       )
     } else if (safePayUrl) {

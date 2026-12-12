@@ -1067,6 +1067,52 @@ func TestDirectPayCheckoutFollowsDeviceAndGatewayAvailability(t *testing.T) {
 		assert.Empty(t, response.Order.PayURL)
 	})
 
+	// 当面付 is asked for first; its refusal for an application without the
+	// product turns the desktop order into a QR code of the 手机网站支付 page.
+	for _, subCode := range alipayPrecreateForbiddenCodes {
+		t.Run("Alipay desktop order shows the wap page as a QR code when precreate answers "+subCode, func(t *testing.T) {
+			env := setupDirectPayTest(t)
+			operation_setting.GetPaymentSetting().AlipayWapEnabled = true
+			// The stub records the request before it consults this hook.
+			env.fake.alipay = func(form url.Values) string {
+				if form.Get("method") == "alipay.trade.precreate" {
+					return `{"code":"40004","msg":"Business Failed","sub_code":"` + subCode + `","sub_msg":"no permission"}`
+				}
+				return env.fake.alipayDefault(form.Get("method"), form)
+			}
+			response := env.requestDirectPay(t, `{"amount":10,"payment_method":"alipay_direct","is_mobile":false}`)
+			assert.Equal(t, "success", response.Message)
+			assert.Empty(t, response.Order.PayURL)
+			require.Len(t, env.fake.alipayPrecreates, 1)
+
+			qrURL, err := url.Parse(response.Order.QRCode)
+			require.NoError(t, err)
+			assert.Equal(t, "https://openapi.alipay.com/gateway.do", qrURL.Scheme+"://"+qrURL.Host+qrURL.Path)
+			query := qrURL.Query()
+			assert.Equal(t, "alipay.trade.wap.pay", query.Get("method"))
+			verifyDirectPayTestSignature(t, &env.app.privateKey.PublicKey, crypto.SHA256, directPayTestAlipaySignData(query, "sign"), query.Get("sign"))
+			bizContent := map[string]string{}
+			require.NoError(t, common.UnmarshalJsonStr(query.Get("biz_content"), &bizContent))
+			assert.Equal(t, response.Order.TradeNo, bizContent["out_trade_no"])
+			assert.Equal(t, "71.50", bizContent["total_amount"])
+			assert.Equal(t, "https://dashboard.example.com"+directPayTestNotifyPath+"alipay", bizContent["notify_url"])
+		})
+	}
+
+	t.Run("Alipay desktop order fails on any other precreate refusal", func(t *testing.T) {
+		env := setupDirectPayTest(t)
+		operation_setting.GetPaymentSetting().AlipayWapEnabled = true
+		env.fake.alipay = func(form url.Values) string {
+			if form.Get("method") == "alipay.trade.precreate" {
+				return `{"code":"40004","msg":"Business Failed","sub_code":"ACQ.INVALID_PARAMETER","sub_msg":"invalid"}`
+			}
+			return env.fake.alipayDefault(form.Get("method"), form)
+		}
+		response := env.requestDirectPay(t, `{"amount":10,"payment_method":"alipay_direct","is_mobile":false}`)
+		assert.Equal(t, "error", response.Message)
+		assert.Empty(t, response.Order.TradeNo)
+	})
+
 	t.Run("WeChat Pay mobile order opens the H5 cashier", func(t *testing.T) {
 		env := setupDirectPayTest(t)
 		operation_setting.GetPaymentSetting().WechatPayH5Enabled = true

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +37,12 @@ const (
 )
 
 var alipayDirectLocation = time.FixedZone("CST", 8*60*60)
+
+// alipayPrecreateForbiddenCodes lists the alipay.trade.precreate rejections
+// that mean the application has no 当面付 to sell: the product was never
+// signed, or Alipay has not granted it to the application. Every other
+// failure is final.
+var alipayPrecreateForbiddenCodes = []string{"ACQ.ACCESS_FORBIDDEN", "isv.insufficient-isv-permissions"}
 
 type alipayDirectGateway struct{}
 
@@ -162,30 +169,31 @@ func newAlipayDirectOrderBody(order directPayOrder) gopay.BodyMap {
 }
 
 // createOrder leads the user to Alipay: a desktop order becomes a 当面付 QR
-// code, a mobile order a 手机网站支付 page when that product is enabled.
+// code, a mobile order a 手机网站支付 page when that product is enabled. An
+// application without 当面付 has its desktop orders shown as a QR code of the
+// 手机网站支付 page instead, which the Alipay app opens once it is scanned.
 func (alipayDirectGateway) createOrder(ctx context.Context, order directPayOrder) (directPayCheckout, error) {
 	client := getAlipayDirectClient()
 	if client == nil {
 		return directPayCheckout{}, errDirectPayGatewayUnavailable
 	}
 	ps := operation_setting.SnapshotPaymentSetting()
-	if order.Mobile && ps.AlipayWapEnabled && order.ReturnURL != "" {
-		bm := newAlipayDirectOrderBody(order)
-		// return_url lands the user back on the wallet after paying, quit_url
-		// does the same when they leave the cashier without paying.
-		bm.Set("return_url", order.ReturnURL).Set("quit_url", order.ReturnURL)
-		payURL, err := client.TradeWapPay(ctx, bm)
-		if err != nil {
-			return directPayCheckout{}, err
-		}
-		if !strings.HasPrefix(payURL, "https://") {
-			return directPayCheckout{}, errors.New("missing pay url")
-		}
-		return directPayCheckout{PayURL: payURL}, nil
+	wapAvailable := ps.AlipayWapEnabled && order.ReturnURL != ""
+	if order.Mobile && wapAvailable {
+		return newAlipayDirectWapPay(ctx, client, order)
 	}
 
 	rsp, err := client.TradePrecreate(ctx, newAlipayDirectOrderBody(order))
 	if err != nil {
+		bizErr, isBizErr := alipay.IsBizError(err)
+		if isBizErr && wapAvailable && slices.Contains(alipayPrecreateForbiddenCodes, bizErr.SubCode) {
+			logger.LogWarn(ctx, common.LogText("Alipay precreate is not permitted, falling back to wap pay QR trade_no=%s error=%q", order.TradeNo, err.Error()))
+			checkout, wapErr := newAlipayDirectWapPay(ctx, client, order)
+			if wapErr != nil {
+				return directPayCheckout{}, wapErr
+			}
+			return directPayCheckout{QRCode: checkout.PayURL}, nil
+		}
 		return directPayCheckout{}, err
 	}
 	if err := verifyAlipayDirectSyncSign(rsp.SignData, rsp.Sign); err != nil {
@@ -195,6 +203,23 @@ func (alipayDirectGateway) createOrder(ctx context.Context, order directPayOrder
 		return directPayCheckout{}, errors.New("missing qr_code")
 	}
 	return directPayCheckout{QRCode: rsp.Response.QrCode}, nil
+}
+
+// newAlipayDirectWapPay signs a 手机网站支付 request. The page is a signed
+// URL, so nothing reaches Alipay until the user opens it.
+func newAlipayDirectWapPay(ctx context.Context, client *alipay.Client, order directPayOrder) (directPayCheckout, error) {
+	bm := newAlipayDirectOrderBody(order)
+	// return_url lands the user back on the wallet after paying, quit_url
+	// does the same when they leave the cashier without paying.
+	bm.Set("return_url", order.ReturnURL).Set("quit_url", order.ReturnURL)
+	payURL, err := client.TradeWapPay(ctx, bm)
+	if err != nil {
+		return directPayCheckout{}, err
+	}
+	if !strings.HasPrefix(payURL, "https://") {
+		return directPayCheckout{}, errors.New("missing pay url")
+	}
+	return directPayCheckout{PayURL: payURL}, nil
 }
 
 func (alipayDirectGateway) queryOrder(ctx context.Context, tradeNo string) (directPayRemoteOrder, error) {

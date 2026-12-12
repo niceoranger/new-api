@@ -5223,7 +5223,7 @@
     "payment.direct.alipayPublicKeyDesc": "公鑰模式：應用開發設定中的支付寶公鑰。",
     "payment.direct.alipayPublicKeyLabel": "支付寶公鑰",
     "payment.direct.alipayTitle": "支付寶官方直連",
-    "payment.direct.alipayWapDesc": "行動瀏覽器跳轉 wap.pay 收銀台。需已簽約「手機網站支付」，否則顯示 QR Code。",
+    "payment.direct.alipayWapDesc": "行動瀏覽器跳轉 wap.pay 收銀台。未簽約「當面付」時，電腦端 QR Code 也使用該支付頁。需已簽約「手機網站支付」，否則顯示 QR Code。",
     "payment.direct.alipayWapLabel": "手機網站支付",
     "payment.direct.apiV3KeyDesc": "32 個字元的 APIv3 金鑰，用於解密支付通知。安全保存，儲存後不會回顯。",
     "payment.direct.apiV3KeyLabel": "APIv3 金鑰",

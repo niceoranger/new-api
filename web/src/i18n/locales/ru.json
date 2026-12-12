@@ -5223,7 +5223,7 @@
     "payment.direct.alipayPublicKeyDesc": "Режим открытого ключа: открытый ключ Alipay из настроек разработки приложения.",
     "payment.direct.alipayPublicKeyLabel": "Открытый ключ Alipay",
     "payment.direct.alipayTitle": "Официальный шлюз Alipay",
-    "payment.direct.alipayWapDesc": "Открывает кассу wap.pay в мобильных браузерах. Требуется продукт 手机网站支付, иначе показывается QR-код.",
+    "payment.direct.alipayWapDesc": "Открывает кассу wap.pay в мобильных браузерах. Без оплаты по QR-коду (当面付) заказы с компьютера показывают эту страницу в виде QR-кода. Требуется продукт 手机网站支付, иначе показывается QR-код.",
     "payment.direct.alipayWapLabel": "Оплата на мобильном сайте",
     "payment.direct.apiV3KeyDesc": "32-символьный ключ APIv3 для расшифровки уведомлений об оплате. Хранится защищённо и никогда не возвращается.",
     "payment.direct.apiV3KeyLabel": "Ключ APIv3",

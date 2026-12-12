@@ -5223,7 +5223,7 @@
     "payment.direct.alipayPublicKeyDesc": "Chế độ khóa công khai: khóa công khai Alipay hiển thị trong phần cài đặt phát triển của ứng dụng.",
     "payment.direct.alipayPublicKeyLabel": "Khóa công khai Alipay",
     "payment.direct.alipayTitle": "Cổng thanh toán chính thức Alipay",
-    "payment.direct.alipayWapDesc": "Mở trang thu tiền wap.pay trên trình duyệt di động. Cần sản phẩm 手机网站支付, nếu không sẽ hiển thị mã QR.",
+    "payment.direct.alipayWapDesc": "Mở trang thu tiền wap.pay trên trình duyệt di động. Nếu chưa đăng ký thanh toán quét mã (当面付), đơn hàng trên máy tính sẽ hiển thị trang này dưới dạng mã QR. Cần sản phẩm 手机网站支付, nếu không sẽ hiển thị mã QR.",
     "payment.direct.alipayWapLabel": "Thanh toán trang web di động",
     "payment.direct.apiV3KeyDesc": "Khóa APIv3 gồm 32 ký tự dùng để giải mã thông báo thanh toán. Được lưu an toàn và không bao giờ trả về.",
     "payment.direct.apiV3KeyLabel": "Khóa APIv3",

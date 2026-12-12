@@ -5223,7 +5223,7 @@
     "payment.direct.alipayPublicKeyDesc": "Public-key mode: the Alipay public key shown in the app's development settings.",
     "payment.direct.alipayPublicKeyLabel": "Alipay public key",
     "payment.direct.alipayTitle": "Alipay Official Gateway",
-    "payment.direct.alipayWapDesc": "Send mobile browsers to the wap.pay cashier. Requires the 手机网站支付 product; otherwise a QR code is shown.",
+    "payment.direct.alipayWapDesc": "Send mobile browsers to the wap.pay cashier. Without face-to-face payment (当面付), desktop orders show this page as a QR code. Requires the 手机网站支付 product; otherwise a QR code is shown.",
     "payment.direct.alipayWapLabel": "Mobile-site payment",
     "payment.direct.apiV3KeyDesc": "The 32-character APIv3 key that decrypts payment notifications. Stored securely and never echoed back.",
     "payment.direct.apiV3KeyLabel": "APIv3 key",

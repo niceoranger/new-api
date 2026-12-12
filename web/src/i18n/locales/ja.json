@@ -5223,7 +5223,7 @@
     "payment.direct.alipayPublicKeyDesc": "公開鍵モード：アプリの開発設定に表示される Alipay 公開鍵です。",
     "payment.direct.alipayPublicKeyLabel": "Alipay 公開鍵",
     "payment.direct.alipayTitle": "Alipay 公式ゲートウェイ",
-    "payment.direct.alipayWapDesc": "モバイルブラウザを wap.pay の決済ページへ誘導します。手机网站支付 の申込みが必要です。未申込みの場合はQRコードを表示します。",
+    "payment.direct.alipayWapDesc": "モバイルブラウザを wap.pay の決済ページへ誘導します。対面決済（当面付）未契約の場合、PC の注文ではこのページをQRコードで表示します。手机网站支付 の申込みが必要です。未申込みの場合はQRコードを表示します。",
     "payment.direct.alipayWapLabel": "スマートフォンサイト決済",
     "payment.direct.apiV3KeyDesc": "決済通知を復号する32文字の APIv3 キーです。安全に保存され、表示は返されません。",
     "payment.direct.apiV3KeyLabel": "APIv3 キー",
