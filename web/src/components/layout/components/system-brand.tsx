@@ -30,13 +30,12 @@ import { DEFAULT_SYSTEM_NAME } from '@/lib/constants'
 
 type SystemBrandProps = {
   defaultName?: string
-  defaultVersion?: string
 }
 
 /**
- * System brand at the top of the sidebar: the current system logo, name and
- * version. It narrows to the logo in icon-collapsed mode. Clicking navigates
- * back home (/).
+ * System brand at the top of the sidebar: the current system logo and name,
+ * with the host of the site underneath. It narrows to the logo in
+ * icon-collapsed mode. Clicking navigates back home (/).
  */
 export function SystemBrand(props: SystemBrandProps) {
   const { t } = useTranslation()
@@ -44,8 +43,23 @@ export function SystemBrand(props: SystemBrandProps) {
   const { logo } = useSystemConfig()
 
   const name = status?.system_name || props.defaultName || DEFAULT_SYSTEM_NAME
-  const version =
-    status?.version || props.defaultVersion || t('Unknown version')
+  // The configured server address names the site; the host of the current
+  // page stands in while the status has not arrived or has no address.
+  const address =
+    typeof status?.server_address === 'string'
+      ? status.server_address.trim()
+      : ''
+  let site = window.location.host
+  if (address) {
+    try {
+      const withScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(address)
+        ? address
+        : `https://${address}`
+      site = new URL(withScheme).host || site
+    } catch {
+      // An address that does not parse leaves the host of the current page.
+    }
+  }
 
   return (
     <SidebarMenu>
@@ -64,7 +78,7 @@ export function SystemBrand(props: SystemBrandProps) {
           </div>
           <div className='grid flex-1 text-start text-sm leading-tight group-data-[collapsible=icon]:hidden'>
             <span className='truncate font-semibold'>{name}</span>
-            <span className='truncate text-xs'>{version}</span>
+            <span className='truncate text-xs'>{site}</span>
           </div>
         </SidebarMenuButton>
       </SidebarMenuItem>

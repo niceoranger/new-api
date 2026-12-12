@@ -138,6 +138,34 @@ describe('AuthenticatedLayout', () => {
     }
   })
 
+  it.each([
+    ['https://api.example.com/', 'api.example.com'],
+    ['api.example.com', 'api.example.com'],
+  ])(
+    'shows the host of the server address %s under the site name instead of the version',
+    async (serverAddress, host) => {
+      statusData = { server_address: serverAddress, version: 'v1.0.0' }
+      await renderConsole()
+
+      const brand = screen.getByRole('link', { name: 'Go to home' })
+      // The brand settles once the site status has arrived.
+      await waitFor(() => expect(brand).toHaveTextContent(host))
+      expect(brand).not.toHaveTextContent('v1.0.0')
+    }
+  )
+
+  it.each([undefined, 'https://[not a host'])(
+    'shows the host of the current page under the site name when the server address is %s',
+    async (serverAddress) => {
+      statusData = { server_address: serverAddress }
+      await renderConsole()
+
+      expect(
+        screen.getByRole('link', { name: 'Go to home' })
+      ).toHaveTextContent(window.location.host)
+    }
+  )
+
   it('hides the sidebar toggle while the sidebar is expanded', async () => {
     await renderConsole()
 
