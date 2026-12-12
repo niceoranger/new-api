@@ -30,6 +30,33 @@ export type TopNavLink = {
   external?: boolean
 }
 
+export type DocsLink = {
+  href: string
+  external: boolean
+}
+
+/**
+ * Where the docs entry points: the docs link configured for the site when
+ * there is one (it may live on another site), otherwise the docs page of
+ * this site. `null` when the docs module is switched off.
+ */
+export function useDocsLink(): DocsLink | null {
+  const { status } = useStatus()
+
+  const modules = parseHeaderNavModulesFromStatus(
+    status as Record<string, unknown> | null
+  )
+  if (modules.docs === false) return null
+
+  const configuredDocsLink = (status?.docs_link as string | undefined)?.trim()
+  if (!configuredDocsLink) return { href: '/docs', external: false }
+
+  return {
+    href: configuredDocsLink,
+    external: /^https?:\/\//i.test(configuredDocsLink),
+  }
+}
+
 /**
  * Generate top navigation links based on HeaderNavModules configuration from backend /api/status
  * Backend format example (stringified JSON):
@@ -49,6 +76,7 @@ export type TopNavLink = {
 export function useTopNavLinks(): TopNavLink[] {
   const { t } = useTranslation()
   const { status } = useStatus()
+  const docsLink = useDocsLink()
 
   // Parse HeaderNavModules
   const modules = useMemo(() => {
@@ -56,9 +84,6 @@ export function useTopNavLinks(): TopNavLink[] {
       status as Record<string, unknown> | null
     )
   }, [status])
-
-  // Documentation link (may be external)
-  const docsLink: string | undefined = status?.docs_link as string | undefined
 
   const links: TopNavLink[] = []
 
@@ -73,17 +98,12 @@ export function useTopNavLinks(): TopNavLink[] {
   }
 
   // Docs (supports external links or internal paths)
-  if (modules?.docs !== false) {
-    const trimmedDocsLink = docsLink?.trim()
-    if (trimmedDocsLink) {
-      links.push({
-        title: t('Docs'),
-        href: trimmedDocsLink,
-        external: /^https?:\/\//i.test(trimmedDocsLink),
-      })
-    } else {
-      links.push({ title: t('Docs'), href: '/docs' })
-    }
+  if (docsLink) {
+    links.push({
+      title: t('Docs'),
+      href: docsLink.href,
+      external: docsLink.external || undefined,
+    })
   }
 
   // About

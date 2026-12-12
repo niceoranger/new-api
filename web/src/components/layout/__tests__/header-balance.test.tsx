@@ -73,18 +73,19 @@ async function renderHeaderBalance() {
 }
 
 describe('HeaderBalance', () => {
-  it('shows the signed-in balance and points both shortcuts at the wallet', async () => {
+  it('shows the signed-in balance and opens the wallet', async () => {
     await renderHeaderBalance()
 
     const balance = screen.getByRole('link', { name: 'Balance' })
     expect(balance).toHaveTextContent(formatQuota(250000))
     expect(balance).toHaveAttribute('href', '/wallet')
-    const recharge = screen.getByRole('button', { name: 'Recharge' })
-    expect(recharge.tagName).toBe('A')
-    expect(recharge).toHaveAttribute('href', '/wallet')
+    // Topping up lives on the wallet page the pill opens.
+    expect(
+      screen.queryByRole('button', { name: 'Recharge' })
+    ).not.toBeInTheDocument()
   })
 
-  it('hides the shortcuts when the wallet module is turned off', async () => {
+  it('hides the pill when the wallet module is turned off', async () => {
     statusData = {
       SidebarModulesAdmin: JSON.stringify({ personal: { topup: false } }),
     }
@@ -92,11 +93,8 @@ describe('HeaderBalance', () => {
 
     await waitFor(() =>
       expect(
-        screen.queryByRole('button', { name: 'Recharge' })
+        screen.queryByRole('link', { name: 'Balance' })
       ).not.toBeInTheDocument()
     )
-    expect(
-      screen.queryByRole('link', { name: 'Balance' })
-    ).not.toBeInTheDocument()
   })
 })

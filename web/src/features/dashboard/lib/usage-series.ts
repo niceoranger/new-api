@@ -45,8 +45,6 @@ export interface UsageTotals {
   cacheCreationTokens: number
 }
 
-export type GreetingKey = 'Good morning' | 'Good afternoon' | 'Good evening'
-
 const EMPTY_TOTALS: UsageTotals = {
   quota: 0,
   count: 0,
@@ -164,13 +162,6 @@ export function sumUsage(points: readonly QuotaDataItem[]): UsageTotals {
     }),
     EMPTY_TOTALS
   )
-}
-
-export function getGreetingKey(date: Date): GreetingKey {
-  const hour = date.getHours()
-  if (hour < 12) return 'Good morning'
-  if (hour < 18) return 'Good afternoon'
-  return 'Good evening'
 }
 
 /** Fixed `HH:mm` / `MM-dd` labels so the axis looks the same in every locale. */

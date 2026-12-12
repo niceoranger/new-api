@@ -16,25 +16,31 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
+import { BookOpen } from 'lucide-react'
+import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
+
 import { ConfigDrawer } from '@/components/config-drawer'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { NotificationPopover } from '@/components/notification-popover'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
-import { SystemUpdateAction } from '@/features/system-update/system-update-action'
+import { ThemeSwitch } from '@/components/theme-switch'
+import { Button } from '@/components/ui/button'
+import { useHeaderTitleSlot } from '@/context/header-title-provider'
 import { useNotifications } from '@/hooks/use-notifications'
-import { useTopNavLinks } from '@/hooks/use-top-nav-links'
+import { useDocsLink, useTopNavLinks } from '@/hooks/use-top-nav-links'
 
 import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
 import { Header } from './header'
 import { HeaderBalance } from './header-balance'
-import { SystemBrand } from './system-brand'
 import { TopNav } from './top-nav'
 
 /**
- * General application Header component
- * Integrates navigation bar, search, configuration and profile functions
+ * Header of the console: the title of the current page on the left, the
+ * account controls on the right.
  *
  * @example
  * // Basic usage
@@ -66,7 +72,7 @@ type AppHeaderProps = {
    */
   showTopNav?: boolean
   /**
-   * Left content, overrides TopNav if provided
+   * Content after the page title
    */
   leftContent?: React.ReactNode
   /**
@@ -84,7 +90,7 @@ type AppHeaderProps = {
    */
   showNotifications?: boolean
   /**
-   * Whether to show config drawer
+   * Whether to offer the theme settings drawer from the theme menu
    * @default true
    */
   showConfigDrawer?: boolean
@@ -105,19 +111,24 @@ export function AppHeader({
   showConfigDrawer = true,
   showProfileDropdown = true,
 }: AppHeaderProps) {
+  const { t } = useTranslation()
   // Prioritize dynamically generated links from backend
   const dynamicLinks = useTopNavLinks()
   const links = dynamicLinks.length > 0 ? dynamicLinks : navLinks
+  const docsLink = useDocsLink()
+  const titleSlot = useHeaderTitleSlot()
+  const [appearanceSettingsOpen, setAppearanceSettingsOpen] = useState(false)
 
   // Notifications hook
   const notifications = useNotifications()
 
   return (
     <Header>
-      <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1'>
-        <SystemBrand variant='inline' />
-        <SystemUpdateAction presentation='version' />
-      </div>
+      {/* Hosts the title of the current page, see `PageTitle`. */}
+      <div
+        ref={titleSlot?.setContainer}
+        className='flex min-w-0 flex-1 items-center'
+      />
 
       {leftContent ? (
         <div className='ms-2 flex items-center'>{leftContent}</div>
@@ -133,7 +144,13 @@ export function AppHeader({
           {showSearch && (
             <Search className='bg-card/80 hover:bg-card border-border text-muted-foreground w-8 flex-none [&>span]:hidden sm:[&>span]:inline' />
           )}
-          <HeaderBalance />
+          <ThemeSwitch
+            onOpenAppearanceSettings={
+              showConfigDrawer
+                ? () => setAppearanceSettingsOpen(true)
+                : undefined
+            }
+          />
           {showNotifications && (
             <NotificationPopover
               open={notifications.popoverOpen}
@@ -146,9 +163,35 @@ export function AppHeader({
               loading={notifications.loading}
             />
           )}
-          <LanguageSwitcher />
-          {showConfigDrawer && <ConfigDrawer />}
-          {showProfileDropdown && <ProfileDropdown />}
+          {docsLink && (
+            <Button
+              variant='ghost'
+              className='hidden sm:inline-flex'
+              render={
+                docsLink.external ? (
+                  <a
+                    href={docsLink.href}
+                    target='_blank'
+                    rel='noopener noreferrer'
+                  />
+                ) : (
+                  <Link to={docsLink.href} />
+                )
+              }
+            >
+              <BookOpen aria-hidden='true' />
+              {t('Docs')}
+            </Button>
+          )}
+          <LanguageSwitcher variant='code' />
+          <HeaderBalance />
+          {showProfileDropdown && <ProfileDropdown showDetails />}
+          {showConfigDrawer && (
+            <ConfigDrawer
+              open={appearanceSettingsOpen}
+              onOpenChange={setAppearanceSettingsOpen}
+            />
+          )}
         </div>
       )}
     </Header>

@@ -20,6 +20,7 @@ import { CommandMenu } from '@/components/command-menu'
 import { AnimatedOutlet } from '@/components/page-transition'
 import { SkipToMain } from '@/components/skip-to-main'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
+import { HeaderTitleProvider } from '@/context/header-title-provider'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
 import { getCookie } from '@/lib/cookies'
@@ -48,22 +49,26 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
         >
           <SkipToMain />
           {/* No site tabs (Home / Console / Docs / About) in the console
-              header: the sidebar navigates the console and the brand links
-              back home. */}
-          <AppHeader showTopNav={false} />
-          <div className='flex min-h-0 w-full flex-1'>
-            <AppSidebar />
-            <SidebarInset
-              className={cn(
-                '@container/content',
-                'h-[calc(100svh-var(--app-header-height,0px))]',
-                'min-h-0 overflow-hidden',
-                'peer-data-[variant=inset]:h-[calc(100svh-var(--app-header-height,0px)-(var(--spacing)*4))]'
-              )}
-            >
-              {props.children ?? <AnimatedOutlet />}
-            </SidebarInset>
-          </div>
+              header and no search button: the sidebar navigates the console,
+              the brand in the sidebar links back home, and Ctrl/Cmd+K still
+              opens the command menu. The sidebar runs the full height; the
+              header tops the page panel next to it and carries the title of
+              the current page. */}
+          <HeaderTitleProvider>
+            <div className='flex min-h-0 w-full flex-1'>
+              <AppSidebar />
+              <SidebarInset
+                className={cn(
+                  '@container/content',
+                  'h-svh min-h-0 overflow-hidden',
+                  'md:peer-data-[variant=inset]:h-[calc(100svh-(var(--spacing)*4))]'
+                )}
+              >
+                <AppHeader showTopNav={false} showSearch={false} />
+                {props.children ?? <AnimatedOutlet />}
+              </SidebarInset>
+            </div>
+          </HeaderTitleProvider>
         </SidebarProvider>
         <CommandMenu />
       </SearchProvider>

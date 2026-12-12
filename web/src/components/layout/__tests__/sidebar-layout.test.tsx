@@ -40,15 +40,13 @@ const consoleStyles = readFileSync(
   resolve(import.meta.dirname, '../../../styles/index.css'),
   'utf8'
 )
-const themeStyles = readFileSync(
-  resolve(import.meta.dirname, '../../../styles/theme.css'),
-  'utf8'
-)
 
 /** Height of the viewport the sidebar is tuned for: a 1440p-class display. */
 const REFERENCE_VIEWPORT_HEIGHT = 1393
 /** Space the inset variant leaves above and below the sidebar (`p-2`). */
 const INSET_PADDING = 8
+/** Space around the brand in the sidebar header (`p-2`). */
+const BRAND_PADDING = 16
 /** Spacing that comes from the sidebar primitives instead of the stylesheet. */
 const CONTENT_PADDING = 16 // `py-2`
 const SECTION_PADDING = 8 // `py-1`
@@ -118,10 +116,16 @@ function navigationHeight(groups: NavGroup[], nestedEntries = 0): number {
 
 /** Height the sidebar content may take on the reference viewport. */
 function availableHeight(): number {
-  const headerHeight = toPx(
-    ruleFor(':root', themeStyles)['--app-header-height']
+  // The sidebar runs the full height of the console, under the brand row;
+  // the page header tops the page panel next to it.
+  const brandHeight = toPx(
+    ruleFor(
+      ".console-shell [data-slot='sidebar-header'] [data-slot='sidebar-menu-button']"
+    ).height
   )
-  return REFERENCE_VIEWPORT_HEIGHT - headerHeight - INSET_PADDING * 2
+  return (
+    REFERENCE_VIEWPORT_HEIGHT - INSET_PADDING * 2 - BRAND_PADDING - brandHeight
+  )
 }
 
 /** The navigation of a super administrator with every module enabled. */

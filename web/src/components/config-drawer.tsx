@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Radio as RadioPrimitive } from '@base-ui/react/radio'
 import { RadioGroup as Radio } from '@base-ui/react/radio-group'
 import { CircleCheck, Palette, RotateCcw } from 'lucide-react'
-import type { SVGProps } from 'react'
+import { useState, type SVGProps } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { IconDir } from '@/assets/custom/icon-dir'
@@ -67,13 +67,24 @@ import { useSidebar } from './ui/sidebar'
 
 const Item = RadioPrimitive.Root
 
-export function ConfigDrawer() {
+type ConfigDrawerProps = {
+  /**
+   * Controlled open state. The drawer is then opened from elsewhere, such as
+   * a menu entry, and renders without its own trigger button.
+   */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+}
+
+export function ConfigDrawer(props: ConfigDrawerProps = {}) {
   const { t } = useTranslation()
   const { setOpen } = useSidebar()
   const { resetDir } = useDirection()
   const { resetTheme } = useTheme()
   const { resetLayout } = useLayout()
   const { resetCustomization } = useThemeCustomization()
+  const [openedByTrigger, setOpenedByTrigger] = useState(false)
+  const open = props.open ?? openedByTrigger
 
   const handleReset = () => {
     setOpen(true)
@@ -83,21 +94,28 @@ export function ConfigDrawer() {
     resetCustomization()
   }
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpenedByTrigger(nextOpen)
+    props.onOpenChange?.(nextOpen)
+  }
+
   return (
-    <Sheet>
-      <SheetTrigger
-        render={
-          <Button
-            size='icon'
-            variant='ghost'
-            aria-label={t('Open theme settings')}
-            aria-describedby='config-drawer-description'
-            className='max-md:hidden'
-          />
-        }
-      >
-        <Palette className='size-[1.2rem]' aria-hidden='true' />
-      </SheetTrigger>
+    <Sheet open={open} onOpenChange={handleOpenChange}>
+      {props.open === undefined && (
+        <SheetTrigger
+          render={
+            <Button
+              size='icon'
+              variant='ghost'
+              aria-label={t('Open theme settings')}
+              aria-describedby='config-drawer-description'
+              className='max-md:hidden'
+            />
+          }
+        >
+          <Palette className='size-[1.2rem]' aria-hidden='true' />
+        </SheetTrigger>
+      )}
       <SheetContent className={sideDrawerContentClassName('sm:max-w-md')}>
         <SheetHeader className={sideDrawerHeaderClassName()}>
           <SheetTitle>{t('Theme Settings')}</SheetTitle>

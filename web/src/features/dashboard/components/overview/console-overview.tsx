@@ -40,7 +40,6 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import {
   buildUsageSeries,
-  getGreetingKey,
   getMonthToDateWindow,
   getUsageWindow,
   sumUsage,
@@ -147,7 +146,6 @@ export function ConsoleOverview() {
     [nowSec, rangeDays]
   )
   const monthWindow = useMemo(() => getMonthToDateWindow(nowSec), [nowSec])
-  const greetingKey = getGreetingKey(new Date(nowSec * 1000))
 
   const keysQuery = useQuery({
     queryKey: ['overview', 'key-count'],
@@ -237,8 +235,13 @@ export function ConsoleOverview() {
   const usageFailed = usageQuery.isError
 
   return (
-    <SectionPageLayout size='lg'>
-      <SectionPageLayout.Title>{t(greetingKey)}</SectionPageLayout.Title>
+    <SectionPageLayout>
+      <SectionPageLayout.Title>
+        {t('Dashboard Overview')}
+      </SectionPageLayout.Title>
+      <SectionPageLayout.Description>
+        {t('console.welcome')}
+      </SectionPageLayout.Description>
       <SectionPageLayout.Actions>
         <Tabs
           value={String(rangeDays)}

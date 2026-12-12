@@ -153,12 +153,13 @@ async function renderOverview(theme?: 'light' | 'dark') {
 }
 
 describe('console overview', () => {
-  it('opens on the last 7 days and greets by the current time of day', async () => {
+  it('opens on the last 7 days under the dashboard title', async () => {
     await renderOverview()
 
     expect(
-      screen.getByRole('heading', { level: 2, name: 'Good afternoon' })
+      screen.getByRole('heading', { level: 2, name: 'Dashboard Overview' })
     ).toBeVisible()
+    expect(screen.getByText('console.welcome')).toBeVisible()
     expect(screen.getByRole('tab', { name: 'Last 7 days' })).toHaveAttribute(
       'aria-selected',
       'true'

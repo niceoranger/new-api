@@ -16,24 +16,35 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { SidebarTrigger } from '@/components/ui/sidebar'
+import { SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
 import { cn } from '@/lib/utils'
 
 type HeaderProps = React.HTMLAttributes<HTMLElement>
 
+/**
+ * Bar across the top of the page panel: the title of the current page on the
+ * left, the account controls on the right.
+ *
+ * It offers the sidebar toggle only while the sidebar is out of sight: as a
+ * sheet on phones, or collapsed on desktop. An expanded sidebar is collapsed
+ * from its own rail.
+ */
 export function Header({ className, children, ...props }: HeaderProps) {
+  const { isMobile, state } = useSidebar()
+  const sidebarOutOfSight = isMobile || state === 'collapsed'
+
   return (
     <header
       className={cn(
-        'sticky top-0 z-40 h-[var(--app-header-height,3rem)] w-full shrink-0 bg-transparent',
+        'border-border sticky top-0 z-40 flex h-[var(--app-header-height,3rem)] w-full shrink-0 items-center gap-2 border-b px-4 sm:gap-3 sm:px-6',
         className
       )}
       {...props}
     >
-      <div className='flex h-full items-center gap-1.5 px-2 sm:gap-2 sm:px-3'>
-        <SidebarTrigger variant='ghost' className='size-8' />
-        {children}
-      </div>
+      {sidebarOutOfSight && (
+        <SidebarTrigger variant='ghost' className='-ms-2 size-8' />
+      )}
+      {children}
     </header>
   )
 }

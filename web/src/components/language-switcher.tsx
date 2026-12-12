@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Languages, Check } from 'lucide-react'
+import { Check, ChevronDown, Languages } from 'lucide-react'
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -35,10 +35,23 @@ import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
-export function LanguageSwitcher() {
+type LanguageSwitcherProps = {
+  /**
+   * What the trigger shows: the languages icon, or the flag and short code
+   * of the current language (the icon on phones, where space is short).
+   * @default 'icon'
+   */
+  variant?: 'icon' | 'code'
+}
+
+export function LanguageSwitcher(props: LanguageSwitcherProps = {}) {
   const { i18n, t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user)
-  const currentLanguage = normalizeInterfaceLanguage(i18n.language)
+  const currentLanguageCode = normalizeInterfaceLanguage(i18n.language)
+  const currentLanguage =
+    INTERFACE_LANGUAGE_OPTIONS.find(
+      (lang) => lang.code === currentLanguageCode
+    ) ?? INTERFACE_LANGUAGE_OPTIONS[1]
   const handleChangeLanguage = useCallback(
     async (code: string) => {
       await i18n.changeLanguage(code)
@@ -52,13 +65,39 @@ export function LanguageSwitcher() {
     },
     [i18n, user]
   )
+  const showsCode = props.variant === 'code'
 
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger
-        render={<Button variant='ghost' size='icon' className='h-9 w-9' />}
+        render={
+          <Button
+            variant='ghost'
+            size={showsCode ? 'default' : 'icon'}
+            className={showsCode ? 'h-9 w-auto gap-1.5 px-2' : 'h-9 w-9'}
+          />
+        }
       >
-        <Languages className='size-[1.2rem]' />
+        {showsCode ? (
+          <>
+            <span
+              aria-hidden='true'
+              className='hidden text-base leading-none sm:inline'
+            >
+              {currentLanguage.flag}
+            </span>
+            <span className='hidden text-sm font-medium sm:inline'>
+              {currentLanguage.shortLabel}
+            </span>
+            <ChevronDown
+              aria-hidden='true'
+              className='text-muted-foreground hidden size-3.5 sm:inline'
+            />
+            <Languages aria-hidden='true' className='size-[1.2rem] sm:hidden' />
+          </>
+        ) : (
+          <Languages className='size-[1.2rem]' />
+        )}
         <span className='sr-only'>{t('Change language')}</span>
       </DropdownMenuTrigger>
       <DropdownMenuContent align='end'>
@@ -72,7 +111,7 @@ export function LanguageSwitcher() {
               size={14}
               className={cn(
                 'ms-auto',
-                currentLanguage !== lang.code && 'hidden'
+                currentLanguage.code !== lang.code && 'hidden'
               )}
             />
           </DropdownMenuItem>

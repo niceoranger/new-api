@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Check, Moon, Palette, Sun } from 'lucide-react'
+import { Check, Moon, Palette, SlidersHorizontal, Sun } from 'lucide-react'
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -45,7 +45,15 @@ function getPresetDotBackground(
   return `linear-gradient(135deg, ${preset.swatches[0]} 0%, ${preset.swatches[1] ?? preset.swatches[0]} 100%)`
 }
 
-export function ThemeSwitch() {
+type ThemeSwitchProps = {
+  /**
+   * Adds a last menu entry that opens the appearance settings, where the
+   * presets of this menu are tuned further.
+   */
+  onOpenAppearanceSettings?: () => void
+}
+
+export function ThemeSwitch(props: ThemeSwitchProps = {}) {
   const { t } = useTranslation()
   const { theme, setTheme } = useTheme()
   const { customization, setPreset } = useThemeCustomization()
@@ -118,6 +126,18 @@ export function ThemeSwitch() {
             ))}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        {props.onOpenAppearanceSettings && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={props.onOpenAppearanceSettings}>
+              <SlidersHorizontal
+                className='size-3.5 opacity-75'
+                aria-hidden='true'
+              />
+              <span>{t('Theme Settings')}</span>
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

@@ -23,7 +23,6 @@ import {
   buildUsageAxisLabels,
   buildUsageSeries,
   formatBucketLabel,
-  getGreetingKey,
   getMonthToDateWindow,
   getUsageWindow,
   sumUsage,
@@ -219,19 +218,6 @@ describe('sumUsage', () => {
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
     })
-  })
-})
-
-describe('getGreetingKey', () => {
-  it.each([
-    [0, 'Good morning'],
-    [11, 'Good morning'],
-    [12, 'Good afternoon'],
-    [17, 'Good afternoon'],
-    [18, 'Good evening'],
-    [23, 'Good evening'],
-  ] as const)('greets hour %i with %s', (hour, expected) => {
-    expect(getGreetingKey(new Date(2026, 11, 2, hour, 15))).toBe(expected)
   })
 })
 

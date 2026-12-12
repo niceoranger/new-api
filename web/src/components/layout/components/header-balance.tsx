@@ -20,14 +20,14 @@ import { Link } from '@tanstack/react-router'
 import { Wallet } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { formatQuota } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
 /**
- * Balance pill and recharge shortcut in the console header. Hidden when the
- * wallet module is turned off, since both targets live under `/wallet`.
+ * Balance pill in the console header. It opens the wallet, which is also
+ * where users top up. Hidden when the wallet module is turned off, since the
+ * target lives under `/wallet`.
  */
 export function HeaderBalance() {
   const { t } = useTranslation()
@@ -37,16 +37,13 @@ export function HeaderBalance() {
   if (!walletVisible) return null
 
   return (
-    <div className='hidden items-center gap-1.5 sm:flex'>
-      <Link
-        to='/wallet'
-        aria-label={t('Balance')}
-        className='border-border bg-card text-foreground hover:bg-muted inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-sm font-medium tabular-nums transition-colors'
-      >
-        <Wallet className='text-muted-foreground size-4' aria-hidden='true' />
-        {formatQuota(Number(quota ?? 0))}
-      </Link>
-      <Button render={<Link to='/wallet' />}>{t('Recharge')}</Button>
-    </div>
+    <Link
+      to='/wallet'
+      aria-label={t('Balance')}
+      className='bg-primary/10 text-primary hover:bg-primary/15 hidden h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium tabular-nums transition-colors sm:inline-flex'
+    >
+      <Wallet className='size-4' aria-hidden='true' />
+      {formatQuota(Number(quota ?? 0))}
+    </Link>
   )
 }

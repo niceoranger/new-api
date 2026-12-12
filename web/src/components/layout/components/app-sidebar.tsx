@@ -18,13 +18,20 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 
-import { Sidebar, SidebarContent, SidebarRail } from '@/components/ui/sidebar'
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarHeader,
+  SidebarRail,
+} from '@/components/ui/sidebar'
 import { useLayout } from '@/context/layout-provider'
+import { SystemUpdateAction } from '@/features/system-update/system-update-action'
 import { useSidebarView } from '@/hooks/use-sidebar-view'
 import { MOTION_TRANSITION, MOTION_VARIANTS } from '@/lib/motion'
 
 import { NavGroup } from './nav-group'
 import { SidebarViewHeader } from './sidebar-view-header'
+import { SystemBrand } from './system-brand'
 
 /**
  * Application sidebar.
@@ -36,6 +43,7 @@ import { SidebarViewHeader } from './sidebar-view-header'
  * sub-navigation inside the root tree.
  *
  * Architecture:
+ *   - Brand row: {@link SystemBrand} plus the system update entry
  *   - View resolution + filtering: {@link useSidebarView}
  *   - View registry: `layout/lib/sidebar-view-registry.ts`
  *   - Per-view header: {@link SidebarViewHeader}
@@ -50,6 +58,15 @@ export function AppSidebar() {
 
   return (
     <Sidebar collapsible={collapsible} variant={variant}>
+      <SidebarHeader className='flex-row items-center'>
+        <SystemBrand />
+        {/* The brand row is the admins' way in to system updates. It narrows
+            to the logo in icon-collapsed mode, where the action has no room. */}
+        <div className='group-data-[collapsible=icon]:hidden'>
+          <SystemUpdateAction presentation='version' />
+        </div>
+      </SidebarHeader>
+
       {view && <SidebarViewHeader view={view} />}
 
       <SidebarContent className='py-2'>

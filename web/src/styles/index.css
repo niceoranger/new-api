@@ -786,12 +786,6 @@ For commercial licensing, please contact support@quantumnous.com
   }
 }
 
-/* The header sits directly on the wash: no glass, no divider. */
-.console-shell > header {
-  background: transparent;
-  border-bottom: 0;
-}
-
 /* Inset variant: the page is one panel floating on the wash. */
 @media (min-width: 48rem) {
   .console-shell:has([data-slot='sidebar'][data-variant='inset'])
@@ -832,6 +826,16 @@ For commercial licensing, please contact support@quantumnous.com
   font-size: 14px;
   font-weight: 400;
   color: var(--sidebar-foreground);
+}
+
+/* The brand at the top of the sidebar is not an entry: it keeps the height
+   of its logo and the foreground ink. */
+.console-shell [data-slot='sidebar-header'] [data-slot='sidebar-menu-button'],
+[data-slot='sidebar'][data-mobile='true']
+  [data-slot='sidebar-header']
+  [data-slot='sidebar-menu-button'] {
+  height: 3rem;
+  color: var(--foreground);
 }
 
 .console-shell [data-slot='sidebar-menu-sub-button'],

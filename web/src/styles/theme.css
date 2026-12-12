@@ -96,6 +96,8 @@ For commercial licensing, please contact support@quantumnous.com
 
 :root {
   --radius: 1rem;
+  /* Height of the console header: the page title alone on phones, stacked
+     over a one-line subtitle from tablet up. */
   --app-header-height: 3rem;
   /* Static build-channel fallback consumed when JS hasn't booted yet. */
   --app-rev: '2k6e8r7p';
@@ -176,6 +178,12 @@ For commercial licensing, please contact support@quantumnous.com
     var(--foreground) 16%,
     var(--background)
   );
+}
+
+@media (min-width: 40rem) {
+  :root {
+    --app-header-height: 4.5rem;
+  }
 }
 
 .dark {

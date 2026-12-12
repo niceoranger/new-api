@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useNavigate } from '@tanstack/react-router'
-import { User, Wallet, LogOut, Settings, ShieldCheck } from 'lucide-react'
+import {
+  ChevronDown,
+  User,
+  Wallet,
+  LogOut,
+  Settings,
+  ShieldCheck,
+} from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -36,11 +43,21 @@ import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useUserDisplay } from '@/hooks/use-user-display'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { ROLE } from '@/lib/roles'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 const avatarFallbackClassName = 'font-semibold text-white'
 
-export function ProfileDropdown() {
+type ProfileDropdownProps = {
+  /**
+   * Show the user's name and role next to the avatar (on phones, which only
+   * have room for the avatar).
+   * @default false
+   */
+  showDetails?: boolean
+}
+
+export function ProfileDropdown(props: ProfileDropdownProps = {}) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [open, setOpen] = useDialogState()
@@ -60,9 +77,17 @@ export function ProfileDropdown() {
     <>
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger
-          render={<Button variant='ghost' className='relative size-6 p-0' />}
+          render={
+            <Button
+              variant='ghost'
+              className={cn(
+                'relative p-0',
+                props.showDetails ? 'h-9 gap-2 ps-1.5' : 'size-6'
+              )}
+            />
+          }
         >
-          <Avatar className='size-6'>
+          <Avatar className={props.showDetails ? 'size-7' : 'size-6'}>
             <AvatarFallback
               className={`${avatarFallbackClassName} text-[11px]`}
               style={avatarFallbackStyle}
@@ -70,6 +95,22 @@ export function ProfileDropdown() {
               {avatarFallback}
             </AvatarFallback>
           </Avatar>
+          {props.showDetails && (
+            <>
+              <span className='hidden min-w-0 flex-col items-start sm:flex'>
+                <span className='text-foreground max-w-40 truncate text-sm leading-tight font-medium'>
+                  {displayName}
+                </span>
+                <span className='text-muted-foreground max-w-40 truncate text-xs leading-tight'>
+                  {roleLabel}
+                </span>
+              </span>
+              <ChevronDown
+                aria-hidden='true'
+                className='text-muted-foreground hidden size-3.5 sm:inline'
+              />
+            </>
+          )}
         </DropdownMenuTrigger>
         <DropdownMenuContent align='end' sideOffset={8} className='w-56'>
           <div className='flex items-center gap-2 px-1.5 py-1.5'>
