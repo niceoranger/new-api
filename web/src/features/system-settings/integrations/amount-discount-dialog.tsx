@@ -34,6 +34,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { useTopUpAmountUnit } from '@/features/wallet/hooks'
 
 const createAmountDiscountDialogSchema = (t: (key: string) => string) =>
   z.object({
@@ -72,6 +73,7 @@ export function AmountDiscountDialog({
   editData,
 }: AmountDiscountDialogProps) {
   const { t } = useTranslation()
+  const topUpUnit = useTopUpAmountUnit()
   const isEditMode = !!editData
   const amountDiscountDialogSchema = createAmountDiscountDialogSchema(t)
 
@@ -147,7 +149,13 @@ export function AmountDiscountDialog({
             name='amount'
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t('Recharge Amount (USD)')}</FormLabel>
+                <FormLabel>
+                  {t(
+                    topUpUnit === 'CNY'
+                      ? 'Recharge Amount (CNY)'
+                      : 'Recharge Amount (USD)'
+                  )}
+                </FormLabel>
                 <FormControl>
                   <Input
                     type='number'

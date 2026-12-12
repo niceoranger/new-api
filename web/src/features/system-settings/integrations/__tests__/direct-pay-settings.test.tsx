@@ -24,6 +24,7 @@ import { toast } from 'sonner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
 import { PaymentSettingsSection } from '../payment-settings-section'
@@ -63,13 +64,18 @@ const defaults: PaymentProps['defaultValues'] = {
   CreemProducts: '[]',
 }
 
-function PaymentFixture(props: GatewayProps) {
+function PaymentFixture({
+  defaultValues,
+  ...props
+}: GatewayProps & {
+  defaultValues?: Partial<PaymentProps['defaultValues']>
+}) {
   const [actions, setActions] = useState<HTMLDivElement | null>(null)
   return (
     <SettingsPageProvider actionsContainer={actions}>
       <div ref={setActions} />
       <PaymentSettingsSection
-        defaultValues={defaults}
+        defaultValues={{ ...defaults, ...defaultValues }}
         waffoDefaultValues={{
           WaffoEnabled: false,
           WaffoApiKey: '',
@@ -247,5 +253,86 @@ describe('official gateway settings', () => {
       'payment.direct.wechatMissingCredentials'
     )
     expect(request).not.toHaveBeenCalled()
+  })
+})
+
+describe('unit of top-up amounts', () => {
+  const pricedAmounts: Partial<PaymentProps['defaultValues']> = {
+    AmountOptions: '[10, 20]',
+    AmountDiscount: '{"100":0.9}',
+  }
+
+  function showConsoleIn(quotaDisplayType: 'USD' | 'CNY') {
+    const previous = useSystemConfigStore.getState().config
+    useSystemConfigStore.setState({
+      config: {
+        ...previous,
+        currency: { ...previous.currency, quotaDisplayType },
+      },
+    })
+    return () => useSystemConfigStore.setState({ config: previous })
+  }
+
+  function renderGeneralTab() {
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: {
+              queries: { retry: false },
+              mutations: { retry: false },
+            },
+          })
+        }
+      >
+        <PaymentFixture defaultValues={pricedAmounts} />
+      </QueryClientProvider>
+    )
+  }
+
+  it('names the minimum, the presets and the discounts in USD units by default', () => {
+    const restore = showConsoleIn('USD')
+    try {
+      renderGeneralTab()
+
+      expect(screen.getByLabelText('Minimum top-up (USD)')).toBeInTheDocument()
+      expect(
+        screen.getByLabelText('payment.direct.minTopUpLabel')
+      ).toBeInTheDocument()
+      expect(screen.getByText('$10')).toBeInTheDocument()
+      expect(screen.getAllByText('$100').length).toBeGreaterThan(0)
+      expect(screen.queryByText('¥10')).not.toBeInTheDocument()
+    } finally {
+      restore()
+    }
+  })
+
+  it('names the minimum, the presets and the discounts in CNY on a console that shows money in CNY', async () => {
+    const restore = showConsoleIn('CNY')
+    try {
+      renderGeneralTab()
+
+      expect(screen.getByLabelText('Minimum top-up (CNY)')).toBeInTheDocument()
+      expect(
+        screen.getByText('Smallest CNY amount users can recharge (Epay)')
+      ).toBeInTheDocument()
+      expect(
+        screen.getByLabelText('payment.direct.minTopUpLabelCny')
+      ).toBeInTheDocument()
+      expect(screen.getByText('¥10')).toBeInTheDocument()
+      expect(
+        screen.getByRole('button', { name: 'Remove ¥10' })
+      ).toBeInTheDocument()
+      expect(screen.getAllByText('¥100').length).toBeGreaterThan(0)
+      expect(screen.queryByText('$10')).not.toBeInTheDocument()
+
+      // The discount tier names its recharge amount in CNY as well
+      await userEvent
+        .setup()
+        .click(screen.getByRole('button', { name: 'Add discount tier' }))
+      expect(await screen.findByText('Recharge Amount (CNY)')).toBeVisible()
+    } finally {
+      restore()
+    }
   })
 })

@@ -89,8 +89,7 @@ export interface DirectPayOrderStatus {
 
 export type DirectPayOrderStatusResponse = ApiResponse<DirectPayOrderStatus>
 
-export interface DirectPayPayRequest {
-  amount: number
+export interface DirectPayPayRequest extends TopUpAmountFields {
   payment_method: string
   is_mobile: boolean
 }
@@ -171,6 +170,8 @@ export interface TopupInfo {
   stripe_min_topup: number
   /** Preset amount options */
   amount_options: number[]
+  /** Unit of top-up amounts for the CNY gateways: CNY on a console that shows money in CNY, whole units (or tokens) otherwise */
+  amount_unit?: 'USD' | 'CNY' | 'TOKENS' | 'CUSTOM'
   /** Discount rates by amount */
   discount: Record<number, number>
   /** Optional topup link for purchasing codes */
@@ -216,11 +217,19 @@ export interface RedemptionRequest {
 }
 
 /**
+ * Amount fields shared by every top-up request
+ */
+export interface TopUpAmountFields {
+  /** Whole units to top up; absent when the request is priced in CNY */
+  amount?: number
+  /** CNY to add to the wallet, with at most two decimals; sent instead of amount for a top-up priced in CNY */
+  cny_amount?: number
+}
+
+/**
  * Payment request parameters
  */
-export interface PaymentRequest {
-  /** Topup amount */
-  amount: number
+export interface PaymentRequest extends TopUpAmountFields {
   /** Payment method identifier */
   payment_method: string
 }
@@ -246,10 +255,7 @@ export interface WaffoPancakePaymentRequest {
 /**
  * Amount calculation request
  */
-export interface AmountRequest {
-  /** Topup amount to calculate */
-  amount: number
-}
+export type AmountRequest = TopUpAmountFields
 
 /**
  * Affiliate quota transfer request

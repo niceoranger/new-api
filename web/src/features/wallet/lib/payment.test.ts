@@ -21,13 +21,17 @@ import { describe, expect, test } from 'vitest'
 import { PAYMENT_TYPES } from '../constants'
 import type { TopupInfo } from '../types'
 import { getPaymentMethodName } from './billing'
+import { formatPayMoney, formatTopUpAmount, parseCnyAmount } from './format'
 import {
   dispatchSelectedPayment,
   getMinTopupForMethod,
+  isCnyPayment,
+  isCnyPricedTopUp,
   isStripePayment,
   isDirectPayPayment,
   isWaffoPayment,
   isWaffoPancakePayment,
+  topUpAmountFields,
 } from './payment'
 
 describe('payment type classification', () => {
@@ -40,6 +44,91 @@ describe('payment type classification', () => {
     expect(isDirectPayPayment(PAYMENT_TYPES.ALIPAY_DIRECT)).toBe(true)
     expect(isDirectPayPayment(PAYMENT_TYPES.WXPAY_DIRECT)).toBe(true)
     expect(isDirectPayPayment(PAYMENT_TYPES.ALIPAY)).toBe(false)
+  })
+
+  test('charges CNY on Epay and the official Alipay / WeChat Pay gateways only', () => {
+    expect(isCnyPayment(PAYMENT_TYPES.ALIPAY)).toBe(true)
+    expect(isCnyPayment(PAYMENT_TYPES.WECHAT)).toBe(true)
+    expect(isCnyPayment(PAYMENT_TYPES.ALIPAY_DIRECT)).toBe(true)
+    expect(isCnyPayment(PAYMENT_TYPES.WXPAY_DIRECT)).toBe(true)
+    expect(isCnyPayment(PAYMENT_TYPES.STRIPE)).toBe(false)
+    expect(isCnyPayment(PAYMENT_TYPES.WAFFO)).toBe(false)
+    expect(isCnyPayment(PAYMENT_TYPES.WAFFO_PANCAKE)).toBe(false)
+  })
+})
+
+describe('payment charge formatting', () => {
+  test('prints a CNY gateway charge as CNY', () => {
+    expect(formatPayMoney(71.5, PAYMENT_TYPES.ALIPAY_DIRECT, 'zh')).toBe(
+      '¥71.50'
+    )
+  })
+
+  test('prints the charge of any other gateway without a currency symbol', () => {
+    expect(formatPayMoney(71.5, PAYMENT_TYPES.STRIPE, 'zh')).toBe('71.5')
+    expect(formatPayMoney(71.5, undefined, 'zh')).toBe('71.5')
+  })
+
+  test('keeps four decimals of an amount below one', () => {
+    expect(formatPayMoney(0.0098, undefined, 'en')).toBe('0.0098')
+    expect(formatPayMoney(0.5, PAYMENT_TYPES.STRIPE, 'en')).toBe('0.5')
+  })
+
+  test('prints a dash when the gateway answered without a number', () => {
+    expect(formatPayMoney(Number.NaN, PAYMENT_TYPES.ALIPAY_DIRECT, 'zh')).toBe(
+      '-'
+    )
+  })
+
+  test('prints a top-up amount priced in CNY in CNY', () => {
+    expect(formatTopUpAmount(10, true, 'zh')).toBe('¥10')
+    expect(formatTopUpAmount(10.5, true, 'zh')).toBe('¥10.5')
+  })
+
+  test('prints a top-up amount in units as a plain number', () => {
+    expect(formatTopUpAmount(1430, false, 'en')).toBe('1,430')
+  })
+})
+
+describe('CNY amount input', () => {
+  test.each([
+    { typed: '10', want: 10 },
+    { typed: '10.', want: 10 },
+    { typed: '12.34', want: 12.34 },
+    { typed: '12.345', want: 12.35 },
+    { typed: '10.505', want: 10.51 },
+    { typed: '9.999', want: 10 },
+    { typed: '0.009', want: 0.01 },
+  ])('reads $typed as $want', ({ typed, want }) => {
+    expect(parseCnyAmount(typed)).toBe(want)
+  })
+
+  test('reads text that is not an amount as 0', () => {
+    expect(parseCnyAmount('')).toBe(0)
+    expect(parseCnyAmount('.')).toBe(0)
+    expect(parseCnyAmount('abc')).toBe(0)
+  })
+})
+
+describe('CNY-priced top-ups', () => {
+  test('prices the CNY gateways in CNY on a console that shows money in CNY only', () => {
+    expect(isCnyPricedTopUp('CNY', PAYMENT_TYPES.ALIPAY_DIRECT)).toBe(true)
+    expect(isCnyPricedTopUp('CNY', PAYMENT_TYPES.ALIPAY)).toBe(true)
+    expect(isCnyPricedTopUp('CNY', PAYMENT_TYPES.STRIPE)).toBe(false)
+    expect(isCnyPricedTopUp('CNY', PAYMENT_TYPES.WAFFO)).toBe(false)
+    expect(isCnyPricedTopUp('CNY', undefined)).toBe(false)
+    expect(isCnyPricedTopUp('USD', PAYMENT_TYPES.ALIPAY_DIRECT)).toBe(false)
+  })
+
+  test('sends the CNY amount rounded to two decimals', () => {
+    expect(topUpAmountFields(10, true)).toEqual({ cny_amount: 10 })
+    expect(topUpAmountFields(12.34, true)).toEqual({ cny_amount: 12.34 })
+    expect(topUpAmountFields(0.1 + 0.2, true)).toEqual({ cny_amount: 0.3 })
+  })
+
+  test('sends whole units for a top-up that is not priced in CNY', () => {
+    expect(topUpAmountFields(10, false)).toEqual({ amount: 10 })
+    expect(topUpAmountFields(10.9, false)).toEqual({ amount: 10 })
   })
 })
 

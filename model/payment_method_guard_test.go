@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -352,4 +353,114 @@ func TestRechargeEpayEnforcesFinalWalletQuotaLimit(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
 		})
 	}
+}
+
+// createCnyPricedTestOrder stores an order the way a top-up priced in CNY
+// does: its unit amount is rounded, and the quota it credits is exact.
+func createCnyPricedTestOrder(t *testing.T, userId int, tradeNo, provider, status string, amount int64, exactQuota int, money float64) TopUp {
+	t.Helper()
+	topUp := TopUp{
+		UserId:          userId,
+		Amount:          amount,
+		ExactQuota:      &exactQuota,
+		Money:           money,
+		Currency:        "CNY",
+		TradeNo:         tradeNo,
+		PaymentMethod:   PaymentMethodAlipayDirect,
+		PaymentProvider: provider,
+		CreateTime:      common.GetTimestamp(),
+		Status:          status,
+	}
+	require.NoError(t, DB.Create(&topUp).Error)
+	return topUp
+}
+
+func TestTopUpCreditedQuotaFollowsHowTheOrderWasPriced(t *testing.T) {
+	oldQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
+
+	exactQuota := 699300
+	for _, tc := range []struct {
+		name  string
+		topUp *TopUp
+		want  int
+	}{
+		{name: "order priced per unit credits its amount in units", topUp: &TopUp{PaymentProvider: PaymentProviderAlipay, Amount: 10}, want: 5_000_000},
+		{name: "order priced in CNY credits its exact quota, not its rounded amount", topUp: &TopUp{PaymentProvider: PaymentProviderAlipay, Amount: 1, ExactQuota: &exactQuota}, want: 699300},
+		{name: "order without an amount credits nothing", topUp: &TopUp{PaymentProvider: PaymentProviderAlipay, Amount: 0}, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			quota, err := topUpCreditedQuota(tc.topUp)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, quota)
+		})
+	}
+}
+
+func TestRechargeDirectPayCreditsTheExactQuotaOfACnyPricedOrder(t *testing.T) {
+	truncateTables(t)
+	oldQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
+
+	user := insertUserForPaymentGuardTest(t, 511, 0)
+	order := createCnyPricedTestOrder(t, user.Id, "ALIPAYDIRECTCNY", PaymentProviderAlipay, common.TopUpStatusPending, 1, 699300, 10)
+
+	// The console reads the exact quota back from the stored order.
+	reloaded := GetTopUpByTradeNo(order.TradeNo)
+	require.NotNil(t, reloaded)
+	assert.Equal(t, 699300, reloaded.CreditedQuota)
+
+	alreadyDone, err := RechargeDirectPay(order.TradeNo, PaymentProviderAlipay, "127.0.0.1")
+	require.NoError(t, err)
+	assert.False(t, alreadyDone)
+	assert.Equal(t, 699300, getUserQuotaForPaymentGuardTest(t, user.Id))
+
+	alreadyDone, err = RechargeDirectPay(order.TradeNo, PaymentProviderAlipay, "127.0.0.1")
+	require.NoError(t, err)
+	assert.True(t, alreadyDone)
+	assert.Equal(t, 699300, getUserQuotaForPaymentGuardTest(t, user.Id))
+}
+
+func TestManualCompletionAndRefundsUseTheExactQuotaOfACnyPricedOrder(t *testing.T) {
+	oldQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
+	require.NoError(t, DB.AutoMigrate(&TopUpRefund{}, &InvoiceRequest{}))
+	t.Cleanup(func() { DB.Exec("DELETE FROM top_up_refunds"); DB.Exec("DELETE FROM invoice_requests") })
+
+	t.Run("administrator completion credits the exact quota", func(t *testing.T) {
+		truncateTables(t)
+		user := insertUserForPaymentGuardTest(t, 512, 0)
+		order := createCnyPricedTestOrder(t, user.Id, "ALIPAYDIRECTCNYCOMPLETE", PaymentProviderAlipay, common.TopUpStatusPending, 1, 699300, 10)
+
+		require.NoError(t, ManualCompleteTopUp(order.TradeNo, "127.0.0.1"))
+		assert.Equal(t, 699300, getUserQuotaForPaymentGuardTest(t, user.Id))
+	})
+
+	t.Run("operator refund takes back the exact quota", func(t *testing.T) {
+		truncateTables(t)
+		user := insertUserForPaymentGuardTest(t, 513, 0)
+		createCnyPricedTestOrder(t, user.Id, "ALIPAYDIRECTCNYREFUND", PaymentProviderAlipay, common.TopUpStatusSuccess, 1, 699300, 10)
+		require.NoError(t, DB.Model(&User{}).Where("id = ?", user.Id).Update("quota", 699300).Error)
+
+		_, deducted, shortfall, err := RefundTopUp("ALIPAYDIRECTCNYREFUND", "test refund", 1, "127.0.0.1")
+		require.NoError(t, err)
+		assert.Equal(t, 699300, deducted)
+		assert.Equal(t, 0, shortfall)
+		assert.Equal(t, 0, getUserQuotaForPaymentGuardTest(t, user.Id))
+	})
+
+	t.Run("gateway refund of half the payment takes back half the exact quota", func(t *testing.T) {
+		truncateTables(t)
+		user := insertUserForPaymentGuardTest(t, 514, 0)
+		createCnyPricedTestOrder(t, user.Id, "ALIPAYDIRECTCNYGATEWAYREFUND", PaymentProviderAlipay, common.TopUpStatusSuccess, 1, 699300, 10)
+		require.NoError(t, DB.Model(&User{}).Where("id = ?", user.Id).Update("quota", 699300).Error)
+
+		result, err := ApplyGatewayRefund("ALIPAYDIRECTCNYGATEWAYREFUND", PaymentProviderAlipay, "refund-1", decimal.NewFromFloat(5), "test refund")
+		require.NoError(t, err)
+		assert.Equal(t, 349650, result.Deducted)
+		assert.Equal(t, 349650, getUserQuotaForPaymentGuardTest(t, user.Id))
+	})
 }

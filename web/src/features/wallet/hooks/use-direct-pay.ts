@@ -22,6 +22,7 @@ import { useCallback, useState } from 'react'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { isApiSuccess, requestDirectPayPayment } from '../api'
+import { topUpAmountFields } from '../lib'
 import type { DirectPayOrder } from '../types'
 
 const PENDING_DIRECT_PAY_STORAGE_KEY = 'direct_pay_pending_order'
@@ -83,12 +84,11 @@ export function useDirectPayPayment() {
   const [activeOrder, setActiveOrder] = useState<DirectPayOrder | null>(null)
 
   const processDirectPayPayment = useCallback(
-    async (topupAmount: number, paymentType: string) => {
+    async (topupAmount: number, paymentType: string, pricedInCny = false) => {
       try {
         setProcessing(true)
-        const amount = Math.floor(topupAmount)
         const response = await requestDirectPayPayment({
-          amount,
+          ...topUpAmountFields(topupAmount, pricedInCny),
           payment_method: paymentType,
           is_mobile: isMobileBrowser(),
         })

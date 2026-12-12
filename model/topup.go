@@ -28,12 +28,17 @@ type TopUp struct {
 	RefundTime      int64   `json:"refund_time"`
 	RefundReason    string  `json:"refund_reason" gorm:"type:varchar(255)"`
 	RefundOperator  int     `json:"refund_operator"`
-	CreditedQuota   int     `json:"credited_quota" gorm:"-"`
+	// ExactQuota is the quota an order priced in CNY credits, which is not a
+	// whole number of units. It is NULL for orders priced per unit, whose
+	// quota is Amount × QuotaPerUnit.
+	ExactQuota    *int `json:"-" gorm:"column:exact_quota"`
+	CreditedQuota int  `json:"credited_quota" gorm:"-"`
 }
 
 // AfterFind fills the derived quota the order credits, so the console can show
 // one consistent "credited" value across gateways with different Amount
-// semantics (Creem stores quota, the others store display units).
+// semantics (Creem stores quota, the others store display units or, for
+// CNY-priced orders, the exact quota separately).
 func (topUp *TopUp) AfterFind(_ *gorm.DB) error {
 	if topUp == nil {
 		return nil
@@ -282,9 +287,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 			topUp.PaymentMethod = actualPaymentMethod
 		}
 		var quotaErr error
-		quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
+		quotaToAdd, quotaErr = topUpCreditedQuota(topUp)
 		if quotaErr != nil || quotaToAdd <= 0 {
 			return ErrInvalidTopUpQuota
 		}
@@ -350,9 +353,7 @@ func RechargeDirectPay(tradeNo string, expectedPaymentProvider string, callerIp 
 			return ErrTopUpStatusInvalid
 		}
 		var quotaErr error
-		quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
+		quotaToAdd, quotaErr = topUpCreditedQuota(topUp)
 		if quotaErr != nil || quotaToAdd <= 0 {
 			return ErrInvalidTopUpQuota
 		}
@@ -690,6 +691,9 @@ func topUpCreditedQuota(topUp *TopUp) (int, error) {
 			decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
 		)
 	default:
+		if topUp.ExactQuota != nil {
+			return *topUp.ExactQuota, nil
+		}
 		return common.WalletQuotaFromDecimalStrict(
 			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
 		)

@@ -73,55 +73,62 @@ it('translates billing history statuses and updates them when the language chang
   }
 })
 
-it.each([
-  { priceRatio: 7.3, paid: '584', saved: '146', full: '146' },
-  { priceRatio: 0.000123, paid: '0.0098', saved: '0.0025', full: '0.0025' },
-])(
-  'translates recharge presets and minimum amount without changing precision at price ratio $priceRatio',
-  async ({ priceRatio, paid, saved, full }) => {
-    render(
-      <I18nextProvider i18n={i18n}>
-        <RechargeFormCard
-          topupInfo={{
-            enable_online_topup: true,
-            enable_stripe_topup: false,
-            pay_methods: [],
-            min_topup: 1,
-            stripe_min_topup: 1,
-            amount_options: [100, 20],
-            discount: {},
-          }}
-          presetAmounts={[{ value: 100, discount: 0.8 }, { value: 20 }]}
-          selectedPreset={null}
-          topupAmount={1}
-          paymentAmount={priceRatio}
-          priceRatio={priceRatio}
-          calculating={false}
-          paymentLoading={null}
-          redemptionCode=''
-          redeeming={false}
-          onSelectPreset={vi.fn()}
-          onTopupAmountChange={vi.fn()}
-          onPaymentMethodSelect={vi.fn()}
-          onRedemptionCodeChange={vi.fn()}
-          onRedeem={vi.fn()}
-        />
-      </I18nextProvider>
-    )
-    expect(screen.getByRole('button', { name: /^100 / })).toHaveTextContent(
-      `优惠 20%支付 ${paid} • 节省 ${saved}`
-    )
-    expect(screen.getByRole('button', { name: /^20 / })).toHaveTextContent(
-      `支付 ${full}`
-    )
-    expect(screen.getByPlaceholderText('最低 1')).toBeVisible()
-    await act(() => i18n.changeLanguage('en'))
-    expect(screen.getByRole('button', { name: /^100 / })).toHaveTextContent(
-      `20% OFFPay ${paid} • Save ${saved}`
-    )
-    expect(screen.getByRole('button', { name: /^20 / })).toHaveTextContent(
-      `Pay ${full}`
-    )
-    expect(screen.getByPlaceholderText('Minimum 1')).toBeVisible()
-  }
-)
+it('translates recharge presets, the minimum amount and the confirm button, and updates them when the language changes', async () => {
+  render(
+    <I18nextProvider i18n={i18n}>
+      <RechargeFormCard
+        topupInfo={{
+          enable_online_topup: true,
+          enable_stripe_topup: false,
+          pay_methods: [
+            { name: '支付宝', type: 'alipay_direct' },
+            { name: 'Stripe', type: 'stripe', min_topup: 500 },
+          ],
+          min_topup: 1,
+          stripe_min_topup: 1,
+          amount_options: [100, 20],
+          discount: {},
+        }}
+        presetAmounts={[{ value: 100, discount: 0.8 }, { value: 20 }]}
+        selectedPreset={null}
+        topupAmount={100}
+        selectedPaymentMethod={{ name: '支付宝', type: 'alipay_direct' }}
+        paymentAmount={584}
+        calculating={false}
+        redemptionCode=''
+        redeeming={false}
+        onSelectPreset={vi.fn()}
+        onTopupAmountChange={vi.fn()}
+        onPaymentMethodSelect={vi.fn()}
+        onConfirmPay={vi.fn()}
+        onRedemptionCodeChange={vi.fn()}
+        onRedeem={vi.fn()}
+      />
+    </I18nextProvider>
+  )
+  expect(screen.getByRole('button', { name: /^100/ })).toHaveTextContent(
+    /^100优惠 20%$/
+  )
+  expect(screen.getByRole('button', { name: '20' })).toHaveTextContent(/^20$/)
+  expect(screen.getByPlaceholderText('最低 1')).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: /^确认付款 ¥584\.00$/ })
+  ).toBeEnabled()
+  // The amount does not reach this method's minimum, so it cannot be chosen
+  expect(
+    screen.getByRole('button', { name: 'Stripe. 最低充值金额：500' })
+  ).toBeDisabled()
+
+  await act(() => i18n.changeLanguage('en'))
+  expect(screen.getByRole('button', { name: /^100/ })).toHaveTextContent(
+    /^10020% OFF$/
+  )
+  expect(screen.getByRole('button', { name: '20' })).toHaveTextContent(/^20$/)
+  expect(screen.getByPlaceholderText('Minimum 1')).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: /^Confirm payment .*584\.00$/ })
+  ).toBeEnabled()
+  expect(
+    screen.getByRole('button', { name: 'Stripe. Minimum topup amount: 500' })
+  ).toBeDisabled()
+})

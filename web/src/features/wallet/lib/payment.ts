@@ -24,7 +24,12 @@ import {
   DEFAULT_PAYMENT_TYPE,
   DEFAULT_MIN_TOPUP,
 } from '../constants'
-import type { PaymentMethod, PresetAmount, TopupInfo } from '../types'
+import type {
+  PaymentMethod,
+  PresetAmount,
+  TopupInfo,
+  TopUpAmountFields,
+} from '../types'
 
 // ============================================================================
 // Payment Processing Functions
@@ -120,6 +125,45 @@ export function isDirectPayPayment(paymentType: string): boolean {
     paymentType === PAYMENT_TYPES.ALIPAY_DIRECT ||
     paymentType === PAYMENT_TYPES.WXPAY_DIRECT
   )
+}
+
+/**
+ * Check if a payment method charges CNY. Epay and the official Alipay / WeChat
+ * Pay gateways always collect CNY; Stripe, Waffo and Waffo Pancake charge in
+ * their own configured currency.
+ */
+export function isCnyPayment(paymentType: string): boolean {
+  return (
+    !isStripePayment(paymentType) &&
+    !isWaffoPayment(paymentType) &&
+    !isWaffoPancakePayment(paymentType)
+  )
+}
+
+/**
+ * Whether a top-up amount is the CNY to add to the wallet for a payment
+ * method, which is the case for the CNY gateways on a console that shows
+ * money in CNY. Otherwise the amount is a whole number of units.
+ */
+export function isCnyPricedTopUp(
+  amountUnit: string | undefined,
+  paymentType: string | undefined
+): boolean {
+  return amountUnit === 'CNY' && !!paymentType && isCnyPayment(paymentType)
+}
+
+/**
+ * The amount fields of a top-up request: the CNY amount when the top-up is
+ * priced in CNY, the whole units otherwise.
+ */
+export function topUpAmountFields(
+  amount: number,
+  pricedInCny: boolean
+): TopUpAmountFields {
+  if (pricedInCny) {
+    return { cny_amount: Math.round(amount * 100) / 100 }
+  }
+  return { amount: Math.floor(amount) }
 }
 
 export interface PaymentProcessors {

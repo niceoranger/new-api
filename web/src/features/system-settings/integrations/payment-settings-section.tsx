@@ -55,6 +55,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { useTopUpAmountUnit } from '@/features/wallet/hooks'
 import { getPaymentErrorTranslation } from '@/features/wallet/lib/payment'
 import { handleServerError } from '@/lib/handle-server-error'
 import { cn } from '@/lib/utils'
@@ -365,6 +366,7 @@ export function PaymentSettingsSection({
   complianceDefaults,
 }: PaymentSettingsSectionProps) {
   const { t } = useTranslation()
+  const topUpUnit = useTopUpAmountUnit()
   const queryClient = useQueryClient()
   const updateOption = useUpdateOption()
   const initialFormValues = React.useMemo<PaymentFormValues>(
@@ -1279,7 +1281,13 @@ export function PaymentSettingsSection({
                     name='MinTopUp'
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>{t('Minimum top-up (USD)')}</FormLabel>
+                        <FormLabel>
+                          {t(
+                            topUpUnit === 'CNY'
+                              ? 'Minimum top-up (CNY)'
+                              : 'Minimum top-up (USD)'
+                          )}
+                        </FormLabel>
                         <FormControl>
                           <Input
                             type='number'
@@ -1289,7 +1297,11 @@ export function PaymentSettingsSection({
                           />
                         </FormControl>
                         <FormDescription>
-                          {t('Smallest USD amount users can recharge (Epay)')}
+                          {t(
+                            topUpUnit === 'CNY'
+                              ? 'Smallest CNY amount users can recharge (Epay)'
+                              : 'Smallest USD amount users can recharge (Epay)'
+                          )}
                         </FormDescription>
                         <FormMessage />
                       </FormItem>
@@ -1304,7 +1316,11 @@ export function PaymentSettingsSection({
                     render={({ field }) => (
                       <FormItem>
                         <FormLabel>
-                          {t('payment.direct.minTopUpLabel')}
+                          {t(
+                            topUpUnit === 'CNY'
+                              ? 'payment.direct.minTopUpLabelCny'
+                              : 'payment.direct.minTopUpLabel'
+                          )}
                         </FormLabel>
                         <FormControl>
                           <Input
@@ -1315,7 +1331,11 @@ export function PaymentSettingsSection({
                           />
                         </FormControl>
                         <FormDescription>
-                          {t('payment.direct.minTopUpDesc')}
+                          {t(
+                            topUpUnit === 'CNY'
+                              ? 'payment.direct.minTopUpDescCny'
+                              : 'payment.direct.minTopUpDesc'
+                          )}
                         </FormDescription>
                         <FormMessage />
                       </FormItem>

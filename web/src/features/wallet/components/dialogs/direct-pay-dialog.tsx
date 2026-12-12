@@ -24,13 +24,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -41,7 +35,7 @@ import { getSafeHttpUrl } from '@/lib/url'
 
 import { getDirectPayOrderStatus } from '../../api'
 import { PAYMENT_TYPES } from '../../constants'
-import { getPaymentIcon } from '../../lib'
+import { formatPayMoney, getPaymentIcon } from '../../lib'
 import type { DirectPayOrder } from '../../types'
 
 interface DirectPayDialogProps {
@@ -90,10 +84,7 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
   // of the currency the console uses to display wallet quota.
   const formattedMoney =
     order && order.money > 0
-      ? new Intl.NumberFormat(locale, {
-          style: 'currency',
-          currency: 'CNY',
-        }).format(order.money)
+      ? formatPayMoney(order.money, order.payment_method, locale)
       : null
 
   const expiresAtMs = (() => {

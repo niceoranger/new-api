@@ -16,10 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { describe, expect, test } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { describe, expect, test, vi } from 'vitest'
+
+import { api } from '@/lib/api'
 
 import { PAYMENT_TYPES } from '../constants'
-import { requestPaymentAmount } from './use-payment'
+import type { AmountResponse } from '../types'
+import { requestPaymentAmount, usePayment } from './use-payment'
 
 describe('payment amount routing', () => {
   test('uses the dedicated Waffo amount calculator', async () => {
@@ -45,5 +49,69 @@ describe('payment amount routing', () => {
 
     expect(amount).toBe(18.75)
     expect(calls).toEqual(['waffo:120'])
+  })
+
+  test('asks a CNY gateway for the CNY amount of a top-up priced in CNY', async () => {
+    const requests: string[] = []
+    const amount = await requestPaymentAmount(
+      10,
+      PAYMENT_TYPES.ALIPAY_DIRECT,
+      {
+        regular: async () => ({ success: true, data: '0' }),
+        stripe: async () => ({ success: true, data: '0' }),
+        waffo: async () => ({ success: true, data: '0' }),
+        waffoPancake: async () => ({ success: true, data: '0' }),
+        directPay: async (request) => {
+          requests.push(JSON.stringify(request))
+          return { success: true, data: '10.00' }
+        },
+      },
+      true
+    )
+
+    expect(amount).toBe(10)
+    expect(requests).toEqual(['{"cny_amount":10}'])
+  })
+})
+
+describe('payment amount state', () => {
+  test('keeps the newest quote when an older request resolves after it', async () => {
+    const pendingQuotes: Array<(response: { data: AmountResponse }) => void> =
+      []
+    vi.spyOn(api, 'post').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          pendingQuotes.push(resolve)
+        })
+    )
+    const { result } = renderHook(() => usePayment())
+
+    let olderQuote = Promise.resolve(0)
+    let newerQuote = Promise.resolve(0)
+    act(() => {
+      olderQuote = result.current.calculatePaymentAmount(
+        100,
+        PAYMENT_TYPES.ALIPAY_DIRECT
+      )
+      newerQuote = result.current.calculatePaymentAmount(
+        10,
+        PAYMENT_TYPES.ALIPAY_DIRECT
+      )
+    })
+    expect(result.current.calculating).toBe(true)
+
+    await act(async () => {
+      pendingQuotes[1]({ data: { success: true, data: '71.50' } })
+      await newerQuote
+    })
+    expect(result.current.amount).toBe(71.5)
+    expect(result.current.calculating).toBe(false)
+
+    await act(async () => {
+      pendingQuotes[0]({ data: { success: true, data: '715.00' } })
+      await olderQuote
+    })
+    expect(result.current.amount).toBe(71.5)
+    expect(result.current.calculating).toBe(false)
   })
 })

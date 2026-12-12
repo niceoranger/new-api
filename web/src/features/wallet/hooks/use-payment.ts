@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef } from 'react'
 import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
@@ -38,6 +38,7 @@ import {
   isWaffoPayment,
   isWaffoPancakePayment,
   submitPaymentForm,
+  topUpAmountFields,
 } from '../lib'
 import type { AmountRequest, AmountResponse } from '../types'
 
@@ -66,7 +67,8 @@ const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
 export async function requestPaymentAmount(
   topupAmount: number,
   paymentType: string,
-  calculators: PaymentAmountCalculators = defaultPaymentAmountCalculators
+  calculators: PaymentAmountCalculators = defaultPaymentAmountCalculators,
+  pricedInCny = false
 ): Promise<number> {
   let calculator = calculators.regular
   if (isStripePayment(paymentType)) {
@@ -79,7 +81,7 @@ export async function requestPaymentAmount(
     calculator = calculators.directPay
   }
 
-  const response = await calculator({ amount: topupAmount })
+  const response = await calculator(topUpAmountFields(topupAmount, pricedInCny))
   if (!isApiSuccess(response) || !response.data) {
     return 0
   }
@@ -91,23 +93,35 @@ export function usePayment() {
   const [amount, setAmount] = useState<number>(0)
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
+  // The pay button shows this quote next to the chosen amount, so an older
+  // request that finishes late must not overwrite a newer one.
+  const latestQuoteRequestRef = useRef(0)
 
   // Calculate payment amount
   const calculatePaymentAmount = useCallback(
-    async (topupAmount: number, paymentType: string) => {
+    async (topupAmount: number, paymentType: string, pricedInCny = false) => {
+      const requestId = ++latestQuoteRequestRef.current
       try {
         setCalculating(true)
         const calculatedAmount = await requestPaymentAmount(
           topupAmount,
-          paymentType
+          paymentType,
+          defaultPaymentAmountCalculators,
+          pricedInCny
         )
-        setAmount(calculatedAmount)
+        if (requestId === latestQuoteRequestRef.current) {
+          setAmount(calculatedAmount)
+        }
         return calculatedAmount
       } catch {
-        setAmount(0)
+        if (requestId === latestQuoteRequestRef.current) {
+          setAmount(0)
+        }
         return 0
       } finally {
-        setCalculating(false)
+        if (requestId === latestQuoteRequestRef.current) {
+          setCalculating(false)
+        }
       }
     },
     []
@@ -115,20 +129,20 @@ export function usePayment() {
 
   // Process payment
   const processPayment = useCallback(
-    async (topupAmount: number, paymentType: string) => {
+    async (topupAmount: number, paymentType: string, pricedInCny = false) => {
       try {
         setProcessing(true)
 
         const isStripe = isStripePayment(paymentType)
-        const amount = Math.floor(topupAmount)
+        const amountFields = topUpAmountFields(topupAmount, pricedInCny)
 
         const response = isStripe
           ? await requestStripePayment({
-              amount,
+              amount: amountFields.amount ?? 0,
               payment_method: 'stripe',
             })
           : await requestPayment({
-              amount,
+              ...amountFields,
               payment_method: paymentType,
             })
 

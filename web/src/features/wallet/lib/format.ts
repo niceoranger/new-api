@@ -18,11 +18,54 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
+import { formatNumber } from '@/lib/format'
+
 import { DEFAULT_DISCOUNT_RATE } from '../constants'
+import { isCnyPayment } from './payment'
 
 // ============================================================================
 // Wallet-specific Formatting Functions
 // ============================================================================
+
+/**
+ * Read a CNY amount the user typed, rounded half-up to whole cents. The
+ * rounding works on the typed digits, so it does not depend on how a decimal
+ * happens to be stored as a floating point number. Text that is not a decimal
+ * reads as 0.
+ */
+export function parseCnyAmount(value: string): number {
+  const match = /^(\d+)(?:\.(\d*))?$/.exec(value.trim())
+  if (!match) {
+    return 0
+  }
+  const decimals = (match[2] ?? '').padEnd(3, '0')
+  const cents =
+    Number(decimals.slice(0, 2)) + (Number(decimals[2]) >= 5 ? 1 : 0)
+  return Number(match[1]) + cents / 100
+}
+
+/**
+ * Format an amount the user picks to top up: in CNY when top-ups are priced
+ * in CNY, as a plain number of units otherwise.
+ */
+export function formatTopUpAmount(
+  amount: number,
+  pricedInCny: boolean,
+  locale?: Intl.LocalesArgument
+): string {
+  if (!pricedInCny) {
+    return formatNumber(amount, locale)
+  }
+  if (!Number.isFinite(amount)) {
+    return '-'
+  }
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'CNY',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  }).format(amount)
+}
 
 /**
  * Format Creem price with currency symbol (USD/EUR)
@@ -49,21 +92,6 @@ export function formatQuotaShort(quota: number): string {
 }
 
 /**
- * Format currency amount that is already in local currency.
- * This is used for payment amounts that have been calculated via priceRatio.
- */
-export function formatCurrency(amount: number | string): string {
-  const numeric =
-    typeof amount === 'number' ? amount : Number.parseFloat(String(amount))
-  if (!Number.isFinite(numeric)) return '-'
-
-  return new Intl.NumberFormat(undefined, {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: Math.abs(numeric) >= 1 ? 2 : 4,
-  }).format(numeric)
-}
-
-/**
  * Get discount label for display (e.g., "20% OFF")
  */
 export function getDiscountLabel(discount: number, t: TFunction): string {
@@ -75,25 +103,27 @@ export function getDiscountLabel(discount: number, t: TFunction): string {
 }
 
 /**
- * Calculate pricing details for a preset amount
+ * Format the money a payment gateway charges. CNY gateways always collect CNY
+ * whatever currency the console uses for wallet quota; the other gateways
+ * charge a currency the console is not told, so their charge stays without a
+ * symbol.
  */
-export function calculatePresetPricing(
-  presetValue: number,
-  priceRatio: number,
-  discount: number,
-  usdExchangeRate: number = 1
-) {
-  const originalPrice = presetValue * priceRatio
-  const actualPrice = originalPrice * discount
-  const savedAmount = originalPrice - actualPrice
-  const hasDiscount = discount < 1.0
-  const displayValue = presetValue * usdExchangeRate
+export function formatPayMoney(
+  amount: number,
+  paymentType: string | undefined,
+  locale?: Intl.LocalesArgument
+): string {
+  if (!Number.isFinite(amount)) return '-'
 
-  return {
-    displayValue,
-    originalPrice,
-    actualPrice,
-    savedAmount,
-    hasDiscount,
+  if (paymentType && isCnyPayment(paymentType)) {
+    return new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: 'CNY',
+    }).format(amount)
   }
+
+  return new Intl.NumberFormat(locale, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: Math.abs(amount) >= 1 ? 2 : 4,
+  }).format(amount)
 }

@@ -20,7 +20,6 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
-import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
@@ -48,8 +47,8 @@ import {
 import {
   getDefaultPaymentType,
   getMinTopupAmount,
-  getMinTopupForMethod,
   dispatchSelectedPayment,
+  isCnyPricedTopUp,
 } from './lib'
 import type {
   UserWalletData,
@@ -75,7 +74,6 @@ export function Wallet(props: WalletProps) {
   const [selectedWaffoMethodIndex, setSelectedWaffoMethodIndex] = useState<
     number | null
   >(null)
-  const [paymentLoading, setPaymentLoading] = useState<string | null>(null)
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
@@ -86,9 +84,15 @@ export function Wallet(props: WalletProps) {
   const [showSubscriptionPanel, setShowSubscriptionPanel] = useState(true)
   const [subscriptionRefreshKey, setSubscriptionRefreshKey] = useState(0)
 
-  const { status } = useStatus()
   const { currency } = useSystemConfig()
   const { topupInfo, presetAmounts, loading: topupLoading } = useTopupInfo()
+
+  // Top-up amounts are the CNY to add to the wallet for the selected gateway
+  // when the console shows money in CNY; they are whole units otherwise.
+  const pricedInCny = isCnyPricedTopUp(
+    topupInfo?.amount_unit,
+    selectedPaymentMethod?.type
+  )
 
   // Calculate effective exchange rate - when display type is USD, use rate of 1
   const effectiveUsdExchangeRate = useMemo(() => {
@@ -176,10 +180,15 @@ export function Wallet(props: WalletProps) {
       topupAmountInitializedRef.current = true
       const minTopup = getMinTopupAmount(topupInfo)
       setTopupAmount(minTopup)
+      setSelectedPaymentMethod(topupInfo.pay_methods?.[0])
 
       // Calculate initial payment amount with default payment type
       const defaultPaymentType = getDefaultPaymentType(topupInfo)
-      calculatePaymentAmount(minTopup, defaultPaymentType)
+      calculatePaymentAmount(
+        minTopup,
+        defaultPaymentType,
+        isCnyPricedTopUp(topupInfo.amount_unit, defaultPaymentType)
+      )
     }
   }, [topupInfo, calculatePaymentAmount])
 
@@ -192,35 +201,36 @@ export function Wallet(props: WalletProps) {
   const handleSelectPreset = (preset: PresetAmount) => {
     setTopupAmount(preset.value)
     setSelectedPreset(preset.value)
-    calculatePaymentAmount(preset.value, getCurrentPaymentType())
+    calculatePaymentAmount(preset.value, getCurrentPaymentType(), pricedInCny)
   }
 
   // Handle topup amount change
   const handleTopupAmountChange = (amount: number) => {
     setTopupAmount(amount)
     setSelectedPreset(null)
-    calculatePaymentAmount(amount, getCurrentPaymentType())
+    calculatePaymentAmount(amount, getCurrentPaymentType(), pricedInCny)
   }
 
-  // Handle payment method selection
-  const handlePaymentMethodSelect = async (method: PaymentMethod) => {
+  // Handle payment method selection: mark the method the confirm button pays
+  // with, then quote its price. A gateway that is not priced in CNY can only
+  // take the whole units of the amount.
+  const handlePaymentMethodSelect = (method: PaymentMethod) => {
     setSelectedPaymentMethod(method)
     setSelectedWaffoMethodIndex(null)
-    setPaymentLoading(method.type)
+    const methodPricedInCny = isCnyPricedTopUp(
+      topupInfo?.amount_unit,
+      method.type
+    )
+    const nextAmount = methodPricedInCny ? topupAmount : Math.floor(topupAmount)
+    setTopupAmount(nextAmount)
+    void calculatePaymentAmount(nextAmount, method.type, methodPricedInCny)
+  }
 
-    try {
-      // Validate minimum topup for the selected payment method
-      const minTopup = getMinTopupForMethod(topupInfo, method)
-      if (topupAmount < minTopup) {
-        return
-      }
-
-      // Calculate payment amount and show confirmation dialog
-      await calculatePaymentAmount(topupAmount, method.type)
-      setConfirmDialogOpen(true)
-    } finally {
-      setPaymentLoading(null)
-    }
+  // Handle the confirm button. The card enables it only for a selected method
+  // whose minimum is met and whose price has been quoted.
+  const handleConfirmPay = () => {
+    if (!selectedPaymentMethod || paymentAmount <= 0) return
+    setConfirmDialogOpen(true)
   }
 
   // Handle payment confirmation
@@ -232,10 +242,12 @@ export function Wallet(props: WalletProps) {
       topupAmount,
       selectedWaffoMethodIndex,
       {
-        regular: processPayment,
+        regular: (amount, paymentType) =>
+          processPayment(amount, paymentType, pricedInCny),
         waffo: processWaffoPayment,
         waffoPancake: processWaffoPancakePayment,
-        directPay: processDirectPayPayment,
+        directPay: (amount, paymentType) =>
+          processDirectPayPayment(amount, paymentType, pricedInCny),
       }
     )
 
@@ -283,25 +295,17 @@ export function Wallet(props: WalletProps) {
     }
   }
 
-  const handleWaffoMethodSelect = async (
-    method: WaffoPayMethod,
-    index: number
-  ) => {
-    const loadingKey = `waffo-${index}`
+  const handleWaffoMethodSelect = (method: WaffoPayMethod, index: number) => {
     setSelectedPaymentMethod({
       name: method.name,
       type: PAYMENT_TYPES.WAFFO,
       icon: method.icon,
     })
     setSelectedWaffoMethodIndex(index)
-    setPaymentLoading(loadingKey)
-
-    try {
-      await calculatePaymentAmount(topupAmount, PAYMENT_TYPES.WAFFO)
-      setConfirmDialogOpen(true)
-    } finally {
-      setPaymentLoading(null)
-    }
+    // Waffo is not priced in CNY and takes whole units
+    const nextAmount = Math.floor(topupAmount)
+    setTopupAmount(nextAmount)
+    void calculatePaymentAmount(nextAmount, PAYMENT_TYPES.WAFFO)
   }
 
   // Get discount rate for current topup amount
@@ -339,18 +343,19 @@ export function Wallet(props: WalletProps) {
                   onSelectPreset={handleSelectPreset}
                   topupAmount={topupAmount}
                   onTopupAmountChange={handleTopupAmountChange}
+                  selectedPaymentMethod={selectedPaymentMethod}
+                  onPaymentMethodSelect={handlePaymentMethodSelect}
+                  selectedWaffoMethodIndex={selectedWaffoMethodIndex}
+                  amountsInCny={pricedInCny}
                   paymentAmount={paymentAmount}
                   calculating={calculating}
-                  onPaymentMethodSelect={handlePaymentMethodSelect}
-                  paymentLoading={paymentLoading}
+                  onConfirmPay={handleConfirmPay}
                   redemptionCode={redemptionCode}
                   onRedemptionCodeChange={setRedemptionCode}
                   onRedeem={handleRedeem}
                   redeeming={redeeming}
                   topupLink={topupInfo?.topup_link}
                   loading={topupLoading}
-                  priceRatio={(status?.price as number) || 1}
-                  usdExchangeRate={effectiveUsdExchangeRate}
                   onOpenBilling={() => setBillingDialogOpen(true)}
                   creemProducts={topupInfo?.creem_products}
                   enableCreemTopup={topupInfo?.enable_creem_topup}
@@ -403,6 +408,7 @@ export function Wallet(props: WalletProps) {
         }
         discountRate={getDiscountRate()}
         usdExchangeRate={effectiveUsdExchangeRate}
+        topupAmountInCny={pricedInCny}
       />
 
       <DirectPayDialog

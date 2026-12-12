@@ -7,6 +7,7 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -67,9 +68,10 @@ var (
 )
 
 type DirectPayRequest struct {
-	Amount        int64  `json:"amount"`
-	PaymentMethod string `json:"payment_method"`
-	IsMobile      bool   `json:"is_mobile"`
+	Amount        int64      `json:"amount"`
+	CnyAmount     *cnyAmount `json:"cny_amount"`
+	PaymentMethod string     `json:"payment_method"`
+	IsMobile      bool       `json:"is_mobile"`
 }
 
 // directPayOrder is the local order handed to a gateway for creation.
@@ -161,15 +163,22 @@ func directPayGatewayByProvider(provider string) (directPayGateway, bool) {
 
 // directPayQuote is the validated charge for a top-up request. billableAmount
 // is what the user pays for, storedAmount the units recorded on the order.
+// exactQuota is set only for a request priced in CNY, and subject is the order
+// title the gateway shows.
 type directPayQuote struct {
 	billableAmount int64
 	storedAmount   int64
+	exactQuota     *int
 	money          decimal.Decimal
+	subject        string
 }
 
 // quoteDirectPayTopUp validates the requested amount and prices it. It answers
 // the request itself and reports false when the amount is rejected.
-func quoteDirectPayTopUp(c *gin.Context, amount int64) (directPayQuote, bool) {
+func quoteDirectPayTopUp(c *gin.Context, amount int64, cnyAmount *cnyAmount) (directPayQuote, bool) {
+	if cnyAmount != nil {
+		return quoteCnyDirectPayTopUp(c, decimal.Decimal(*cnyAmount))
+	}
 	minTopup := getDirectPayMinTopup()
 	billableAmount, storedAmount := normalizeDirectPayTopUpAmount(amount)
 	if amount < minTopup || storedAmount <= 0 || billableAmount < minTopup {
@@ -196,7 +205,43 @@ func quoteDirectPayTopUp(c *gin.Context, amount int64) (directPayQuote, bool) {
 	// The gateway charge is rounded once here, so the quoted amount, the order
 	// row and the amount checked on the callback are the same value.
 	money := decimal.NewFromFloat(payMoney).Round(2)
-	return directPayQuote{billableAmount: billableAmount, storedAmount: storedAmount, money: money}, true
+	return directPayQuote{
+		billableAmount: billableAmount,
+		storedAmount:   storedAmount,
+		money:          money,
+		subject:        directPaySubject(strconv.FormatInt(billableAmount, 10)),
+	}, true
+}
+
+// quoteCnyDirectPayTopUp validates a request priced in CNY and prices it for an
+// official gateway, which only accepts a charge within its own bounds.
+func quoteCnyDirectPayTopUp(c *gin.Context, amount decimal.Decimal) (directPayQuote, bool) {
+	if !isCnyPriced() {
+		paymentError(c, common.NewMessage("Invalid parameters"))
+		return directPayQuote{}, false
+	}
+	minTopup := int64(max(operation_setting.SnapshotPaymentSetting().DirectPayMinTopUp, 1))
+	quote, ok := quoteCnyTopUp(c, amount, minTopup)
+	if !ok {
+		return directPayQuote{}, false
+	}
+	money := quote.money.Round(2)
+	if money.LessThan(decimal.NewFromFloat(directPayMinMoney)) {
+		paymentError(c, common.NewMessage("Payment amount is too low"))
+		return directPayQuote{}, false
+	}
+	if money.GreaterThan(decimal.NewFromFloat(directPayMaxMoney)) {
+		paymentError(c, common.NewMessage("Payment amount cannot exceed {{max}}", map[string]any{"max": int(directPayMaxMoney)}))
+		return directPayQuote{}, false
+	}
+	exactQuota := quote.exactQuota
+	return directPayQuote{
+		billableAmount: quote.amount,
+		storedAmount:   quote.amount,
+		exactQuota:     &exactQuota,
+		money:          money,
+		subject:        directPaySubject(money.StringFixed(2) + "元"),
+	}, true
 }
 
 func getDirectPayMinTopup() int64 {
@@ -328,7 +373,7 @@ func RequestDirectPayAmount(c *gin.Context) {
 		paymentError(c, common.NewMessage("Invalid parameters"))
 		return
 	}
-	quote, ok := quoteDirectPayTopUp(c, req.Amount)
+	quote, ok := quoteDirectPayTopUp(c, req.Amount, req.CnyAmount)
 	if !ok {
 		return
 	}
@@ -358,7 +403,7 @@ func RequestDirectPayPay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Payment callback address is not configured. Set the server address or the gateway notify URL first."))
 		return
 	}
-	quote, ok := quoteDirectPayTopUp(c, req.Amount)
+	quote, ok := quoteDirectPayTopUp(c, req.Amount, req.CnyAmount)
 	if !ok {
 		return
 	}
@@ -372,6 +417,7 @@ func RequestDirectPayPay(c *gin.Context) {
 	topUp := &model.TopUp{
 		UserId:          id,
 		Amount:          quote.storedAmount,
+		ExactQuota:      quote.exactQuota,
 		Money:           money,
 		Currency:        "CNY",
 		TradeNo:         tradeNo,
@@ -390,7 +436,7 @@ func RequestDirectPayPay(c *gin.Context) {
 
 	checkout, err := gateway.createOrder(c.Request.Context(), directPayOrder{
 		TradeNo:   tradeNo,
-		Subject:   directPaySubject(quote.billableAmount),
+		Subject:   quote.subject,
 		Money:     quote.money,
 		ExpiresAt: expiresAt,
 		NotifyURL: notifyURL,
@@ -426,12 +472,14 @@ func RequestDirectPayPay(c *gin.Context) {
 	})
 }
 
-func directPaySubject(billableAmount int64) string {
+// directPaySubject is the order title the gateway shows; detail names what the
+// order buys.
+func directPaySubject(detail string) string {
 	siteName := strings.TrimSpace(common.SystemName)
 	if siteName == "" {
 		siteName = "API"
 	}
-	subject := fmt.Sprintf("%s 余额充值 (%d)", siteName, billableAmount)
+	subject := fmt.Sprintf("%s 余额充值 (%s)", siteName, detail)
 	if subjectRunes := []rune(subject); len(subjectRunes) > 100 {
 		subject = string(subjectRunes[:100])
 	}

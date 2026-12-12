@@ -507,9 +507,15 @@ func (e *directPayTestEnv) requestDirectPay(t *testing.T, body string) directPay
 
 func (e *directPayTestEnv) requestDirectPayAmount(t *testing.T, amount int64) map[string]any {
 	t.Helper()
+	return e.requestDirectPayQuote(t, `{"amount":`+strconv.FormatInt(amount, 10)+`}`)
+}
+
+// requestDirectPayQuote posts a raw body to the amount endpoint.
+func (e *directPayTestEnv) requestDirectPayQuote(t *testing.T, body string) map[string]any {
+	t.Helper()
 	recorder := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(recorder)
-	context.Request = httptest.NewRequest(http.MethodPost, "/api/user/direct-pay/amount", strings.NewReader(`{"amount":`+strconv.FormatInt(amount, 10)+`}`))
+	context.Request = httptest.NewRequest(http.MethodPost, "/api/user/direct-pay/amount", strings.NewReader(body))
 	context.Request.Header.Set("Content-Type", "application/json")
 	context.Set("id", e.user.Id)
 	RequestDirectPayAmount(context)
@@ -1457,4 +1463,182 @@ func TestDirectPaySubscriptionOrderWebhookIsIdempotent(t *testing.T) {
 	afterRefund, err := model.GetAllActiveUserSubscriptions(env.user.Id)
 	require.NoError(t, err)
 	assert.Empty(t, afterRefund)
+}
+
+func TestDirectPayCnyAmountIsQuotedPaidAndCreditedExactly(t *testing.T) {
+	env := setupDirectPayTest(t)
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY
+	require.NoError(t, model.DB.AutoMigrate(&model.InvoiceRequest{}, &model.TopUpRefund{}))
+
+	quote := env.requestDirectPayQuote(t, `{"cny_amount":10}`)
+	assert.Equal(t, "success", quote["message"])
+	assert.Equal(t, "10.00", quote["data"])
+
+	response := env.requestDirectPay(t, `{"cny_amount":10,"payment_method":"alipay_direct"}`)
+	require.Equal(t, "success", response.Message)
+	assert.InDelta(t, 10, response.Order.Money, 0.001)
+
+	// Alipay is asked for the CNY amount, under a title that names it
+	require.Len(t, env.fake.alipayPrecreates, 1)
+	sent := env.fake.alipayPrecreates[0]
+	assert.Equal(t, "10.00", sent["total_amount"])
+	assert.Contains(t, sent["subject"], "(10.00元)")
+
+	// 10 CNY buys 10 / 7.15 units, and the order keeps the exact quota of that
+	stored := env.storedOrder(t, response.Order.TradeNo)
+	assert.Equal(t, int64(1), stored.Amount)
+	require.NotNil(t, stored.ExactQuota)
+	assert.Equal(t, 699300, *stored.ExactQuota)
+	assert.Equal(t, 699300, stored.CreditedQuota)
+
+	// Alipay reports the payment: polling credits exactly that quota
+	env.fake.alipayTradeState = "TRADE_SUCCESS"
+	env.fake.alipayTotal = "10.00"
+	resetDirectPayPollThrottle()
+	status, _ := pollDirectPayTestOrder(t, env.user.Id, response.Order.TradeNo)
+	assert.Equal(t, common.TopUpStatusSuccess, status)
+	assert.Equal(t, 699300, env.userQuota(t))
+
+	// The asynchronous notification of the same payment credits nothing more
+	recorder := postDirectPayNotification(t, AlipayDirectNotify,
+		alipayDirectTestRequest(env.fake.alipayNotification(env.fake.alipayPaidFields(response.Order.TradeNo, "TRADE_SUCCESS", "10.00"))))
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.Equal(t, 699300, env.userQuota(t))
+
+	// A refund takes back exactly the quota the order credited
+	_, deducted, shortfall, err := model.RefundTopUp(response.Order.TradeNo, "customer requested", 1, "127.0.0.1")
+	require.NoError(t, err)
+	assert.Equal(t, 699300, deducted)
+	assert.Equal(t, 0, shortfall)
+	assert.Equal(t, 0, env.userQuota(t))
+}
+
+func TestDirectPayCnyAmountChargesWechatPayInCentsOfTheCnyAmount(t *testing.T) {
+	env := setupDirectPayTest(t)
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY
+
+	response := env.requestDirectPay(t, `{"cny_amount":12.34,"payment_method":"wxpay_direct"}`)
+	require.Equal(t, "success", response.Message)
+
+	require.Len(t, env.fake.wechatOrders, 1)
+	sent := env.fake.wechatOrders[0]
+	amount, ok := sent["amount"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, float64(1234), amount["total"])
+	assert.Contains(t, sent["description"], "(12.34元)")
+
+	// The paid notification credits floor(12.34 × 500000 / 7.15)
+	recorder := postDirectPayNotification(t, WechatPayDirectNotify,
+		env.fake.wechatNotification(env.fake.wechatPaidResult(response.Order.TradeNo, "SUCCESS", 1234), "TRANSACTION.SUCCESS", time.Now(), env.fake.wechatSigner))
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.Equal(t, 862937, env.userQuota(t))
+}
+
+func TestDirectPayCnyAmountCostsWhatWholeUnitsCost(t *testing.T) {
+	env := setupDirectPayTest(t)
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY
+
+	// 71.50 CNY is ten units at 7.15 per unit: the same charge and credit as a
+	// ten-unit top-up
+	assert.Equal(t, "71.50", env.requestDirectPayQuote(t, `{"cny_amount":71.5}`)["data"])
+	response := env.requestDirectPay(t, `{"cny_amount":71.5,"payment_method":"alipay_direct"}`)
+	require.Equal(t, "success", response.Message)
+	stored := env.storedOrder(t, response.Order.TradeNo)
+	assert.Equal(t, int64(10), stored.Amount)
+	require.NotNil(t, stored.ExactQuota)
+	assert.Equal(t, 10*500000, *stored.ExactQuota)
+
+	// A whole-unit request keeps its price on a CNY console
+	assert.Equal(t, "715.00", env.requestDirectPayQuote(t, `{"amount":100}`)["data"])
+}
+
+func TestDirectPayCnyAmountAppliesThePresetDiscountAndTheGroupRatio(t *testing.T) {
+	env := setupDirectPayTest(t)
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY
+	operation_setting.GetPaymentSetting().AmountDiscount = map[int]float64{100: 0.9}
+	oldTopupGroupRatio := common.TopupGroupRatio2JSONString()
+	originalDiscounts := operation_setting.GetPaymentSetting().AmountDiscount
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"default":2}`))
+	t.Cleanup(func() {
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldTopupGroupRatio))
+		operation_setting.GetPaymentSetting().AmountDiscount = originalDiscounts
+	})
+
+	// The charge is the CNY amount times the preset discount and the group ratio
+	assert.Equal(t, "180.00", env.requestDirectPayQuote(t, `{"cny_amount":100}`)["data"])
+	// Only a whole amount matches a preset
+	assert.Equal(t, "201.00", env.requestDirectPayQuote(t, `{"cny_amount":100.5}`)["data"])
+
+	response := env.requestDirectPay(t, `{"cny_amount":100,"payment_method":"alipay_direct"}`)
+	require.Equal(t, "success", response.Message)
+	assert.InDelta(t, 180, response.Order.Money, 0.001)
+	// A discount or a ratio changes the price, never what the amount buys
+	stored := env.storedOrder(t, response.Order.TradeNo)
+	require.NotNil(t, stored.ExactQuota)
+	assert.Equal(t, 6993006, *stored.ExactQuota)
+}
+
+func TestDirectPayCnyAmountRejectsUnpayableRequests(t *testing.T) {
+	env := setupDirectPayTest(t)
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY
+
+	// The minimum top-up is a CNY amount
+	for _, body := range []string{`{"cny_amount":0.99}`, `{"cny_amount":0}`} {
+		quote := env.requestDirectPayQuote(t, body)
+		assert.Equal(t, "Top-up amount cannot be less than {{min}}", quote["message_key"], body)
+	}
+	operation_setting.GetPaymentSetting().DirectPayMinTopUp = 5
+	quote := env.requestDirectPayQuote(t, `{"cny_amount":4.99}`)
+	assert.Equal(t, "Top-up amount cannot be less than {{min}}", quote["message_key"])
+
+	// The gateway's own charge limit applies to the CNY amount
+	operation_setting.GetPaymentSetting().DirectPayMinTopUp = 1
+	quote = env.requestDirectPayQuote(t, `{"cny_amount":100000.01}`)
+	assert.Equal(t, "Payment amount cannot exceed {{max}}", quote["message_key"])
+
+	// An amount is an unsigned number with at most two decimals
+	for _, amount := range []string{`10.005`, `-10`, `"10"`, `1e2`, `99999999999999`} {
+		quote := env.requestDirectPayQuote(t, `{"cny_amount":`+amount+`}`)
+		assert.Equal(t, "Invalid parameters", quote["data"], amount)
+		response := env.requestDirectPay(t, `{"cny_amount":`+amount+`,"payment_method":"alipay_direct"}`)
+		assert.Equal(t, "Invalid parameters", response.MessageKey, amount)
+	}
+	var orders int64
+	require.NoError(t, model.DB.Model(&model.TopUp{}).Count(&orders).Error)
+	assert.Zero(t, orders, "a refused request leaves no order behind")
+
+	// Without a configured price a CNY amount cannot be priced at either
+	originalPrice := operation_setting.Price
+	operation_setting.Price = 0
+	quote = env.requestDirectPayQuote(t, `{"cny_amount":10}`)
+	assert.Equal(t, "Payment information has not been configured by administrator", quote["message_key"])
+	operation_setting.Price = originalPrice
+}
+
+func TestCnyAmountIsRefusedOutsideCnyDisplay(t *testing.T) {
+	env := setupDirectPayTest(t)
+
+	assert.Equal(t, "Invalid parameters", env.requestDirectPayQuote(t, `{"cny_amount":10}`)["data"])
+	response := env.requestDirectPay(t, `{"cny_amount":10,"payment_method":"alipay_direct"}`)
+	assert.Equal(t, "Invalid parameters", response.MessageKey)
+}
+
+func TestGetTopUpInfoReportsTheUnitOfTopUpAmounts(t *testing.T) {
+	setupDirectPayTest(t)
+	amountUnit := func(t *testing.T) string {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(recorder)
+		context.Request = httptest.NewRequest(http.MethodGet, "/api/user/topup/info", nil)
+		GetTopUpInfo(context)
+		info := map[string]any{}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &info))
+		return info["data"].(map[string]any)["amount_unit"].(string)
+	}
+
+	assert.Equal(t, "USD", amountUnit(t))
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY
+	assert.Equal(t, "CNY", amountUnit(t))
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
+	assert.Equal(t, "TOKENS", amountUnit(t))
 }
