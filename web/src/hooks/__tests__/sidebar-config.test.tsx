@@ -317,6 +317,7 @@ describe('model list entry', () => {
       'Model List',
       'Channel Status',
       'Model Monitor',
+      'Playground',
     ])
     expect(
       general?.items.find((item) => item.title === 'Model List')?.url
@@ -344,6 +345,50 @@ describe('model list entry', () => {
       '/docs',
       '/about',
     ])
+  })
+})
+
+describe('playground entry', () => {
+  it('by default closes the General section directly below Model Monitor and leaves the Chat section', () => {
+    const { result } = sidebarFor()
+    const general = result.current.find((group) => group.id === 'general')
+    const generalTail = general?.items.slice(-2) ?? []
+
+    expect(generalTail.map((item) => item.title)).toEqual([
+      'Model Monitor',
+      'Playground',
+    ])
+    expect(generalTail.at(-1)?.url).toBe('/playground')
+    expect(
+      result.current
+        .find((group) => group.id === 'chat')
+        ?.items.map((item) => item.title)
+    ).toEqual(['Chat'])
+  })
+
+  it.each([
+    [{ chat: { enabled: true, playground: false } }, undefined],
+    [undefined, { chat: { enabled: true, playground: false } }],
+    [{ chat: { enabled: false } }, undefined],
+  ])(
+    'disabling the playground switch or the whole chat area hides the Playground entry listed under General (%j, %j)',
+    (admin, user) => {
+      const { result } = sidebarFor(admin, user)
+      const titles = allEntryTitles(result.current)
+
+      expect(titles).not.toContain('Playground')
+      expect(titles).toContain('Model Monitor')
+    }
+  )
+
+  it('turning off Model Monitor keeps the Playground entry listed below it', () => {
+    const { result } = sidebarFor({
+      console: { enabled: true, model_monitor: false },
+    })
+    const titles = allEntryTitles(result.current)
+
+    expect(titles).not.toContain('Model Monitor')
+    expect(titles).toContain('Playground')
   })
 })
 
