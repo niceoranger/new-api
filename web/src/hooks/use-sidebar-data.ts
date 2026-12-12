@@ -68,8 +68,13 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
     navGroups: [
       {
         id: 'chat',
-        title: t('Chat'),
+        title: t('Account information'),
         items: [
+          {
+            title: t('Dashboard Overview'),
+            url: '/dashboard/overview',
+            icon: Activity,
+          },
           {
             title: t('Chat'),
             icon: MessageSquare,
@@ -81,11 +86,6 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         id: 'general',
         title: t('General'),
         items: [
-          {
-            title: t('Overview'),
-            url: '/dashboard/overview',
-            icon: Activity,
-          },
           {
             title: t('Dashboard'),
             url: '/dashboard/models',

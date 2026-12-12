@@ -310,7 +310,6 @@ describe('model list entry', () => {
     const general = result.current.find((group) => group.id === 'general')
     const titles = general?.items.map((item) => item.title) ?? []
     expect(titles).toEqual([
-      'Overview',
       'Dashboard',
       'API Keys',
       'Logs',
@@ -348,8 +347,41 @@ describe('model list entry', () => {
   })
 })
 
+describe('account information group', () => {
+  it('opens with the dashboard overview entry and keeps the chat presets below it', () => {
+    const { result } = sidebarFor()
+    const group = result.current.find((item) => item.id === 'chat')
+
+    expect(group?.title).toBe('Account information')
+    expect(group?.items.map((item) => item.title)).toEqual([
+      'Dashboard Overview',
+      'Chat',
+    ])
+    expect(group?.items[0]?.url).toBe('/dashboard/overview')
+    expect(group?.items[1]).toMatchObject({ type: 'chat-presets' })
+  })
+
+  it('takes the overview entry out of the General section', () => {
+    const { result } = sidebarFor()
+    const general = result.current.find((group) => group.id === 'general')
+    const titles = general?.items.map((item) => item.title) ?? []
+
+    expect(titles).not.toContain('Dashboard Overview')
+    expect(titles[0]).toBe('Dashboard')
+  })
+
+  it('still hides the overview entry with the console dashboard switch', () => {
+    const { result } = sidebarFor({
+      console: { enabled: true, detail: false },
+    })
+
+    expect(allEntryTitles(result.current)).not.toContain('Dashboard Overview')
+    expect(allEntryTitles(result.current)).toContain('Chat')
+  })
+})
+
 describe('playground entry', () => {
-  it('by default closes the General section directly below Model Monitor and leaves the Chat section', () => {
+  it('by default closes the General section directly below Model Monitor and leaves the account information section', () => {
     const { result } = sidebarFor()
     const general = result.current.find((group) => group.id === 'general')
     const generalTail = general?.items.slice(-2) ?? []
@@ -363,7 +395,7 @@ describe('playground entry', () => {
       result.current
         .find((group) => group.id === 'chat')
         ?.items.map((item) => item.title)
-    ).toEqual(['Chat'])
+    ).toEqual(['Dashboard Overview', 'Chat'])
   })
 
   it.each([
