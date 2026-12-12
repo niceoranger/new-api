@@ -180,7 +180,7 @@ export function AppHeader({
               }
             >
               <BookOpen aria-hidden='true' />
-              {t('Docs')}
+              {t('Tutorials')}
             </Button>
           )}
           <LanguageSwitcher variant='code' />
