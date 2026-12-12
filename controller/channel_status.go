@@ -61,6 +61,14 @@ func GetChannelStatus(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	// Do not leak exact site-wide traffic counts to non-admin users; they still
+	// receive the computed success_rate percentage and channel health status.
+	if !isAdminContext(c) {
+		for i := range health {
+			health[i].Requests = 0
+			health[i].Successes = 0
+		}
+	}
 
 	common.ApiSuccess(c, health)
 }

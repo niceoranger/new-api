@@ -18,7 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
-import { convertDetectedLanguage } from './languages'
+import {
+  convertDetectedLanguage,
+  normalizeInterfaceLanguage,
+} from './languages'
 
 describe('convertDetectedLanguage', () => {
   test('maps browser BCP-47 Chinese tags onto interface codes', () => {
@@ -45,5 +48,30 @@ describe('convertDetectedLanguage', () => {
     expect(convertDetectedLanguage('en')).toBe('en')
     expect(convertDetectedLanguage('fr-FR')).toBe('fr-FR')
     expect(convertDetectedLanguage('ja')).toBe('ja')
+  })
+})
+
+describe('normalizeInterfaceLanguage', () => {
+  test('normalizes mixed-case BCP-47 and locale aliases', () => {
+    expect(normalizeInterfaceLanguage('zh')).toBe('zhCN')
+    expect(normalizeInterfaceLanguage('zh-CN')).toBe('zhCN')
+    expect(normalizeInterfaceLanguage('zh-cn')).toBe('zhCN')
+    expect(normalizeInterfaceLanguage('zh_CN')).toBe('zhCN')
+    expect(normalizeInterfaceLanguage('zhCN')).toBe('zhCN')
+    expect(normalizeInterfaceLanguage('zh-TW')).toBe('zhTW')
+    expect(normalizeInterfaceLanguage('zh-tw')).toBe('zhTW')
+    expect(normalizeInterfaceLanguage('zh-Hant-TW')).toBe('zhTW')
+    expect(normalizeInterfaceLanguage('zhTW')).toBe('zhTW')
+    expect(normalizeInterfaceLanguage('en-US')).toBe('en')
+    expect(normalizeInterfaceLanguage('fr-FR')).toBe('fr')
+    expect(normalizeInterfaceLanguage('ja-JP')).toBe('ja')
+    expect(normalizeInterfaceLanguage('ru-RU')).toBe('ru')
+    expect(normalizeInterfaceLanguage('vi-VN')).toBe('vi')
+  })
+
+  test('falls back to en for empty or unsupported values', () => {
+    expect(normalizeInterfaceLanguage(undefined)).toBe('en')
+    expect(normalizeInterfaceLanguage('')).toBe('en')
+    expect(normalizeInterfaceLanguage('es-ES')).toBe('en')
   })
 })

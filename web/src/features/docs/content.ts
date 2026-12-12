@@ -961,13 +961,13 @@ export const FAQ_ITEMS_EN: FaqItem[] = [
     id: 'invalid-key',
     category: 'config',
     q: 'Getting 401 / Invalid API Key?',
-    a: 'Check that the request header uses Authorization: Bearer sk-... (or x-api-key for Anthropic). Verify the key is active, not expired, and not deleted. Full keys are only shown once at creation—create a new one on the API Keys page if lost.',
+    a: 'Check that the request header uses Authorization: Bearer sk-... (or x-api-key for Anthropic). Verify the key is active, not expired, and not deleted. You can view and copy full keys anytime on the API Keys page.',
   },
   {
     id: 'model-missing',
     category: 'config',
     q: 'Client says model not found or no available channel?',
-    a: 'A client’s default model name may not be enabled on this site. Check the Model Pricing page for exact model IDs and available groups, then configure that exact model ID in your client.',
+    a: 'A client’s default model name may not be enabled on this site. Check the Model List page for exact model IDs and available groups, then configure that exact model ID in your client.',
   },
   {
     id: 'compat',
@@ -1182,7 +1182,8 @@ function buildEnglishGuides(ctx: GuideContext): TutorialGuide[] {
       key: 'dsh',
       name: 'dsh',
       endpoint: 'responses',
-      intro: 'dsh (DeepSeek Harness) connects via the OpenAI Responses protocol.',
+      intro:
+        'dsh (DeepSeek Harness) connects via the OpenAI Responses protocol.',
       steps: [
         {
           text: 'Install Node.js 22.19+ and install dsh globally:',
@@ -1217,7 +1218,8 @@ function buildEnglishGuides(ctx: GuideContext): TutorialGuide[] {
       name: 'Grok Build',
       icon: 'Grok',
       endpoint: 'responses',
-      intro: 'Grok Build (x.ai CLI) connects via the OpenAI Responses protocol.',
+      intro:
+        'Grok Build (x.ai CLI) connects via the OpenAI Responses protocol.',
       steps: [
         {
           text: 'Install Grok Build (on Windows PowerShell run: irm https://x.ai/cli/install.ps1 | iex):',
@@ -1518,13 +1520,13 @@ export const FAQ_ITEMS: FaqItem[] = [
     id: 'invalid-key',
     category: 'config',
     q: '报错 401 / 无效密钥？',
-    a: '检查请求头是否为 Authorization: Bearer sk-...（Anthropic 协议用 x-api-key）。确认密钥未过期、未禁用、未删除；密钥只在创建时完整展示一次，丢失请在「API 密钥」页重建。',
+    a: '检查请求头是否为 Authorization: Bearer sk-...（Anthropic 协议用 x-api-key）。确认密钥未过期、未禁用、未删除；如需核对完整密钥，可随时在「API 密钥」页查看并复制。',
   },
   {
     id: 'model-missing',
     category: 'config',
     q: '客户端报「模型不存在」或没有可用渠道？',
-    a: '客户端默认请求的模型名未必在本站开放。请到「模型广场」确认准确的模型 ID 与可用分组，再在客户端里填该 ID；分组没有对应模型时会返回该类错误。',
+    a: '客户端默认请求的模型名未必在本站开放。请到「模型列表」确认准确的模型 ID 与可用分组，再在客户端里填该 ID；分组没有对应模型时会返回该类错误。',
   },
   {
     id: 'compat',

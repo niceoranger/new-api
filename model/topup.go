@@ -21,10 +21,10 @@ type TopUp struct {
 	Currency        string  `json:"currency" gorm:"type:varchar(8);index"`
 	TradeNo         string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
 	PaymentMethod   string  `json:"payment_method" gorm:"type:varchar(50)"`
-	PaymentProvider string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	CreateTime      int64   `json:"create_time" gorm:"index:idx_topups_user_create,priority:2"`
+	PaymentProvider string  `json:"payment_provider" gorm:"type:varchar(50);default:'';index:idx_topups_reconcile,priority:2"`
+	CreateTime      int64   `json:"create_time" gorm:"index:idx_topups_user_create,priority:2;index:idx_topups_reconcile,priority:3"`
 	CompleteTime    int64   `json:"complete_time"`
-	Status          string  `json:"status"`
+	Status          string  `json:"status" gorm:"type:varchar(32);index:idx_topups_reconcile,priority:1"`
 	RefundTime      int64   `json:"refund_time"`
 	RefundReason    string  `json:"refund_reason" gorm:"type:varchar(255)"`
 	RefundOperator  int     `json:"refund_operator"`
@@ -220,6 +220,29 @@ func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, ta
 	})
 }
 
+// lockTopUpUserBeforeOrderTx acquires the owner's users row lock before locking
+// top_ups so payment settlements share one lock order with RefundTopUp,
+// ApplyGatewayRefund, and invoice requests, preventing AB-BA deadlocks on
+// MySQL/PostgreSQL.
+func lookupTopUpOwnerUserId(refCol, tradeNo string) int {
+	var ownerHint TopUp
+	if err := DB.Select("user_id").Where(refCol+" = ?", tradeNo).First(&ownerHint).Error; err != nil {
+		return 0
+	}
+	return ownerHint.UserId
+}
+
+func lockTopUpOwnerUserTx(tx *gorm.DB, userId int) error {
+	if userId <= 0 {
+		return nil
+	}
+	var lockUser User
+	if err := lockForUpdate(tx).Select("id").Where("id = ?", userId).First(&lockUser).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	return nil
+}
+
 // RechargeEpay 原子完成易支付订单：订单行锁、状态校验、成功更新与用户额度增加
 // 在同一个事务内完成，因此同一订单的并发/重复回调（包括多实例部署下）最多充值一次。
 // alreadyDone=true 表示订单此前已完成，本次为幂等重复回调。
@@ -234,9 +257,14 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 		refCol = `"trade_no"`
 	}
 
+	ownerHintUserId := lookupTopUpOwnerUserId(refCol, tradeNo)
+
 	var quotaToAdd int
 	topUp := &TopUp{}
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockTopUpOwnerUserTx(tx, ownerHintUserId); err != nil {
+			return err
+		}
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
 			return ErrTopUpNotFound
 		}
@@ -300,9 +328,14 @@ func RechargeDirectPay(tradeNo string, expectedPaymentProvider string, callerIp 
 		refCol = `"trade_no"`
 	}
 
+	ownerHintUserId := lookupTopUpOwnerUserId(refCol, tradeNo)
+
 	var quotaToAdd int
 	topUp := &TopUp{}
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockTopUpOwnerUserTx(tx, ownerHintUserId); err != nil {
+			return err
+		}
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
 			return ErrTopUpNotFound
 		}
@@ -362,7 +395,12 @@ func Recharge(referenceId string, customerId string, callerIp string) (alreadyDo
 		refCol = `"trade_no"`
 	}
 
+	ownerHintUserId := lookupTopUpOwnerUserId(refCol, referenceId)
+
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockTopUpOwnerUserTx(tx, ownerHintUserId); err != nil {
+			return err
+		}
 		if err := lockForUpdate(tx).Where(refCol+" = ?", referenceId).First(topUp).Error; err != nil {
 			return ErrTopUpNotFound
 		}
@@ -573,6 +611,8 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		refCol = `"trade_no"`
 	}
 
+	ownerHintUserId := lookupTopUpOwnerUserId(refCol, tradeNo)
+
 	var userId int
 	var quotaToAdd int
 	var payMoney float64
@@ -580,6 +620,9 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	var alreadyDone bool
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockTopUpOwnerUserTx(tx, ownerHintUserId); err != nil {
+			return err
+		}
 		topUp := &TopUp{}
 		// 行级锁，避免并发补单
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
@@ -824,7 +867,12 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 		refCol = `"trade_no"`
 	}
 
+	ownerHintUserId := lookupTopUpOwnerUserId(refCol, referenceId)
+
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockTopUpOwnerUserTx(tx, ownerHintUserId); err != nil {
+			return err
+		}
 		err := lockForUpdate(tx).Where(refCol+" = ?", referenceId).First(topUp).Error
 		if err != nil {
 			return errors.New("top-up order not found")
@@ -896,7 +944,12 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 		refCol = `"trade_no"`
 	}
 
+	ownerHintUserId := lookupTopUpOwnerUserId(refCol, tradeNo)
+
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockTopUpOwnerUserTx(tx, ownerHintUserId); err != nil {
+			return err
+		}
 		err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error
 		if err != nil {
 			return errors.New("top-up order not found")
@@ -956,7 +1009,12 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 		refCol = `"trade_no"`
 	}
 
+	ownerHintUserId := lookupTopUpOwnerUserId(refCol, tradeNo)
+
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockTopUpOwnerUserTx(tx, ownerHintUserId); err != nil {
+			return err
+		}
 		err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error
 		if err != nil {
 			return errors.New("top-up order not found")

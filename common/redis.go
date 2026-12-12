@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -36,7 +37,7 @@ func InitRedisClient() (err error) {
 	if err != nil {
 		FatalLog(LogText("failed to parse Redis connection string: %s", err.Error()))
 	}
-	opt.PoolSize = GetEnvOrDefault("REDIS_POOL_SIZE", 10)
+	opt.PoolSize = GetEnvOrDefault("REDIS_POOL_SIZE", max(10*runtime.NumCPU(), 50))
 	RDB = redis.NewClient(opt)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

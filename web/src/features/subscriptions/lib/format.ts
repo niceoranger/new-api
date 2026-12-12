@@ -65,7 +65,7 @@ export function formatResetPeriod(
 export function formatPlanPrice(
   amount: number | undefined,
   currency: string | undefined,
-  locale: string
+  locale?: string
 ): string {
   const numericAmount = Number(amount || 0)
   const normalizedCurrency = (currency || 'USD').trim().toUpperCase() || 'USD'

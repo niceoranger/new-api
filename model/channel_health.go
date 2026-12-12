@@ -86,14 +86,16 @@ func sweepHealthCachesLocked(now time.Time) {
 // ChannelHealth is the sanitized, user-facing view of a channel: no key, base
 // URL, or upstream provider details leave the server.
 type ChannelHealth struct {
-	Id           int    `json:"id"`
-	Name         string `json:"name"`
-	Status       int    `json:"status"`
-	ResponseTime int    `json:"response_time"`
-	TestTime     int64  `json:"test_time"`
-	// Requests and Successes cover the health window, not all time
-	Requests  int64 `json:"requests"`
-	Successes int64 `json:"successes"`
+	Id           int      `json:"id"`
+	Name         string   `json:"name"`
+	Status       int      `json:"status"`
+	ResponseTime int      `json:"response_time"`
+	TestTime     int64    `json:"test_time"`
+	SuccessRate  *float64 `json:"success_rate,omitempty"`
+	// Requests and Successes cover the health window, not all time.
+	// Controllers redact raw volume for non-admin callers.
+	Requests  int64 `json:"requests,omitempty"`
+	Successes int64 `json:"successes,omitempty"`
 }
 
 // GetChannelHealthForGroup returns all channels configured for a group (including
@@ -175,12 +177,18 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 	health := make([]ChannelHealth, 0, len(channels))
 	for _, channel := range channels {
 		row := byChannel[channel.Id]
+		var successRate *float64
+		if row.Requests > 0 {
+			rate := (float64(row.Successes) / float64(row.Requests)) * 100
+			successRate = &rate
+		}
 		health = append(health, ChannelHealth{
 			Id:           channel.Id,
 			Name:         fmt.Sprintf("Channel #%d", channel.Id),
 			Status:       channel.Status,
 			ResponseTime: channel.ResponseTime,
 			TestTime:     channel.TestTime,
+			SuccessRate:  successRate,
 			Requests:     row.Requests,
 			Successes:    row.Successes,
 		})

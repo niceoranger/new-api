@@ -36,8 +36,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata wget \
     && rm -rf /var/lib/apt/lists/* \
     && update-ca-certificates \
-    && groupadd -r app \
-    && useradd -r -g app -d /data -s /sbin/nologin app \
+    && groupadd -g 10001 -r app \
+    && useradd -u 10001 -r -g app -d /data -s /sbin/nologin app \
     && mkdir -p /data /app/logs \
     && chown -R app:app /data /app/logs
 

@@ -31,68 +31,55 @@ import { getLegalInfo } from '../legal/api'
 import type { LegalInfo } from '../legal/types'
 import { getAboutContent } from './api'
 
-function OperatorInfoCard(props: { info?: LegalInfo }) {
+function ContactInfoCard(props: { info?: LegalInfo }) {
   const { t } = useTranslation()
-  const operator = props.info?.operator_name?.trim() ?? ''
   const contact = props.info?.contact_email?.trim() ?? ''
-  const icp = props.info?.icp_license?.trim() ?? ''
-  const psb = props.info?.psb_license?.trim() ?? ''
-  const licenseNotice = props.info?.license_notice?.trim() ?? ''
+
+  if (!contact) {
+    return null
+  }
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{t('Operator Information')}</CardTitle>
+        <CardTitle>{t('Contact')}</CardTitle>
       </CardHeader>
       <CardContent className='space-y-3 text-sm'>
         <div className='grid gap-2 sm:grid-cols-[8rem_1fr]'>
-          <span className='text-muted-foreground'>{t('Operator')}</span>
-          <span>{operator || t('Not configured')}</span>
-          <span className='text-muted-foreground'>{t('Contact')}</span>
-          <span>{contact || t('Not configured')}</span>
-          {icp && (
-            <>
-              <span className='text-muted-foreground'>{t('ICP License')}</span>
-              <span>{icp}</span>
-            </>
-          )}
-          {psb && (
-            <>
-              <span className='text-muted-foreground'>
-                {t('Public Security Filing')}
-              </span>
-              <span>{psb}</span>
-            </>
-          )}
+          <span className='text-muted-foreground'>{t('Email')}</span>
+          <span>{contact}</span>
         </div>
-        {licenseNotice && (
-          <div className='border-border/60 space-y-1 border-t pt-3'>
-            <p className='font-medium'>{t('License Notice')}</p>
-            <p className='text-muted-foreground whitespace-pre-wrap'>
-              {licenseNotice}
-            </p>
-          </div>
-        )}
       </CardContent>
     </Card>
   )
 }
 
-// ComplianceNotice renders site-specific legal links beneath the operator
-// information card on every about page variant.
+// ComplianceNotice renders site-specific legal links beneath the contact card
+// on every about page variant.
 function ComplianceNotice(props: { info?: LegalInfo }) {
   const { t } = useTranslation()
+  const showAgreement = props.info?.user_agreement_enabled ?? false
+  const showPrivacy = props.info?.privacy_policy_enabled ?? false
+  const showRefund = props.info?.refund_policy_enabled ?? false
+
+  if (!showAgreement && !showPrivacy && !showRefund) {
+    return null
+  }
 
   return (
     <div className='space-y-4 text-sm'>
       <div className='flex flex-wrap gap-x-4 gap-y-2'>
-        <Link to='/user-agreement' className='text-primary hover:underline'>
-          {t('User Agreement')}
-        </Link>
-        <Link to='/privacy-policy' className='text-primary hover:underline'>
-          {t('Privacy Policy')}
-        </Link>
-        {props.info?.refund_policy_enabled && (
+        {showAgreement && (
+          <Link to='/user-agreement' className='text-primary hover:underline'>
+            {t('User Agreement')}
+          </Link>
+        )}
+        {showPrivacy && (
+          <Link to='/privacy-policy' className='text-primary hover:underline'>
+            {t('Privacy Policy')}
+          </Link>
+        )}
+        {showRefund && (
           <Link to='/refund-policy' className='text-primary hover:underline'>
             {t('Refund Policy')}
           </Link>
@@ -106,7 +93,7 @@ function AboutCompliance(props: { info?: LegalInfo }) {
   return (
     <div className='mx-auto max-w-3xl px-4 pb-12'>
       <div className='space-y-6'>
-        <OperatorInfoCard info={props.info} />
+        <ContactInfoCard info={props.info} />
         <ComplianceNotice info={props.info} />
       </div>
     </div>
@@ -124,13 +111,11 @@ function EmptyAboutState(props: { info?: LegalInfo }) {
             {t('About This Site')}
           </h1>
           <p className='text-muted-foreground'>
-            {t(
-              'The administrator has not configured an about page yet. Operator information is shown below.'
-            )}
+            {t('The administrator has not configured an about page yet.')}
           </p>
         </div>
 
-        <OperatorInfoCard info={props.info} />
+        <ContactInfoCard info={props.info} />
         <ComplianceNotice info={props.info} />
       </div>
     </div>

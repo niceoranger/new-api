@@ -396,12 +396,14 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	ResetPassword(ctx)
 	assert.Contains(t, resp.Body.String(), `"success":false`)
 
-	// 7. Failed delivery revokes the generated token so no undelivered code remains active.
+	// 7. Failed delivery revokes the generated token so no undelivered code remains active,
+	// and reports failure rather than falsely claiming the email was sent.
 	failDelivery = true
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("victim+tag@example.com"), nil)
 	SendPasswordResetEmail(ctx)
+	assert.Contains(t, resp.Body.String(), `"success":false`)
 	require.Len(t, delivered, 2)
 	failedMatches := tokenRe.FindStringSubmatch(delivered[1].HTML)
 	require.Len(t, failedMatches, 3)

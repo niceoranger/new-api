@@ -65,7 +65,24 @@ export function Pricing() {
       </div>
     )
   } else if (error) {
-    plansContent = (
+    const httpStatus = (error as { response?: { status?: number } })?.response
+      ?.status
+    const requiresLogin = httpStatus === 401 || httpStatus === 403
+    plansContent = requiresLogin ? (
+      <div className='bg-card border-border/60 flex flex-col items-center justify-center gap-3 rounded-lg border px-6 py-10 text-center'>
+        <p className='text-muted-foreground text-sm'>
+          {t('home.pricing.loginRequired')}
+        </p>
+        <Button
+          variant='default'
+          size='sm'
+          render={<Link to='/sign-in' search={{ redirect: '/pricing' }} />}
+        >
+          {t('Sign in')}
+          <ArrowRight className='size-4' aria-hidden='true' />
+        </Button>
+      </div>
+    ) : (
       <ErrorState
         className='border-border/40 rounded-lg border'
         description={t('home.pricing.error')}

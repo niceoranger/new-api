@@ -35,8 +35,9 @@ interface ChannelHealth {
   status: number
   response_time: number
   test_time: number
-  requests: number
-  successes: number
+  success_rate?: number | null
+  requests?: number
+  successes?: number
 }
 
 async function getChannelStatus(): Promise<ChannelHealth[]> {
@@ -109,8 +110,14 @@ export function ChannelStatus() {
           </thead>
           <tbody>
             {rows.map((row) => {
-              const rate =
-                row.requests > 0 ? (row.successes / row.requests) * 100 : null
+              const requests = row.requests ?? 0
+              const successes = row.successes ?? 0
+              let rate: number | null = null
+              if (typeof row.success_rate === 'number') {
+                rate = row.success_rate
+              } else if (requests > 0) {
+                rate = (successes / requests) * 100
+              }
               return (
                 <tr
                   key={row.id}
@@ -137,9 +144,11 @@ export function ChannelStatus() {
                         }
                       >
                         {formatPercent(rate)}
-                        <span className='text-muted-foreground ml-1 text-[11px]'>
-                          ({formatNumber(row.requests, locale)})
-                        </span>
+                        {requests > 0 && (
+                          <span className='text-muted-foreground ml-1 text-[11px]'>
+                            ({formatNumber(requests, locale)})
+                          </span>
+                        )}
                       </span>
                     )}
                   </td>

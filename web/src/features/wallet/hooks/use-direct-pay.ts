@@ -70,7 +70,7 @@ function readPendingDirectPayOrder(tradeNo: string): DirectPayOrder | null {
   return null
 }
 
-function clearPendingDirectPayOrder(): void {
+export function clearPendingDirectPayOrder(): void {
   try {
     window.sessionStorage.removeItem(PENDING_DIRECT_PAY_STORAGE_KEY)
   } catch {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/cachex"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/samber/hot"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -231,9 +232,9 @@ type SubscriptionOrder struct {
 
 	TradeNo         string `json:"trade_no" gorm:"unique;type:varchar(255);index"`
 	PaymentMethod   string `json:"payment_method" gorm:"type:varchar(50)"`
-	PaymentProvider string `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	Status          string `json:"status"`
-	CreateTime      int64  `json:"create_time"`
+	PaymentProvider string `json:"payment_provider" gorm:"type:varchar(50);default:'';index:idx_sub_orders_reconcile,priority:2"`
+	Status          string `json:"status" gorm:"type:varchar(32);index:idx_sub_orders_reconcile,priority:1"`
+	CreateTime      int64  `json:"create_time" gorm:"index:idx_sub_orders_reconcile,priority:3"`
 	CompleteTime    int64  `json:"complete_time"`
 
 	ProviderPayload string `json:"provider_payload" gorm:"type:text"`
@@ -631,12 +632,23 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 		refCol = `"trade_no"`
 	}
+	var ownerHint SubscriptionOrder
+	_ = DB.Select("user_id").Where(refCol+" = ?", tradeNo).First(&ownerHint).Error
+
 	var logUserId int
 	var logPlanTitle string
 	var logMoney float64
 	var logPaymentMethod string
 	var upgradeGroup string
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		// 统一锁顺序（先 users 后 subscription_orders），避免与退款/开票事务死锁；
+		// 同时使并发完成同一用户的不同订单按用户串行通过 MaxPurchasePerUser 检查。
+		if ownerHint.UserId > 0 {
+			var userRow User
+			if err := lockForUpdate(tx).Select("id").Where("id = ?", ownerHint.UserId).First(&userRow).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
 		var order SubscriptionOrder
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(&order).Error; err != nil {
 			return ErrSubscriptionOrderNotFound
@@ -657,11 +669,11 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		if !plan.Enabled {
 			// still allow completion for already purchased orders
 		}
-		// 锁定用户行：并发完成同一用户的不同订单（包括多实例部署下）时，
-		// 使 CreateUserSubscriptionFromPlanTx 的 MaxPurchasePerUser 检查按用户串行。
-		var userRow User
-		if err := lockForUpdate(tx).Select("id").Where("id = ?", order.UserId).First(&userRow).Error; err != nil {
-			return err
+		if ownerHint.UserId != order.UserId {
+			var userRow User
+			if err := lockForUpdate(tx).Select("id").Where("id = ?", order.UserId).First(&userRow).Error; err != nil {
+				return err
+			}
 		}
 		subscription, err := createUserSubscriptionFromPlanTx(tx, order.UserId, plan, "order", order.TradeNo)
 		if err != nil {
@@ -817,14 +829,24 @@ func AdminBindSubscription(userId int, planId int, sourceNote string) (*common.M
 	return nil, nil
 }
 
-func calcSubscriptionBalanceQuota(priceAmount float64) (int, error) {
+func calcSubscriptionBalanceQuota(priceAmount float64, currency string) (int, error) {
 	if priceAmount <= 0 {
 		return 0, nil
 	}
 	if common.QuotaPerUnit <= 0 {
 		return 0, common.NewMessage("Quota unit is misconfigured")
 	}
-	quota := decimal.NewFromFloat(priceAmount).
+	usdPrice := decimal.NewFromFloat(priceAmount)
+	if strings.EqualFold(strings.TrimSpace(currency), "CNY") {
+		common.OptionMapRWMutex.RLock()
+		exchangeRate := operation_setting.USDExchangeRate
+		common.OptionMapRWMutex.RUnlock()
+		if exchangeRate <= 0 {
+			return 0, common.NewMessage("Exchange rate is misconfigured")
+		}
+		usdPrice = usdPrice.Div(decimal.NewFromFloat(exchangeRate))
+	}
+	quota := usdPrice.
 		Mul(decimal.NewFromFloat(common.QuotaPerUnit)).
 		Ceil()
 	return common.WalletQuotaFromDecimalStrict(quota)
@@ -849,7 +871,7 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 	if prePlan.AllowBalancePay != nil && !*prePlan.AllowBalancePay {
 		return common.NewMessage("This plan does not allow balance redemption")
 	}
-	preQuota, err := calcSubscriptionBalanceQuota(prePlan.PriceAmount)
+	preQuota, err := calcSubscriptionBalanceQuota(prePlan.PriceAmount, prePlan.Currency)
 	if err != nil {
 		return err
 	}
@@ -899,7 +921,7 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 			return common.NewMessage("This plan does not allow balance redemption")
 		}
 
-		requiredQuota, err := calcSubscriptionBalanceQuota(plan.PriceAmount)
+		requiredQuota, err := calcSubscriptionBalanceQuota(plan.PriceAmount, plan.Currency)
 		if err != nil {
 			return err
 		}
@@ -1702,6 +1724,58 @@ func GetSubscriptionPlanInfoByUserSubscriptionId(userSubscriptionId int) (*Subsc
 	}
 	_ = getSubscriptionPlanInfoCache().SetWithTTL(cacheKey, *info, subscriptionPlanInfoCacheTTL())
 	return info, nil
+}
+
+// SubscriptionSettleResult reports how a post-consumption delta was applied to
+// a subscription: Applied is the delta persisted onto AmountUsed, and Overflow
+// is any positive remainder beyond AmountTotal that could not fit in the plan.
+type SubscriptionSettleResult struct {
+	UserId              int
+	Applied             int64
+	Overflow            int64
+	AllowWalletOverflow bool
+}
+
+// SettleUserSubscriptionDelta applies a post-consumption settlement delta.
+// Unlike PostConsumeUserSubscriptionDelta (which rejects pre-submission overruns),
+// settlement caps AmountUsed at AmountTotal and returns the Overflow amount so
+// the subscription is immediately exhausted and callers can charge overflow to
+// the wallet when allowed.
+func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (SubscriptionSettleResult, error) {
+	if userSubscriptionId <= 0 {
+		return SubscriptionSettleResult{}, errors.New("invalid userSubscriptionId")
+	}
+	if delta == 0 {
+		return SubscriptionSettleResult{}, nil
+	}
+	var result SubscriptionSettleResult
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var sub UserSubscription
+		if err := lockForUpdate(tx).
+			Where("id = ?", userSubscriptionId).
+			First(&sub).Error; err != nil {
+			return err
+		}
+		result.UserId = sub.UserId
+		result.AllowWalletOverflow = sub.AllowWalletOverflow
+		if delta < 0 {
+			newUsed := max(sub.AmountUsed+delta, 0)
+			result.Applied = newUsed - sub.AmountUsed
+			sub.AmountUsed = newUsed
+			return tx.Save(&sub).Error
+		}
+		if sub.AmountTotal > 0 && sub.AmountUsed+delta > sub.AmountTotal {
+			remaining := max(sub.AmountTotal-sub.AmountUsed, 0)
+			result.Applied = remaining
+			result.Overflow = delta - remaining
+			sub.AmountUsed = sub.AmountTotal
+			return tx.Save(&sub).Error
+		}
+		result.Applied = delta
+		sub.AmountUsed += delta
+		return tx.Save(&sub).Error
+	})
+	return result, err
 }
 
 // Update subscription used amount by delta (positive consume more, negative refund).

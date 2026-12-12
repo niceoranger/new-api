@@ -99,9 +99,22 @@ async function renderFooter(columns?: typeof HOME_COLUMNS) {
 
 test('columns passed by a page render outside demo mode and keep # links as native anchors', async () => {
   const user = userEvent.setup()
+  client.setQueryData(STATUS_QUERY_KEY, {
+    version: 'v1.0.0',
+    icp_license: '沪ICP备2026000001号',
+    psb_license: '沪公网安备31010102000001号',
+    license_notice: 'Operator Entity Ltd.',
+  })
   await renderFooter(HOME_COLUMNS)
 
   expect(screen.getByText('Product')).toBeVisible()
+  expect(
+    screen.getByText(
+      'Acme Gateway · Unthrottled AI API gateway powering Codex and AI development.'
+    )
+  ).toBeVisible()
+  expect(screen.queryByText('沪ICP备2026000001号')).not.toBeInTheDocument()
+  expect(screen.queryByText('Operator Entity Ltd.')).not.toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'Model List' })).toHaveAttribute(
     'href',
     '/pricing'
@@ -130,7 +143,9 @@ test('without explicit columns, the project link columns only appear in demo-sit
   const anchors = screen.getAllByRole('link')
   for (const anchor of anchors) {
     const href = anchor.getAttribute('href') ?? ''
-    expect(href).not.toMatch(/quantumnous|newapi\.pro|songquanpeng|midjourney-proxy|new-api-key-tool/i)
+    expect(href).not.toMatch(
+      /quantumnous|newapi\.pro|songquanpeng|midjourney-proxy|new-api-key-tool/i
+    )
   }
   expect(screen.queryByText(/New API/i)).not.toBeInTheDocument()
 })
@@ -144,8 +159,7 @@ test('custom footer HTML is sanitized and renders configured regulatory filings 
   useSystemConfigStore.setState((state) => ({
     config: {
       ...state.config,
-      footerHtml:
-        '<p>Acme Cloud</p><script>window.__xss = true</script>',
+      footerHtml: '<p>Acme Cloud</p><script>window.__xss = true</script>',
     },
   }))
 

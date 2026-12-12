@@ -158,6 +158,34 @@ func rateLimitFactory(maxRequestNum int, duration int64, mark string) func(c *gi
 	}
 }
 
+// rateLimitFactoryWithFallback degrades to the process-local limiter when Redis
+// is temporarily unavailable, preventing a brief Redis blip from failing all
+// payment webhooks or public pages with HTTP 500.
+func rateLimitFactoryWithFallback(maxRequestNum int, duration int64, mark string) func(c *gin.Context) {
+	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
+	if !common.RedisEnabled {
+		return func(c *gin.Context) {
+			memoryRateLimiter(c, maxRequestNum, duration, mark)
+		}
+	}
+	return func(c *gin.Context) {
+		allowed, _, ttlSeconds, err := redisFixedWindowTake(
+			c.Request.Context(),
+			redisIPRateLimitKey(mark, c.ClientIP()),
+			maxRequestNum,
+			duration,
+		)
+		if err != nil {
+			logger.LogWarn(c.Request.Context(), common.LogText("redis rate limit unavailable, falling back to memory limiter (mark=%s): %v", mark, err))
+			memoryRateLimiter(c, maxRequestNum, duration, mark)
+			return
+		}
+		if !allowed {
+			writeRateLimited(c, ttlSeconds)
+		}
+	}
+}
+
 // GlobalWebRateLimit limits dashboard pages and other fallback paths per IP.
 // Files that exist in the frontend build count against a separate static
 // limiter instead, so lazy-loaded chunks and icons do not use up the page
@@ -165,11 +193,11 @@ func rateLimitFactory(maxRequestNum int, duration int64, mark string) func(c *gi
 func GlobalWebRateLimit(frontendFS static.ServeFileSystem) func(c *gin.Context) {
 	webLimit := defNext
 	if common.GlobalWebRateLimitEnable {
-		webLimit = rateLimitFactory(common.GlobalWebRateLimitNum, common.GlobalWebRateLimitDuration, "GW")
+		webLimit = rateLimitFactoryWithFallback(common.GlobalWebRateLimitNum, common.GlobalWebRateLimitDuration, "GW")
 	}
 	staticLimit := defNext
 	if common.GlobalStaticRateLimitEnable {
-		staticLimit = rateLimitFactory(common.GlobalStaticRateLimitNum, common.GlobalStaticRateLimitDuration, "GS")
+		staticLimit = rateLimitFactoryWithFallback(common.GlobalStaticRateLimitNum, common.GlobalStaticRateLimitDuration, "GS")
 	}
 	return func(c *gin.Context) {
 		if frontendFS.Exists("/", c.Request.URL.Path) {
@@ -182,7 +210,7 @@ func GlobalWebRateLimit(frontendFS static.ServeFileSystem) func(c *gin.Context) 
 
 func GlobalAPIRateLimit() func(c *gin.Context) {
 	if common.GlobalApiRateLimitEnable {
-		return rateLimitFactory(common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "GA")
+		return rateLimitFactoryWithFallback(common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "GA")
 	}
 	return defNext
 }
@@ -192,7 +220,7 @@ func GlobalAPIRateLimit() func(c *gin.Context) {
 // legitimate payment or refund webhooks.
 func WebhookRateLimit() func(c *gin.Context) {
 	if common.GlobalApiRateLimitEnable {
-		return rateLimitFactory(600, 60, "WH")
+		return rateLimitFactoryWithFallback(600, 60, "WH")
 	}
 	return defNext
 }

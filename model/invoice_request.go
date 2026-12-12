@@ -68,16 +68,16 @@ var (
 // top-up money is stored in the gateway's own currency.
 type InvoiceRequest struct {
 	Id           int     `json:"id" gorm:"primaryKey"`
-	UserId       int     `json:"user_id" gorm:"index"`
+	UserId       int     `json:"user_id" gorm:"index;index:idx_invoice_user_currency_status,priority:1"`
 	Username     string  `json:"username,omitempty" gorm:"-"`
 	Amount       float64 `json:"amount"`
-	Currency     string  `json:"currency" gorm:"type:varchar(8);index"`
+	Currency     string  `json:"currency" gorm:"type:varchar(8);index;index:idx_invoice_user_currency_status,priority:2"`
 	InvoiceType  string  `json:"invoice_type" gorm:"type:varchar(32)"`
 	Title        string  `json:"title" gorm:"type:varchar(200)"`
 	TaxNo        string  `json:"tax_no" gorm:"type:varchar(64)"`
 	Email        string  `json:"email" gorm:"type:varchar(128)"`
 	Remark       string  `json:"remark" gorm:"type:text"`
-	Status       string  `json:"status" gorm:"type:varchar(16);index"`
+	Status       string  `json:"status" gorm:"type:varchar(16);index;index:idx_invoice_user_currency_status,priority:3"`
 	InvoiceNo    string  `json:"invoice_no" gorm:"type:varchar(128)"`
 	FileUrl      string  `json:"file_url" gorm:"type:varchar(512)"`
 	RejectReason string  `json:"reject_reason" gorm:"type:varchar(500)"`

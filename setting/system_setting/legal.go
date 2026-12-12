@@ -3,6 +3,7 @@ package system_setting
 import (
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
 )
 
@@ -176,11 +177,15 @@ func resolveLegalText(text string) string {
 	if text == "" {
 		return ""
 	}
+	operatorDisplay := strings.TrimSpace(defaultLegalSettings.OperatorName)
+	if operatorDisplay == "" {
+		operatorDisplay = strings.TrimSpace(common.SystemName)
+	}
 	required := []struct {
 		placeholder string
 		value       string
 	}{
-		{"【运营主体】", defaultLegalSettings.OperatorName},
+		{"【运营主体】", operatorDisplay},
 		{"【联系邮箱】", defaultLegalSettings.ContactEmail},
 	}
 	for _, replacement := range required {

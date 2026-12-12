@@ -22,14 +22,26 @@
 }
 
 https://{$SITE_ADDRESS} {
-	# Access log, one JSON line per request: `docker compose logs caddy`.
-	# 访问日志
-	log
+	# Rolling JSON access log persisted under ./logs/caddy/access.log.
+	# 持久化轮转访问日志
+	log {
+		output file /var/log/caddy/access.log {
+			roll_size 50MiB
+			roll_keep 20
+			roll_keep_for 4320h
+		}
+		format json
+	}
 
 	# Once a browser has reached this host over HTTPS, refuse plain HTTP for a
-	# year so the console login cannot be downgraded.
-	# 已通过 HTTPS 访问过的浏览器一年内强制使用 HTTPS
-	header Strict-Transport-Security "max-age=31536000"
+	# year (including subdomains) so the console login cannot be downgraded.
+	# 已通过 HTTPS 访问过的浏览器一年内强制使用 HTTPS（含子域名）
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	# Keep internal readiness/liveness probes private to Docker healthchecks
+	# instead of exposing live DB/Redis ping endpoints to the public internet.
+	@internal_probes path /readyz /healthz
+	respond @internal_probes 404
 
 	reverse_proxy {$NEW_API_UPSTREAM:127.0.0.1:3000} {
 		# Forward streamed responses as they arrive instead of buffering them.

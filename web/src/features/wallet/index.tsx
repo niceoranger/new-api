@@ -23,6 +23,7 @@ import { SectionPageLayout } from '@/components/layout'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
@@ -127,7 +128,20 @@ export function Wallet(props: WalletProps) {
       setUserLoading(true)
       const response = await getSelf()
       if (response.success && response.data) {
-        setUser(response.data as UserWalletData)
+        const walletUser = response.data as UserWalletData
+        setUser(walletUser)
+        const authState = useAuthStore.getState().auth
+        if (authState.user) {
+          authState.setUser({
+            ...authState.user,
+            quota: walletUser.quota,
+            used_quota: walletUser.used_quota,
+            aff_quota: walletUser.aff_quota,
+            aff_history_quota: walletUser.aff_history_quota,
+            aff_count: walletUser.aff_count,
+            group: walletUser.group ?? authState.user.group,
+          })
+        }
       }
     } catch (error) {
       // eslint-disable-next-line no-console

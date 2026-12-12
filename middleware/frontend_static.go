@@ -19,29 +19,44 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// RenderIndexPage sets the SPA entry document's title to the current system
-// name, so the browser tab shows the branded name on first paint instead of
-// the build-time title until the JavaScript bundle replaces it.
+// RenderIndexPage sets the SPA entry document's title and Open Graph / Twitter
+// title meta tags to the current system name, so both browser tabs and link
+// previews show the branded name on first paint instead of the build-time
+// placeholder.
 func RenderIndexPage(indexPage []byte) []byte {
-	openTag := []byte("<title>")
-	start := bytes.Index(indexPage, openTag)
-	if start < 0 {
-		return indexPage
-	}
-	contentStart := start + len(openTag)
-	end := bytes.Index(indexPage[contentStart:], []byte("</title>"))
-	if end < 0 {
-		return indexPage
-	}
 	systemName := strings.TrimSpace(common.SystemName)
 	if systemName == "" {
 		return indexPage
 	}
-	title := []byte(html.EscapeString(systemName))
-	rendered := make([]byte, 0, len(indexPage)-end+len(title))
-	rendered = append(rendered, indexPage[:contentStart]...)
-	rendered = append(rendered, title...)
-	rendered = append(rendered, indexPage[contentStart+end:]...)
+	escaped := []byte(html.EscapeString(systemName))
+	rendered := indexPage
+
+	openTag := []byte("<title>")
+	if start := bytes.Index(rendered, openTag); start >= 0 {
+		contentStart := start + len(openTag)
+		if end := bytes.Index(rendered[contentStart:], []byte("</title>")); end >= 0 {
+			buf := make([]byte, 0, len(rendered)-end+len(escaped))
+			buf = append(buf, rendered[:contentStart]...)
+			buf = append(buf, escaped...)
+			buf = append(buf, rendered[contentStart+end:]...)
+			rendered = buf
+		}
+	}
+
+	metaPatterns := [][]byte{
+		[]byte(`<meta name="title" content="API Gateway"`),
+		[]byte(`<meta property="og:site_name" content="API Gateway"`),
+		[]byte(`<meta property="og:title" content="API Gateway"`),
+		[]byte(`<meta name="twitter:title" content="API Gateway"`),
+	}
+	placeholder := []byte(`content="API Gateway"`)
+	replacement := append([]byte(`content="`), append(escaped, '"')...)
+	for _, pat := range metaPatterns {
+		if bytes.Contains(rendered, pat) {
+			replacedPat := bytes.Replace(pat, placeholder, replacement, 1)
+			rendered = bytes.ReplaceAll(rendered, pat, replacedPat)
+		}
+	}
 	return rendered
 }
 

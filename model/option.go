@@ -31,6 +31,7 @@ func isEncryptedOptionKey(key string) bool {
 	case operation_setting.AlipayPrivateKeyOptionKey,
 		operation_setting.WechatPayPrivateKeyOptionKey,
 		operation_setting.WechatPayAPIV3KeyOptionKey,
+		operation_setting.EpayMerchantPrivateKeyOptionKey,
 		"EpayKey",
 		"StripeApiSecret",
 		"StripeWebhookSecret",

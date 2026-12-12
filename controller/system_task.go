@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -19,6 +20,13 @@ func CreateLogCleanupSystemTask(c *gin.Context) {
 			"message": "target timestamp is required",
 		})
 		return
+	}
+	if minDays := common.GetEnvOrDefault("LOG_CLEANUP_MIN_RETENTION_DAYS", 0); minDays > 0 {
+		cutoff := time.Now().AddDate(0, 0, -minDays).Unix()
+		if targetTimestamp > cutoff {
+			common.ApiErrorT(c, "Cannot delete logs newer than the configured minimum retention period ({{days}} days)", map[string]any{"days": minDays})
+			return
+		}
 	}
 
 	task, err := service.StartLogCleanupTask(targetTimestamp)

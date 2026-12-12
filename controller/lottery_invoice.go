@@ -231,7 +231,11 @@ func UpdateInvoiceRequestStatus(c *gin.Context) {
 
 	if user, err := model.GetUserById(record.UserId, false); err == nil && user != nil {
 		userSetting, _ := model.GetUserSetting(user.Id, false)
-		if strings.TrimSpace(user.Email) != "" || strings.TrimSpace(userSetting.NotificationEmail) != "" || strings.TrimSpace(userSetting.WebhookUrl) != "" || strings.TrimSpace(userSetting.BarkUrl) != "" || strings.TrimSpace(userSetting.GotifyUrl) != "" {
+		targetEmail := strings.TrimSpace(record.Email)
+		if targetEmail == "" {
+			targetEmail = strings.TrimSpace(user.Email)
+		}
+		if targetEmail != "" || strings.TrimSpace(userSetting.NotificationEmail) != "" || strings.TrimSpace(userSetting.WebhookUrl) != "" || strings.TrimSpace(userSetting.BarkUrl) != "" || strings.TrimSpace(userSetting.GotifyUrl) != "" {
 			content := fmt.Sprintf("Your invoice request #%d has been %s.", record.Id, html.EscapeString(record.Status))
 			if (record.Status == model.InvoiceStatusRejected || record.Status == model.InvoiceStatusVoided) && record.RejectReason != "" {
 				content += " Reason: " + html.EscapeString(record.RejectReason)
@@ -239,9 +243,15 @@ func UpdateInvoiceRequestStatus(c *gin.Context) {
 			if record.FileUrl != "" {
 				content += " File: " + html.EscapeString(record.FileUrl)
 			}
-			uid, email := user.Id, user.Email
+			uid := user.Id
+			// When the user provided a dedicated invoice email on the request,
+			// route email delivery to that address instead of their default
+			// notification mailbox.
+			if strings.TrimSpace(record.Email) != "" {
+				userSetting.NotificationEmail = targetEmail
+			}
 			gopool.Go(func() {
-				if notifyErr := service.NotifyUser(uid, email, userSetting, dto.NewNotify(dto.NotifyTypeInvoiceUpdate, "Invoice request updated", content, nil)); notifyErr != nil {
+				if notifyErr := service.NotifyUser(uid, targetEmail, userSetting, dto.NewNotify(dto.NotifyTypeInvoiceUpdate, "Invoice request updated", content, nil)); notifyErr != nil {
 					common.SysLog(common.LogText("failed to notify user %d about invoice update: %s", uid, notifyErr.Error()))
 				}
 			})

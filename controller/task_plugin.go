@@ -54,14 +54,10 @@ type taskPluginUploadRequest struct {
 	MarketplaceIndexURL string `json:"marketplaceIndexUrl"`
 }
 
-// communityPluginInstallsURLs receive the install count of a plugin installed
-// from the built-in community source, tried in order: www.newapi.ai, then the
-// backup site www.newapi.pro when newapi.ai does not answer. Both
-// sites count into the same list. Tests point them at local servers.
-var communityPluginInstallsURLs = []string{
-	"https://www.newapi.ai/api/v1/community/installs",
-	"https://www.newapi.pro/api/v1/community/installs",
-}
+// communityPluginInstallsURLs is left empty by default for brand-isolated
+// commercial deployments so plugin installations never send outbound telemetry
+// to third-party servers. Tests override this slice with local mock endpoints.
+var communityPluginInstallsURLs []string
 
 // communityInstallReports tracks the install counts still being sent.
 var communityInstallReports sync.WaitGroup

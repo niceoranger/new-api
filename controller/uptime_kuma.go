@@ -2,13 +2,17 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/console_setting"
 
 	"github.com/gin-gonic/gin"
@@ -16,11 +20,20 @@ import (
 )
 
 const (
-	requestTimeout   = 30 * time.Second
-	httpTimeout      = 10 * time.Second
-	uptimeKeySuffix  = "_24"
-	apiStatusPath    = "/api/status-page/"
-	apiHeartbeatPath = "/api/status-page/heartbeat/"
+	requestTimeout         = 30 * time.Second
+	httpTimeout            = 10 * time.Second
+	uptimeKeySuffix        = "_24"
+	apiStatusPath          = "/api/status-page/"
+	apiHeartbeatPath       = "/api/status-page/heartbeat/"
+	uptimeCacheTTL         = 30 * time.Second
+	maxUptimeResponseBytes = 2 << 20
+)
+
+var (
+	uptimeCacheMu      sync.Mutex
+	uptimeCacheKey     string
+	uptimeCacheExpires time.Time
+	uptimeCacheData    []UptimeGroupResult
 )
 
 type Monitor struct {
@@ -51,7 +64,7 @@ func getAndDecode(ctx context.Context, client *http.Client, url string, dest any
 		return errors.New("non-200 status")
 	}
 
-	return json.NewDecoder(resp.Body).Decode(dest)
+	return common.DecodeJson(io.LimitReader(resp.Body, maxUptimeResponseBytes), dest)
 }
 
 func fetchGroupData(ctx context.Context, client *http.Client, groupConfig map[string]any) UptimeGroupResult {
@@ -135,10 +148,26 @@ func GetUptimeKumaStatus(c *gin.Context) {
 		return
 	}
 
+	cacheKey := common.GetJsonString(groups)
+	now := time.Now()
+	uptimeCacheMu.Lock()
+	if cacheKey == uptimeCacheKey && now.Before(uptimeCacheExpires) {
+		cached := slices.Clone(uptimeCacheData)
+		uptimeCacheMu.Unlock()
+		c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": cached})
+		return
+	}
+	uptimeCacheMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(c.Request.Context(), requestTimeout)
 	defer cancel()
 
-	client := &http.Client{Timeout: httpTimeout}
+	baseClient := service.GetSSRFProtectedHTTPClient()
+	client := &http.Client{
+		Timeout:       httpTimeout,
+		Transport:     baseClient.Transport,
+		CheckRedirect: baseClient.CheckRedirect,
+	}
 	results := make([]UptimeGroupResult, len(groups))
 
 	g, gCtx := errgroup.WithContext(ctx)
@@ -149,6 +178,13 @@ func GetUptimeKumaStatus(c *gin.Context) {
 		})
 	}
 
-	g.Wait()
+	_ = g.Wait()
+
+	uptimeCacheMu.Lock()
+	uptimeCacheKey = cacheKey
+	uptimeCacheData = slices.Clone(results)
+	uptimeCacheExpires = time.Now().Add(uptimeCacheTTL)
+	uptimeCacheMu.Unlock()
+
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": results})
 }

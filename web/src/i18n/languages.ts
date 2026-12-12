@@ -34,19 +34,29 @@ export function normalizeInterfaceLanguage(value?: string | null): string {
 
   let normalized = value.trim().replaceAll('_', '-').toLowerCase()
   if (
-    value === 'zh-TW' ||
-    value === 'zh-HK' ||
-    value === 'zh-MO' ||
-    value === 'zhTW'
+    normalized === 'zh-tw' ||
+    normalized === 'zh-hk' ||
+    normalized === 'zh-mo' ||
+    normalized === 'zhtw' ||
+    normalized.startsWith('zh-hant')
   ) {
     normalized = 'zhTW'
-  }
-  if (value === 'zh-CN' || value === 'zh-Hans' || value === 'zhCN') {
+  } else if (
+    normalized === 'zh' ||
+    normalized === 'zh-cn' ||
+    normalized === 'zh-sg' ||
+    normalized === 'zhcn' ||
+    normalized.startsWith('zh-hans')
+  ) {
     normalized = 'zhCN'
   }
 
-  return INTERFACE_LANGUAGE_OPTIONS.some((lang) => lang.code === normalized)
-    ? normalized
+  if (INTERFACE_LANGUAGE_OPTIONS.some((lang) => lang.code === normalized)) {
+    return normalized
+  }
+  const base = normalized.split('-')[0]
+  return INTERFACE_LANGUAGE_OPTIONS.some((lang) => lang.code === base)
+    ? base
     : 'en'
 }
 

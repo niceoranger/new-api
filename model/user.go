@@ -954,6 +954,8 @@ func (user *User) Delete() (int64, error) {
 	return user.delete(nil)
 }
 
+var ErrAccountHasPendingFinancialRecords = common.NewMessage("Cannot delete account while there are pending orders or invoice requests")
+
 func DeleteUserForSession(identity AuthSessionIdentity) (int64, error) {
 	user := User{Id: identity.UserID}
 	return user.delete(&identity)
@@ -963,6 +965,7 @@ func (user *User) delete(identity *AuthSessionIdentity) (int64, error) {
 	if user.Id == 0 {
 		return 0, common.NewMessage("ID is empty!")
 	}
+	var tokens []Token
 	var nextAuthVersion int64
 	var revokedAccessTokens int64
 	if err := DB.Transaction(func(tx *gorm.DB) error {
@@ -977,6 +980,35 @@ func (user *User) delete(identity *AuthSessionIdentity) (int64, error) {
 			if role == common.RoleRootUser {
 				return ErrCannotDeleteRootUser
 			}
+			// Block self-deletion while payment orders or invoice requests are
+			// still pending settlement/review so financial records stay traceable.
+			if tx.Migrator().HasTable(&TopUp{}) {
+				var pendingTopUps int64
+				if err := tx.Model(&TopUp{}).Where("user_id = ? AND status = ?", user.Id, common.TopUpStatusPending).Count(&pendingTopUps).Error; err != nil {
+					return err
+				}
+				if pendingTopUps > 0 {
+					return ErrAccountHasPendingFinancialRecords
+				}
+			}
+			if tx.Migrator().HasTable(&SubscriptionOrder{}) {
+				var pendingSubs int64
+				if err := tx.Model(&SubscriptionOrder{}).Where("user_id = ? AND status = ?", user.Id, common.TopUpStatusPending).Count(&pendingSubs).Error; err != nil {
+					return err
+				}
+				if pendingSubs > 0 {
+					return ErrAccountHasPendingFinancialRecords
+				}
+			}
+			if tx.Migrator().HasTable(&InvoiceRequest{}) {
+				var pendingInvoices int64
+				if err := tx.Model(&InvoiceRequest{}).Where("user_id = ? AND status = ?", user.Id, InvoiceStatusPending).Count(&pendingInvoices).Error; err != nil {
+					return err
+				}
+				if pendingInvoices > 0 {
+					return ErrAccountHasPendingFinancialRecords
+				}
+			}
 		}
 		var err error
 		nextAuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
@@ -987,12 +1019,63 @@ func (user *User) delete(identity *AuthSessionIdentity) (int64, error) {
 		if err != nil {
 			return err
 		}
+		if common.RedisEnabled && tx.Migrator().HasTable(&Token{}) {
+			if err := tx.Unscoped().Select("id", commonKeyCol).Where("user_id = ?", user.Id).Find(&tokens).Error; err != nil {
+				return err
+			}
+		}
+		// Purge credentials, MFA secrets, API tokens, and external identity
+		// bindings while preserving UserSession rows for RevokeAllUserSessions.
+		if tx.Migrator().HasTable(&ExternalIdentityClaim{}) {
+			if err := releaseAllExternalIdentitiesWithTx(tx, user.Id); err != nil {
+				return err
+			}
+		}
+		for _, authTable := range []any{
+			&TwoFABackupCode{},
+			&TwoFA{},
+			&PasskeyCredential{},
+			&Token{},
+		} {
+			if tx.Migrator().HasTable(authTable) {
+				if err := tx.Unscoped().Where("user_id = ?", user.Id).Delete(authTable).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if tx.Migrator().HasTable(&UserOAuthBinding{}) {
+			if err := deleteUserOAuthBindingsByUserId(tx, user.Id); err != nil {
+				return err
+			}
+		}
+		// Anonymize PII on the soft-deleted user row so email, credentials, and
+		// external identifiers are not retained after account deletion.
+		anonymizedUsername := fmt.Sprintf("deleted_%d_%s", user.Id, common.GetRandomString(6))
+		if err := tx.Model(&User{}).Where("id = ?", user.Id).Updates(map[string]any{
+			"username":        anonymizedUsername,
+			"display_name":    "",
+			"password":        "",
+			"email":           "",
+			"github_id":       "",
+			"discord_id":      "",
+			"oidc_id":         "",
+			"wechat_id":       "",
+			"telegram_id":     "",
+			"linux_do_id":     "",
+			"stripe_customer": "",
+			"setting":         "",
+		}).Error; err != nil {
+			return err
+		}
 		return tx.Delete(user).Error
 	}); err != nil {
 		return 0, err
 	}
 	if err := publishCommittedUserAuthVersion(user.Id, nextAuthVersion); err != nil {
 		return revokedAccessTokens, err
+	}
+	if err := invalidateTokensCache(tokens); err != nil {
+		common.SysError(common.LogText("failed to invalidate token cache after deleting user %d: %v", user.Id, err))
 	}
 	if _, err := RevokeAllUserSessions(user.Id, "user_deleted"); err != nil {
 		return revokedAccessTokens, err

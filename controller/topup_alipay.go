@@ -223,6 +223,9 @@ func (alipayDirectGateway) queryOrder(ctx context.Context, tradeNo string) (dire
 	if err := verifyAlipayDirectSyncSign(rsp.SignData, rsp.Sign); err != nil {
 		return directPayRemoteOrder{}, err
 	}
+	if rsp.Response == nil {
+		return directPayRemoteOrder{}, errors.New("empty response")
+	}
 	remote := directPayRemoteOrder{Status: directPayRemotePending}
 	switch rsp.Response.TradeStatus {
 	case alipayTradeSuccess, alipayTradeFinished:

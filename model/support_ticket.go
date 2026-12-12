@@ -47,7 +47,7 @@ type SupportTicket struct {
 	Title            string `json:"title" gorm:"type:varchar(200)"`
 	Category         string `json:"category" gorm:"type:varchar(32)"`
 	Status           string `json:"status" gorm:"type:varchar(16);index"`
-	LastReplyAt      int64  `json:"last_reply_at" gorm:"bigint;default:0;index:idx_support_tickets_user_reply,priority:2"`
+	LastReplyAt      int64  `json:"last_reply_at" gorm:"bigint;default:0;index:idx_support_tickets_reply;index:idx_support_tickets_user_reply,priority:2"`
 	LastReplyByAdmin bool   `json:"last_reply_by_admin"`
 	UserLastReadAt   int64  `json:"user_last_read_at" gorm:"bigint;default:0"`
 	AdminLastReadAt  int64  `json:"admin_last_read_at" gorm:"bigint;default:0"`

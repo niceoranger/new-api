@@ -217,6 +217,9 @@ func TestRedisFailurePolicies(t *testing.T) {
 	router.GET("/email", EmailVerificationRateLimit(), func(c *gin.Context) {
 		c.Status(http.StatusNoContent)
 	})
+	router.GET("/webhook", rateLimitFactoryWithFallback(1, 30, "FAIL-WH"), func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	})
 
 	ipResponse := performRateLimitRequest(router, "/ip", "192.0.2.60:12345")
 	assert.Equal(t, http.StatusInternalServerError, ipResponse.Code)
@@ -225,6 +228,8 @@ func TestRedisFailurePolicies(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, userResponse.Code)
 	assert.Empty(t, userResponse.Body.String())
 	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/email", "192.0.2.62:12345").Code)
+	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/webhook", "192.0.2.63:12345").Code)
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/webhook", "192.0.2.63:12345").Code)
 }
 
 func TestGlobalWebRateLimitCountsFrontendFilesInStaticBucket(t *testing.T) {

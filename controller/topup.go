@@ -674,6 +674,13 @@ type AdminCompleteTopupRequest struct {
 
 // AdminCompleteTopUp 管理员补单接口
 func AdminCompleteTopUp(c *gin.Context) {
+	if c.GetBool("use_access_token") {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": "This operation requires dashboard session authentication. API access token is not allowed.",
+		})
+		return
+	}
 	var req AdminCompleteTopupRequest
 	if err := c.ShouldBindJSON(&req); err != nil || req.TradeNo == "" {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -707,6 +714,13 @@ type AdminRefundTopUpRequest struct {
 // The actual refund is issued from the merchant dashboard; this endpoint keeps
 // the local wallet, invoice eligibility and audit trail in sync.
 func AdminRefundTopUp(c *gin.Context) {
+	if c.GetBool("use_access_token") {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": "This operation requires dashboard session authentication. API access token is not allowed.",
+		})
+		return
+	}
 	var req AdminRefundTopUpRequest
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.TradeNo) == "" || strings.TrimSpace(req.Reason) == "" {
 		common.ApiErrorT(c, "Order number and refund reason are required")

@@ -23,10 +23,20 @@ func flushLoop() {
 }
 
 func flushCompletedBuckets() {
+	flushBuckets(false)
+}
+
+// FlushAllBuckets persists all buffered in-memory performance metric buckets,
+// including the active bucket, before process exit.
+func FlushAllBuckets() {
+	flushBuckets(true)
+}
+
+func flushBuckets(includeCurrent bool) {
 	currentBucket := bucketStart(time.Now().Unix())
 	hotBuckets.Range(func(key, value any) bool {
 		k := key.(bucketKey)
-		if k.bucketTs >= currentBucket {
+		if !includeCurrent && k.bucketTs >= currentBucket {
 			return true
 		}
 

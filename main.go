@@ -290,6 +290,7 @@ func main() {
 	if common.DataExportEnabled {
 		model.SaveQuotaDataCache()
 	}
+	perfmetrics.FlushAllBuckets()
 	// 额度变更在内存里最多缓冲一个 BATCH_UPDATE_INTERVAL；停机前落库，
 	// 否则每次发版都会丢掉最后几秒的用量。
 	if common.BatchUpdateEnabled {

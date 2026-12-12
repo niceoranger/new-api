@@ -111,15 +111,41 @@ func TestRenderIndexPageUsesSystemName(t *testing.T) {
 	t.Cleanup(func() { common.SystemName = original })
 	common.SystemName = "稳得AI <b>"
 
-	page := []byte(`<html><head><title>API Gateway</title></head></html>`)
-	assert.Equal(t,
-		`<html><head><title>稳得AI &lt;b&gt;</title></head></html>`,
-		string(RenderIndexPage(page)),
-	)
+	page := []byte(`<html><head>` +
+		`<title>API Gateway</title>` +
+		`<meta name="title" content="API Gateway" />` +
+		`<meta property="og:site_name" content="API Gateway" />` +
+		`<meta property="og:title" content="API Gateway" />` +
+		`<meta name="twitter:title" content="API Gateway" />` +
+		`</head></html>`)
+	rendered := string(RenderIndexPage(page))
+	assert.Contains(t, rendered, `<title>稳得AI &lt;b&gt;</title>`)
+	assert.Contains(t, rendered, `<meta name="title" content="稳得AI &lt;b&gt;" />`)
+	assert.Contains(t, rendered, `<meta property="og:site_name" content="稳得AI &lt;b&gt;" />`)
+	assert.Contains(t, rendered, `<meta property="og:title" content="稳得AI &lt;b&gt;" />`)
+	assert.Contains(t, rendered, `<meta name="twitter:title" content="稳得AI &lt;b&gt;" />`)
 
 	noTitle := []byte(`<html></html>`)
 	assert.Equal(t, noTitle, RenderIndexPage(noTitle))
 
 	common.SystemName = "  "
 	assert.Equal(t, string(page), string(RenderIndexPage(page)))
+}
+
+func TestPanicRecoverHidesUpstreamRepoAndRawError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(RequestId(), RelayPanicRecover())
+	router.GET("/boom", func(c *gin.Context) {
+		panic("sensitive-internal-secret-dsn")
+	})
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/boom", nil))
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	body := w.Body.String()
+	assert.Contains(t, body, `"type":"internal_server_error"`)
+	assert.NotContains(t, body, "Calcium-Ion")
+	assert.NotContains(t, body, "new_api_panic")
+	assert.NotContains(t, body, "sensitive-internal-secret-dsn")
 }

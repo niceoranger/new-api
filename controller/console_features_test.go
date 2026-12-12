@@ -385,7 +385,7 @@ func TestConsoleFeaturesSupportTickets(t *testing.T) {
 }
 
 func TestConsoleFeaturesChannelAndModelHealth(t *testing.T) {
-	user, _, _, cleanup := setupConsoleFeaturesTestEnv(t)
+	user, _, admin, cleanup := setupConsoleFeaturesTestEnv(t)
 	defer cleanup()
 
 	chEnabled := &model.Channel{Name: "Primary-US", Status: common.ChannelStatusEnabled, Key: "sk-secret", ResponseTime: 320}
@@ -417,10 +417,29 @@ func TestConsoleFeaturesChannelAndModelHealth(t *testing.T) {
 	require.True(t, chanResp.Success)
 	require.Len(t, chanResp.Data, 2)
 	assert.Equal(t, common.ChannelStatusEnabled, chanResp.Data[0].Status)
-	assert.Equal(t, int64(2), chanResp.Data[0].Successes)
+	require.NotNil(t, chanResp.Data[0].SuccessRate)
+	assert.Equal(t, float64(100), *chanResp.Data[0].SuccessRate)
+	assert.Zero(t, chanResp.Data[0].Requests, "non-admin callers must not receive raw site-wide request counts")
+	assert.Zero(t, chanResp.Data[0].Successes)
 	assert.Equal(t, common.ChannelStatusAutoDisabled, chanResp.Data[1].Status)
-	assert.Equal(t, int64(2), chanResp.Data[1].Requests)
-	assert.Equal(t, int64(0), chanResp.Data[1].Successes)
+	require.NotNil(t, chanResp.Data[1].SuccessRate)
+	assert.Equal(t, float64(0), *chanResp.Data[1].SuccessRate)
+	assert.Zero(t, chanResp.Data[1].Requests)
+	assert.Zero(t, chanResp.Data[1].Successes)
+
+	// Admin callers still receive raw volume counts alongside success_rate.
+	wAdminChan := doJSONRequest(t, GetChannelStatus, http.MethodGet, "/api/channels/status", admin, nil, nil)
+	var adminChanResp struct {
+		Success bool                  `json:"success"`
+		Data    []model.ChannelHealth `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wAdminChan.Body.Bytes(), &adminChanResp))
+	require.True(t, adminChanResp.Success)
+	require.Len(t, adminChanResp.Data, 2)
+	assert.Equal(t, int64(2), adminChanResp.Data[0].Requests)
+	assert.Equal(t, int64(2), adminChanResp.Data[0].Successes)
+	assert.Equal(t, int64(2), adminChanResp.Data[1].Requests)
+	assert.Equal(t, int64(0), adminChanResp.Data[1].Successes)
 
 	wModel := doJSONRequest(t, GetModelStatus, http.MethodGet, "/api/channels/model-status", user, nil, nil)
 	var modelResp struct {
@@ -577,4 +596,111 @@ func TestSecurityBatch2Hardening(t *testing.T) {
 	assert.Error(t, validateSubscriptionPlanDuration(model.SubscriptionDurationCustom, 0))
 	assert.NoError(t, validateSubscriptionPlanDuration(model.SubscriptionDurationCustom, 3600))
 	assert.NoError(t, validateSubscriptionPlanDuration(model.SubscriptionDurationMonth, 0))
+
+	// 7. Hidden operator mode: legal documents fall back to common.SystemName
+	// when OperatorName is empty and ContactEmail is configured.
+	prevSystemName := common.SystemName
+	common.SystemName = "Acme Gateway"
+	t.Cleanup(func() { common.SystemName = prevSystemName })
+	legal.OperatorName = ""
+	legal.ContactEmail = "support@acme.example"
+	legal.ICPLicense = ""
+	assert.True(t, system_setting.HasPublishedLegalDocs())
+	assert.Contains(t, system_setting.EffectiveUserAgreement(), "Acme Gateway")
+
+	// 8. AdminCompleteTopUp and AdminRefundTopUp reject PAT authentication.
+	for _, tc := range []struct {
+		name    string
+		handler gin.HandlerFunc
+		path    string
+	}{
+		{"complete", AdminCompleteTopUp, "/api/topup/admin/complete"},
+		{"refund", AdminRefundTopUp, "/api/topup/admin/refund"},
+	} {
+		t.Run("pat_blocked_"+tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{"trade_no":"ord-1"}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set("id", admin.Id)
+			c.Set("role", admin.Role)
+			c.Set("use_access_token", true)
+			tc.handler(c)
+			assert.Equal(t, http.StatusForbidden, w.Code)
+		})
+	}
+
+	// 9. Self-deletion blocks on pending invoice requests, and once cleared
+	// purges credentials/tokens and scrubs PII before soft-deleting.
+	require.NoError(t, model.DB.AutoMigrate(&model.UserSession{}, &model.UserAccessToken{}, &model.Token{}, &model.SubscriptionOrder{}))
+	delUser := &model.User{
+		Username:    "pii_delete_user",
+		DisplayName: "Alice Real Name",
+		Email:       "alice.pii@example.com",
+		Password:    "hashedpassword",
+		Role:        common.RoleCommonUser,
+		Status:      common.UserStatusEnabled,
+		Group:       "default",
+		AffCode:     "del009",
+		AuthVersion: 1,
+	}
+	require.NoError(t, model.DB.Create(delUser).Error)
+	require.NoError(t, model.DB.Create(&model.Token{
+		UserId: delUser.Id,
+		Key:    "sk-del-test-token-key",
+		Name:   "default",
+	}).Error)
+	require.NoError(t, model.DB.Create(&model.TwoFA{
+		UserId:    delUser.Id,
+		Secret:    "JBSWY3DPEHPK3PXP",
+		IsEnabled: true,
+	}).Error)
+	pendingInv := &model.InvoiceRequest{
+		UserId:      delUser.Id,
+		Currency:    "CNY",
+		InvoiceType: model.InvoiceTypePersonal,
+		Title:       "Alice",
+		Amount:      10,
+		Status:      model.InvoiceStatusPending,
+	}
+	require.NoError(t, model.DB.Create(pendingInv).Error)
+
+	now := time.Now().Unix()
+	require.NoError(t, model.CreateUserSession(&model.UserSession{
+		SID:             "del-test-session",
+		UserID:          delUser.Id,
+		Version:         1,
+		UserAuthVersion: delUser.AuthVersion,
+		Status:          model.UserSessionStatusActive,
+		RefreshHash:     "del-test-refresh-hash",
+		LoginMethod:     "password",
+		LastActiveAt:    now,
+		ExpiresAt:       now + 3600,
+	}))
+	identity := model.AuthSessionIdentity{
+		UserID:          delUser.Id,
+		SessionID:       "del-test-session",
+		UserAuthVersion: delUser.AuthVersion,
+		SessionVersion:  1,
+	}
+	_, err = model.DeleteUserForSession(identity)
+	require.ErrorIs(t, err, model.ErrAccountHasPendingFinancialRecords)
+
+	require.NoError(t, model.DB.Model(pendingInv).Update("status", model.InvoiceStatusCancelled).Error)
+	_, err = model.DeleteUserForSession(identity)
+	require.NoError(t, err)
+
+	var deletedRow model.User
+	require.NoError(t, model.DB.Unscoped().First(&deletedRow, delUser.Id).Error)
+	assert.True(t, deletedRow.DeletedAt.Valid)
+	assert.Empty(t, deletedRow.Email)
+	assert.Empty(t, deletedRow.DisplayName)
+	assert.Empty(t, deletedRow.Password)
+	assert.True(t, strings.HasPrefix(deletedRow.Username, "deleted_"))
+
+	var remTokens, remTwoFA int64
+	require.NoError(t, model.DB.Unscoped().Model(&model.Token{}).Where("user_id = ?", delUser.Id).Count(&remTokens).Error)
+	require.NoError(t, model.DB.Unscoped().Model(&model.TwoFA{}).Where("user_id = ?", delUser.Id).Count(&remTwoFA).Error)
+	assert.Zero(t, remTokens)
+	assert.Zero(t, remTwoFA)
 }

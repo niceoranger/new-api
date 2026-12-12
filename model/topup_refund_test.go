@@ -1,10 +1,12 @@
 package model
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -370,4 +372,101 @@ func TestSubscriptionRenewalPrevGroupAndRefundRevocation(t *testing.T) {
 	summaries, err := GetUserInvoiceSummaries(user.Id)
 	require.NoError(t, err)
 	assert.Empty(t, summaries)
+}
+
+func TestSettleUserSubscriptionDeltaCapsOverrunAndReportsOverflow(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&UserSubscription{}))
+
+	now := time.Now().Unix()
+	sub := &UserSubscription{
+		UserId:              42,
+		PlanId:              1,
+		AmountTotal:         1000,
+		AmountUsed:          850,
+		StartTime:           now - 60,
+		EndTime:             now + 3600,
+		Status:              "active",
+		AllowWalletOverflow: true,
+	}
+	require.NoError(t, DB.Create(sub).Error)
+
+	// Settlement overrun must cap AmountUsed at AmountTotal and return the exact overflow.
+	res, err := SettleUserSubscriptionDelta(sub.Id, 250)
+	require.NoError(t, err)
+	assert.Equal(t, 42, res.UserId)
+	assert.Equal(t, int64(150), res.Applied)
+	assert.Equal(t, int64(100), res.Overflow)
+	assert.True(t, res.AllowWalletOverflow)
+
+	var stored UserSubscription
+	require.NoError(t, DB.First(&stored, sub.Id).Error)
+	assert.Equal(t, int64(1000), stored.AmountUsed)
+
+	// Negative settlement delta refunds within bounds and never goes below zero.
+	refundRes, err := SettleUserSubscriptionDelta(sub.Id, -1200)
+	require.NoError(t, err)
+	assert.Equal(t, int64(-1000), refundRes.Applied)
+	assert.Zero(t, refundRes.Overflow)
+
+	require.NoError(t, DB.First(&stored, sub.Id).Error)
+	assert.Zero(t, stored.AmountUsed)
+}
+
+func TestCalcSubscriptionBalanceQuotaConvertsCNYUsingExchangeRate(t *testing.T) {
+	common.OptionMapRWMutex.Lock()
+	origRate := operation_setting.USDExchangeRate
+	origQuotaPerUnit := common.QuotaPerUnit
+	operation_setting.USDExchangeRate = 7.2
+	common.QuotaPerUnit = 500000
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		operation_setting.USDExchangeRate = origRate
+		common.QuotaPerUnit = origQuotaPerUnit
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	usdQuota, err := calcSubscriptionBalanceQuota(10, "USD")
+	require.NoError(t, err)
+	assert.Equal(t, 5_000_000, usdQuota)
+
+	cnyQuota, err := calcSubscriptionBalanceQuota(72, "CNY")
+	require.NoError(t, err)
+	assert.Equal(t, 5_000_000, cnyQuota, "72 CNY at 7.2 CNY/USD must deduct 10 USD worth of quota")
+}
+
+func TestDeleteOldLogBatchRespectsBatchLimit(t *testing.T) {
+	require.NoError(t, LOG_DB.AutoMigrate(&Log{}))
+
+	cutoff := int64(2_000_000)
+	marker := "batch-cleanup-" + common.GetRandomString(6)
+	for i := range 5 {
+		require.NoError(t, LOG_DB.Create(&Log{
+			UserId:    1,
+			CreatedAt: cutoff - int64(100-i),
+			Type:      LogTypeConsume,
+			ModelName: marker,
+		}).Error)
+	}
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId:    1,
+		CreatedAt: cutoff + 60,
+		Type:      LogTypeConsume,
+		ModelName: marker,
+	}).Error)
+	t.Cleanup(func() {
+		LOG_DB.Where("model_name = ?", marker).Delete(&Log{})
+	})
+
+	deleted, err := DeleteOldLogBatch(context.Background(), cutoff, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), deleted)
+
+	var remainingOld int64
+	require.NoError(t, LOG_DB.Model(&Log{}).Where("model_name = ? AND created_at < ?", marker, cutoff).Count(&remainingOld).Error)
+	assert.Equal(t, int64(3), remainingOld, "only limit rows should be deleted per batch")
+
+	var remainingNew int64
+	require.NoError(t, LOG_DB.Model(&Log{}).Where("model_name = ? AND created_at >= ?", marker, cutoff).Count(&remainingNew).Error)
+	assert.Equal(t, int64(1), remainingNew)
 }

@@ -28,6 +28,8 @@ export type LegalInfo = {
   icp_license: string
   psb_license?: string
   license_notice: string
+  user_agreement_enabled?: boolean
+  privacy_policy_enabled?: boolean
   refund_policy_enabled: boolean
 }
 

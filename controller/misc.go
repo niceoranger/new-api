@@ -99,8 +99,13 @@ func GetStatus(c *gin.Context) {
 
 	legalSetting := system_setting.GetLegalSettings()
 
+	version := ""
+	if c.GetInt("role") >= common.RoleAdminUser {
+		version = common.Version
+	}
+
 	data := gin.H{
-		"version":                     common.Version,
+		"version":                     version,
 		"start_time":                  common.StartTime,
 		"email_verification":          common.EmailVerificationEnabled,
 		"github_oauth":                common.GitHubOAuthEnabled,
@@ -264,12 +269,14 @@ func GetRefundPolicy(c *gin.Context) {
 func GetLegalInfo(c *gin.Context) {
 	legal := system_setting.GetLegalSettings()
 	common.ApiSuccess(c, gin.H{
-		"operator_name":         legal.OperatorName,
-		"contact_email":         legal.ContactEmail,
-		"icp_license":           legal.ICPLicense,
-		"psb_license":           legal.PSBLicense,
-		"license_notice":        legal.LicenseNotice,
-		"refund_policy_enabled": system_setting.EffectiveRefundPolicy() != "",
+		"operator_name":          legal.OperatorName,
+		"contact_email":          legal.ContactEmail,
+		"icp_license":            legal.ICPLicense,
+		"psb_license":            legal.PSBLicense,
+		"license_notice":         legal.LicenseNotice,
+		"user_agreement_enabled": system_setting.EffectiveUserAgreement() != "",
+		"privacy_policy_enabled": system_setting.EffectivePrivacyPolicy() != "",
+		"refund_policy_enabled":  system_setting.EffectiveRefundPolicy() != "",
 	})
 }
 
@@ -381,6 +388,8 @@ func SendPasswordResetEmail(c *gin.Context) {
 		// A newer delivery may already have replaced this code.
 		common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
 		logger.LogError(c.Request.Context(), common.LogText("failed to send password reset email to %s: %s", storedEmail, err.Error()))
+		common.ApiErrorT(c, "Failed to send reset email")
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

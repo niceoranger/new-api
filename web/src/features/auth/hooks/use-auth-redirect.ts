@@ -105,11 +105,18 @@ export function useAuthRedirect() {
   )
 
   /**
-   * Redirect to login page
+   * Redirect to login page, preserving an optional post-login destination
    */
-  const redirectToLogin = useCallback(() => {
-    void navigate({ to: '/sign-in', replace: true })
-  }, [navigate])
+  const redirectToLogin = useCallback(
+    (redirectTo?: string) => {
+      void navigate({
+        to: '/sign-in',
+        search: redirectTo ? { redirect: redirectTo } : undefined,
+        replace: true,
+      })
+    },
+    [navigate]
+  )
 
   /**
    * Redirect to register page
