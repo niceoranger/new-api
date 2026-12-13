@@ -29,7 +29,6 @@ import type {
   AmountResponse,
   PaymentResponse,
   StripePaymentResponse,
-  AffiliateCodeResponse,
   AffiliateTransferResponse,
   BillingHistoryResponse,
   CompleteOrderRequest,
@@ -220,14 +219,6 @@ export async function getDirectPayOrderStatus(
       skipBusinessError: true,
     } as Record<string, unknown>
   )
-  return res.data
-}
-
-/**
- * Get affiliate code
- */
-export async function getAffiliateCode(): Promise<AffiliateCodeResponse> {
-  const res = await api.get('/api/user/aff')
   return res.data
 }
 

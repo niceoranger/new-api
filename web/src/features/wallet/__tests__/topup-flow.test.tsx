@@ -67,7 +67,6 @@ const getResponses: Record<string, unknown> = {
     aff_count: 0,
     group: 'default',
   },
-  '/api/user/aff': 'ayou',
   '/api/subscription/self': {
     billing_preference: 'subscription_first',
     subscriptions: [],
@@ -184,6 +183,20 @@ test('an amount below the minimum of every gateway keeps the confirm button disa
   const confirm = screen.getByRole('button', { name: /^Confirm payment / })
   await waitFor(() => expect(confirm).toBeDisabled())
   expect(confirm).toHaveTextContent(/^Confirm payment .*0\.00$/)
+})
+
+test('the wallet page keeps its redemption field and shows no referral card once the top-up options load', async () => {
+  mockGateway()
+  renderWallet()
+
+  // Referrals have their own page, so the wallet stops at the top-up form and
+  // the redemption field
+  expect(await screen.findByRole('button', { name: '支付宝' })).toBeVisible()
+
+  expect(screen.getByRole('textbox', { name: 'Have a Code?' })).toBeVisible()
+  expect(
+    screen.queryByRole('heading', { name: 'Referral Program' })
+  ).not.toBeInTheDocument()
 })
 
 test('a console that shows money in CNY quotes and pays the amount in CNY', async () => {
