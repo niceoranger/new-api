@@ -1060,8 +1060,10 @@ func TestDirectPayCheckoutFollowsDeviceAndGatewayAvailability(t *testing.T) {
 		assert.Equal(t, "71.50", bizContent["total_amount"])
 		wantReturnURL := "https://dashboard.example.com/wallet?direct_pay_trade_no=" + response.Order.TradeNo
 		assert.Equal(t, wantReturnURL, bizContent["quit_url"])
-		assert.Equal(t, query.Get("return_url"), bizContent["quit_url"])
-		assert.Equal(t, "https://dashboard.example.com"+directPayTestNotifyPath+"alipay", bizContent["notify_url"])
+		assert.Equal(t, wantReturnURL, query.Get("return_url"))
+		assert.Empty(t, bizContent["return_url"], "return_url must not be duplicated inside biz_content")
+		assert.Equal(t, "https://dashboard.example.com"+directPayTestNotifyPath+"alipay", query.Get("notify_url"))
+		assert.Empty(t, bizContent["notify_url"], "notify_url must not be duplicated inside biz_content")
 		assert.Empty(t, env.fake.alipayPrecreates)
 	})
 
@@ -1093,15 +1095,46 @@ func TestDirectPayCheckoutFollowsDeviceAndGatewayAvailability(t *testing.T) {
 
 			qrURL, err := url.Parse(response.Order.QRCode)
 			require.NoError(t, err)
-			assert.Equal(t, "https://openapi.alipay.com/gateway.do", qrURL.Scheme+"://"+qrURL.Host+qrURL.Path)
-			query := qrURL.Query()
+			assert.Less(t, len(response.Order.QRCode), 200, "desktop WAP fallback QR must use a compact short-link URL")
+			assert.Equal(t, "https://dashboard.example.com", qrURL.Scheme+"://"+qrURL.Host)
+			require.True(t, strings.HasPrefix(qrURL.Path, alipayWapRedirectPath+"/"))
+			shortToken := strings.TrimPrefix(qrURL.Path, alipayWapRedirectPath+"/")
+
+			// Scanning the short-link signs a fresh alipay.trade.wap.pay redirect on demand.
+			rec := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(rec)
+			ctx.Request = httptest.NewRequest(http.MethodGet, qrURL.Path, nil)
+			ctx.Params = gin.Params{{Key: "token", Value: shortToken}}
+			AlipayWapRedirect(ctx)
+			require.Equal(t, http.StatusFound, rec.Code)
+
+			payURL, err := url.Parse(rec.Header().Get("Location"))
+			require.NoError(t, err)
+			assert.Equal(t, "https://openapi.alipay.com/gateway.do", payURL.Scheme+"://"+payURL.Host+payURL.Path)
+			query := payURL.Query()
 			assert.Equal(t, "alipay.trade.wap.pay", query.Get("method"))
 			verifyDirectPayTestSignature(t, &env.app.privateKey.PublicKey, crypto.SHA256, directPayTestAlipaySignData(query, "sign"), query.Get("sign"))
+			assert.Equal(t, "https://dashboard.example.com"+directPayTestNotifyPath+"alipay", query.Get("notify_url"))
+			assert.Equal(t, "https://dashboard.example.com"+directPayReturnPagePath, query.Get("return_url"))
 			bizContent := map[string]string{}
 			require.NoError(t, common.UnmarshalJsonStr(query.Get("biz_content"), &bizContent))
 			assert.Equal(t, response.Order.TradeNo, bizContent["out_trade_no"])
 			assert.Equal(t, "71.50", bizContent["total_amount"])
-			assert.Equal(t, "https://dashboard.example.com"+directPayTestNotifyPath+"alipay", bizContent["notify_url"])
+			assert.Empty(t, bizContent["notify_url"])
+			assert.Empty(t, bizContent["return_url"])
+
+			// Tampered tokens are rejected cleanly.
+			badRec := httptest.NewRecorder()
+			badCtx, _ := gin.CreateTestContext(badRec)
+			badCtx.Request = httptest.NewRequest(http.MethodGet, alipayWapRedirectPath+"/tampered", nil)
+			badCtx.Params = gin.Params{{Key: "token", Value: shortToken + "x"}}
+			AlipayWapRedirect(badCtx)
+			assert.Equal(t, http.StatusBadRequest, badRec.Code)
+
+			// Second desktop order within the refusal cache skips TradePrecreate.
+			second := env.requestDirectPay(t, `{"amount":10,"payment_method":"alipay_direct","is_mobile":false}`)
+			assert.Equal(t, "success", second.Message)
+			assert.Len(t, env.fake.alipayPrecreates, 1)
 		})
 	}
 
@@ -1641,4 +1674,45 @@ func TestGetTopUpInfoReportsTheUnitOfTopUpAmounts(t *testing.T) {
 	assert.Equal(t, "CNY", amountUnit(t))
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
 	assert.Equal(t, "TOKENS", amountUnit(t))
+}
+
+func TestDirectPayWechatOrderNotExistStaysPendingAndLateWebhookRecoversExpired(t *testing.T) {
+	t.Run("WeChat ORDER_NOT_EXIST keeps unscanned order pending", func(t *testing.T) {
+		env := setupDirectPayTest(t)
+		order := env.requestDirectPay(t, `{"amount":10,"payment_method":"wxpay_direct"}`).Order
+		// Default fake has wechatTradeState == "" which answers HTTP 404 ORDER_NOT_EXIST.
+		resetDirectPayPollThrottle()
+		status, remoteStatus := pollDirectPayTestOrder(t, env.user.Id, order.TradeNo)
+		assert.Equal(t, common.TopUpStatusPending, status)
+		assert.Equal(t, directPayRemotePending, remoteStatus)
+		assert.Equal(t, common.TopUpStatusPending, env.storedOrder(t, order.TradeNo).Status)
+		assert.Zero(t, env.userQuota(t))
+	})
+
+	t.Run("Late verified payment webhook credits a locally expired top-up", func(t *testing.T) {
+		env := setupDirectPayTest(t)
+		order := env.requestDirectPay(t, `{"amount":10,"payment_method":"wxpay_direct"}`).Order
+		require.NoError(t, model.UpdatePendingTopUpStatus(order.TradeNo, model.PaymentProviderWechatPay, common.TopUpStatusExpired))
+		assert.Equal(t, common.TopUpStatusExpired, env.storedOrder(t, order.TradeNo).Status)
+
+		rec := postDirectPayNotification(t, WechatPayDirectNotify,
+			env.fake.wechatNotification(env.fake.wechatPaidResult(order.TradeNo, "SUCCESS", 7150), "TRANSACTION.SUCCESS", time.Now(), env.fake.wechatSigner))
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, common.TopUpStatusSuccess, env.storedOrder(t, order.TradeNo).Status)
+		assert.Equal(t, 10*500000, env.userQuota(t))
+	})
+
+	t.Run("CNY mode legacy amount does not apply CNY-keyed preset discounts", func(t *testing.T) {
+		env := setupDirectPayTest(t)
+		operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY
+		originalDiscounts := operation_setting.GetPaymentSetting().AmountDiscount
+		operation_setting.GetPaymentSetting().AmountDiscount = map[int]float64{10: 0.5}
+		t.Cleanup(func() {
+			operation_setting.GetPaymentSetting().AmountDiscount = originalDiscounts
+		})
+
+		assert.Equal(t, "5.00", env.requestDirectPayQuote(t, `{"cny_amount":10}`)["data"])
+		// Legacy unit-priced amount=10 buys 10 USD (71.50 CNY) without 0.5 CNY discount amplification.
+		assert.Equal(t, "71.50", env.requestDirectPayQuote(t, `{"amount":10}`)["data"])
+	})
 }

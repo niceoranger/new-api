@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -198,4 +199,47 @@ func TestAdminResetPlanSubscriptionsNoMatchSucceeds(t *testing.T) {
 	assert.Zero(t, result.ResetCount)
 	assert.Zero(t, result.UserCount)
 	assert.Empty(t, result.AffectedUserIds)
+}
+
+func TestSubscriptionStackedGroupDowngradeAndOrderLifecycle(t *testing.T) {
+	truncateTables(t)
+
+	now := GetDBTimestamp()
+	user := &User{Id: 9701, Username: "sub_stack_u", Group: "svip", AffCode: "sst1", Status: common.UserStatusEnabled}
+	require.NoError(t, DB.Create(user).Error)
+
+	vipPlan := &SubscriptionPlan{Id: 9711, Title: "VIP", PriceAmount: 20, Currency: "CNY", DurationUnit: SubscriptionDurationMonth, DurationValue: 1, TotalAmount: 1000, UpgradeGroup: "vip"}
+	svipPlan := &SubscriptionPlan{Id: 9712, Title: "SVIP", PriceAmount: 100, Currency: "CNY", DurationUnit: SubscriptionDurationMonth, DurationValue: 1, TotalAmount: 5000, UpgradeGroup: "svip"}
+	seedSubscriptionResetPlan(t, vipPlan)
+	seedSubscriptionResetPlan(t, svipPlan)
+
+	// User holds an active VIP subscription and an expired SVIP subscription.
+	seedSubscriptionResetSub(t, &UserSubscription{Id: 9721, UserId: user.Id, PlanId: vipPlan.Id, AmountTotal: 1000, StartTime: now - 3600, EndTime: now + 86400, Status: "active", UpgradeGroup: "vip"})
+	seedSubscriptionResetSub(t, &UserSubscription{Id: 9722, UserId: user.Id, PlanId: svipPlan.Id, AmountTotal: 5000, StartTime: now - 7200, EndTime: now - 60, Status: "active", UpgradeGroup: "svip"})
+
+	expiredCount, err := ExpireDueSubscriptions(100)
+	require.NoError(t, err)
+	assert.Equal(t, 1, expiredCount)
+
+	var reloaded User
+	require.NoError(t, DB.First(&reloaded, user.Id).Error)
+	assert.Equal(t, "vip", reloaded.Group, "expiring SVIP while VIP stays active must downgrade group to vip, not keep svip")
+
+	// User can cancel their own pending direct-pay subscription order.
+	pendingOrder := &SubscriptionOrder{UserId: user.Id, PlanId: vipPlan.Id, Money: 20, TradeNo: "SUBCANCEL1", PaymentMethod: "alipay_direct", PaymentProvider: PaymentProviderAlipay, Status: common.TopUpStatusPending, CreateTime: now}
+	require.NoError(t, DB.Create(pendingOrder).Error)
+	require.NoError(t, CancelUserPendingSubscriptionOrder("SUBCANCEL1", user.Id))
+	var cancelledReloaded SubscriptionOrder
+	require.NoError(t, DB.Where("trade_no = ?", "SUBCANCEL1").First(&cancelledReloaded).Error)
+	assert.Equal(t, common.TopUpStatusExpired, cancelledReloaded.Status)
+
+	// Stale non-direct-pay pending subscription orders are expired by sweeper.
+	staleOrder := &SubscriptionOrder{UserId: user.Id, PlanId: vipPlan.Id, Money: 20, TradeNo: "SUBSTALE1", PaymentMethod: "stripe", PaymentProvider: PaymentProviderStripe, Status: common.TopUpStatusPending, CreateTime: now - 7200}
+	require.NoError(t, DB.Create(staleOrder).Error)
+	staleCount, err := ExpireStaleNonDirectPaySubscriptionOrders(now - 3600)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), staleCount)
+	var staleReloaded SubscriptionOrder
+	require.NoError(t, DB.Where("trade_no = ?", "SUBSTALE1").First(&staleReloaded).Error)
+	assert.Equal(t, common.TopUpStatusExpired, staleReloaded.Status)
 }

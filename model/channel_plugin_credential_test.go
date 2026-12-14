@@ -545,3 +545,68 @@ func TestScheduledChannelDatabaseRowLock(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+func TestModelSecretsEncryptedAtRestAndHealthHidesManualDisabled(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.AutoMigrate(&TwoFA{}, &CustomOAuthProvider{}, &Ability{}))
+
+	prevSecret, prevConfigured := common.CryptoSecret, common.CryptoSecretConfigured
+	common.CryptoSecret = "test-at-rest-secret-value-012345"
+	common.CryptoSecretConfigured = true
+	t.Cleanup(func() {
+		common.CryptoSecret = prevSecret
+		common.CryptoSecretConfigured = prevConfigured
+	})
+
+	// 1. Channel.Key is encrypted in DB, decrypted on read, and supports UpdateChannelLocked CAS.
+	ch := Channel{Type: constant.ChannelTypeOpenAI, Name: "enc-channel", Key: "sk-plain-upstream-key", Status: common.ChannelStatusEnabled, Models: "gpt-4o", Group: "default"}
+	require.NoError(t, ch.Insert())
+	var rawChannelKey string
+	require.NoError(t, DB.Raw("SELECT `key` FROM channels WHERE id = ?", ch.Id).Scan(&rawChannelKey).Error)
+	assert.NotEqual(t, "sk-plain-upstream-key", rawChannelKey)
+	assert.Contains(t, rawChannelKey, "enc:v1:")
+
+	loadedCh, err := GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-plain-upstream-key", loadedCh.Key)
+
+	_, err = UpdateChannelLocked(ch.Id, func(c *Channel) error {
+		c.Key = "sk-rotated-upstream-key"
+		return nil
+	})
+	require.NoError(t, err)
+	reloadedCh, err := GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-rotated-upstream-key", reloadedCh.Key)
+	require.NoError(t, DB.Raw("SELECT `key` FROM channels WHERE id = ?", ch.Id).Scan(&rawChannelKey).Error)
+	assert.Contains(t, rawChannelKey, "enc:v1:")
+
+	// 2. TwoFA.Secret and CustomOAuthProvider.ClientSecret are encrypted at rest.
+	tfa := TwoFA{UserId: 88801, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}
+	require.NoError(t, DB.Create(&tfa).Error)
+	var rawTwoFA string
+	require.NoError(t, DB.Raw("SELECT secret FROM two_fas WHERE id = ?", tfa.Id).Scan(&rawTwoFA).Error)
+	assert.Contains(t, rawTwoFA, "enc:v1:")
+	var loadedTwoFA TwoFA
+	require.NoError(t, DB.First(&loadedTwoFA, tfa.Id).Error)
+	assert.Equal(t, "JBSWY3DPEHPK3PXP", loadedTwoFA.Secret)
+
+	provider := CustomOAuthProvider{Name: "CorpSSO", Slug: "corp-sso", ClientId: "cid", ClientSecret: "oauth-super-secret", AuthorizationEndpoint: "https://idp.example/auth", TokenEndpoint: "https://idp.example/token", UserInfoEndpoint: "https://idp.example/me"}
+	require.NoError(t, DB.Create(&provider).Error)
+	var rawOAuthSecret string
+	require.NoError(t, DB.Raw("SELECT client_secret FROM custom_oauth_providers WHERE id = ?", provider.Id).Scan(&rawOAuthSecret).Error)
+	assert.Contains(t, rawOAuthSecret, "enc:v1:")
+	var loadedProvider CustomOAuthProvider
+	require.NoError(t, DB.First(&loadedProvider, provider.Id).Error)
+	assert.Equal(t, "oauth-super-secret", loadedProvider.ClientSecret)
+
+	// 3. Channel health excludes manually disabled channels.
+	disabledCh := Channel{Type: constant.ChannelTypeOpenAI, Name: "manual-off", Key: "sk-off", Status: common.ChannelStatusManuallyDisabled, Models: "gpt-4o", Group: "default"}
+	require.NoError(t, disabledCh.Insert())
+	ResetHealthCaches()
+	items, err := GetChannelHealthForGroup("default", 0)
+	require.NoError(t, err)
+	for _, item := range items {
+		assert.NotEqual(t, disabledCh.Id, item.Id, "manually disabled channels must not appear in public health monitor")
+	}
+}

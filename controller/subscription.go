@@ -160,10 +160,11 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 		common.ApiErrorT(c, "Price cannot exceed 9999")
 		return
 	}
+	req.Plan.Currency = normalizeSubscriptionPlanCurrency(req.Plan.Currency)
 	if req.Plan.Currency == "" {
-		req.Plan.Currency = "USD"
+		common.ApiErrorT(c, "Unsupported subscription currency")
+		return
 	}
-	req.Plan.Currency = "USD"
 	if req.Plan.AllowBalancePay == nil {
 		req.Plan.AllowBalancePay = common.GetPointer(true)
 	}
@@ -216,6 +217,20 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 	common.ApiSuccess(c, req.Plan)
 }
 
+func normalizeSubscriptionPlanCurrency(raw string) string {
+	currency := strings.ToUpper(strings.TrimSpace(raw))
+	if currency == "" {
+		if operation_setting.IsCNYDisplay() {
+			return "CNY"
+		}
+		return "USD"
+	}
+	if currency == "CNY" || currency == "USD" {
+		return currency
+	}
+	return ""
+}
+
 func validateSubscriptionPlanDuration(unit string, customSeconds int64) error {
 	switch unit {
 	case model.SubscriptionDurationYear,
@@ -261,10 +276,11 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 		return
 	}
 	req.Plan.Id = id
+	req.Plan.Currency = normalizeSubscriptionPlanCurrency(req.Plan.Currency)
 	if req.Plan.Currency == "" {
-		req.Plan.Currency = "USD"
+		common.ApiErrorT(c, "Unsupported subscription currency")
+		return
 	}
-	req.Plan.Currency = "USD"
 	if req.Plan.DurationUnit == "" {
 		req.Plan.DurationUnit = model.SubscriptionDurationMonth
 	}

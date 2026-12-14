@@ -113,8 +113,10 @@ test('columns passed by a page render outside demo mode and keep # links as nati
       'Acme Gateway · Unthrottled AI API gateway powering Codex and AI development.'
     )
   ).toBeVisible()
-  expect(screen.queryByText('沪ICP备2026000001号')).not.toBeInTheDocument()
-  expect(screen.queryByText('Operator Entity Ltd.')).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('link', { name: '沪ICP备2026000001号' })
+  ).toHaveAttribute('href', 'https://beian.miit.gov.cn/')
+  expect(screen.getByText('Operator Entity Ltd.')).toBeVisible()
   expect(screen.getByRole('link', { name: 'Model List' })).toHaveAttribute(
     'href',
     '/pricing'

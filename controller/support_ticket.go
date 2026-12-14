@@ -81,6 +81,10 @@ func CreateSupportTicket(c *gin.Context) {
 	if category == "" {
 		category = "general"
 	}
+	if !model.IsValidTicketCategory(category) {
+		common.ApiErrorT(c, "Invalid ticket category")
+		return
+	}
 
 	ticket := &model.SupportTicket{
 		UserId:   c.GetInt("id"),
@@ -103,8 +107,12 @@ func CreateSupportTicket(c *gin.Context) {
 // ListSupportTickets returns the caller's tickets.
 func ListSupportTickets(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
+	keyword := strings.TrimSpace(c.Query("keyword"))
+	if len([]rune(keyword)) > 100 {
+		keyword = string([]rune(keyword)[:100])
+	}
 	filter := model.SupportTicketFilter{
-		Keyword:  strings.TrimSpace(c.Query("keyword")),
+		Keyword:  keyword,
 		Category: strings.TrimSpace(c.Query("category")),
 		Status:   strings.TrimSpace(c.Query("status")),
 	}
@@ -148,7 +156,9 @@ func GetSupportTicket(c *gin.Context) {
 			return
 		}
 	}
-	messages, err := model.ListSupportTicketMessages(ticketId)
+	offset, _ := strconv.Atoi(c.Query("offset"))
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	messages, err := model.ListSupportTicketMessagesPaginated(ticketId, offset, limit)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -234,8 +244,12 @@ func CloseSupportTicket(c *gin.Context) {
 // ListAllSupportTickets returns every ticket for operators.
 func ListAllSupportTickets(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
+	keyword := strings.TrimSpace(c.Query("keyword"))
+	if len([]rune(keyword)) > 100 {
+		keyword = string([]rune(keyword)[:100])
+	}
 	filter := model.SupportTicketFilter{
-		Keyword:  strings.TrimSpace(c.Query("keyword")),
+		Keyword:  keyword,
 		Category: strings.TrimSpace(c.Query("category")),
 		Status:   strings.TrimSpace(c.Query("status")),
 	}

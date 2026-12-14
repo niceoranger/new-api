@@ -298,6 +298,10 @@ func GetHomePageContent(c *gin.Context) {
 	serveRevalidatedJSON(c, homePageContent)
 }
 
+// VerificationResendCooldown limits how often a verification or password reset
+// email can be dispatched to the same recipient address.
+var VerificationResendCooldown = 60 * time.Second
+
 func SendEmailVerification(c *gin.Context) {
 	email, err := service.ValidateAccountEmail(c.Query("email"))
 	if err != nil {
@@ -307,6 +311,10 @@ func SendEmailVerification(c *gin.Context) {
 
 	if model.IsEmailAlreadyTaken(email) {
 		common.ApiErrorT(c, "Email address is already in use")
+		return
+	}
+	if !common.AcquireVerificationCooldown(email, common.EmailVerificationPurpose, VerificationResendCooldown) {
+		common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Too many requests, please try again later"))
 		return
 	}
 	code := common.GenerateVerificationCode(6)
@@ -323,6 +331,8 @@ func SendEmailVerification(c *gin.Context) {
 		i18n.T(c, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
 	err = common.SendEmail(subject, email, content)
 	if err != nil {
+		common.ConsumeCodeWithKey(email, code, common.EmailVerificationPurpose)
+		common.ReleaseVerificationCooldown(email, common.EmailVerificationPurpose)
 		common.ApiError(c, err)
 		return
 	}
@@ -364,6 +374,10 @@ func SendPasswordResetEmail(c *gin.Context) {
 		return
 	}
 	storedEmail := model.NormalizeEmail(user.Email)
+	if !common.AcquireVerificationCooldown(storedEmail, common.PasswordResetPurpose, VerificationResendCooldown) {
+		common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Too many requests, please try again later"))
+		return
+	}
 	code := common.GenerateVerificationCode(0)
 	common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
 	link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", system_setting.ServerAddress, url.QueryEscape(storedEmail), url.QueryEscape(code))
@@ -387,6 +401,7 @@ func SendPasswordResetEmail(c *gin.Context) {
 	if err != nil {
 		// A newer delivery may already have replaced this code.
 		common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+		common.ReleaseVerificationCooldown(storedEmail, common.PasswordResetPurpose)
 		logger.LogError(c.Request.Context(), common.LogText("failed to send password reset email to %s: %s", storedEmail, err.Error()))
 		common.ApiErrorT(c, "Failed to send reset email")
 		return
@@ -418,6 +433,8 @@ func ResetPassword(c *gin.Context) {
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return
 	}
+	common.ReleaseVerificationCooldown(req.Email, common.PasswordResetPurpose)
+	targetUser, _ := model.GetUniqueUserByEmail(req.Email)
 	password := common.GenerateVerificationCode(16)
 	err = model.ResetUserPasswordByEmail(req.Email, password)
 	if err != nil {
@@ -427,6 +444,17 @@ func ResetPassword(c *gin.Context) {
 		}
 		common.ApiError(c, err)
 		return
+	}
+	if targetUser != nil {
+		notificationFailed := service.NotifyAccountSecurityChange(
+			service.AccountMailLanguage(c, targetUser.Id),
+			strings.TrimSpace(targetUser.Email),
+			i18n.MsgSecurityEventPasswordUpdated,
+		) != nil
+		recordUserSecurityAudit(c, targetUser.Id, "user.password_reset", map[string]any{
+			"success":             true,
+			"notification_failed": notificationFailed,
+		})
 	}
 	setAuthNoStore(c)
 	c.JSON(http.StatusOK, gin.H{

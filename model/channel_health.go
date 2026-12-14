@@ -23,10 +23,12 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -49,6 +51,8 @@ var (
 	channelHealthCache   = map[string]cachedChannelHealth{}
 	modelHealthCache     = map[int]cachedModelHealth{}
 	healthCacheLastSweep time.Time
+	channelHealthFlight  singleflight.Group
+	modelHealthFlight    singleflight.Group
 )
 
 // ResetHealthCaches clears in-memory health aggregation caches (primarily for tests).
@@ -115,93 +119,114 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 	}
 	healthCacheMu.RUnlock()
 
-	var channelIds []int
-	if err := DB.Model(&Ability{}).
-		Where(commonGroupCol+" = ?", group).
-		Distinct("channel_id").
-		Pluck("channel_id", &channelIds).Error; err != nil {
-		return nil, err
-	}
-	if len(channelIds) == 0 {
+	raw, err, _ := channelHealthFlight.Do(group, func() (any, error) {
+		now := time.Now()
+		healthCacheMu.RLock()
+		if entry, ok := channelHealthCache[group]; ok && now.Before(entry.expiresAt) {
+			items := slices.Clone(entry.items)
+			healthCacheMu.RUnlock()
+			return items, nil
+		}
+		healthCacheMu.RUnlock()
+
+		var channelIds []int
+		if err := DB.Model(&Ability{}).
+			Where(commonGroupCol+" = ?", group).
+			Distinct("channel_id").
+			Pluck("channel_id", &channelIds).Error; err != nil {
+			return nil, err
+		}
+		if len(channelIds) == 0 {
+			healthCacheMu.Lock()
+			channelHealthCache[group] = cachedChannelHealth{
+				expiresAt: now.Add(channelHealthCacheTTL),
+				items:     []ChannelHealth{},
+			}
+			sweepHealthCachesLocked(now)
+			healthCacheMu.Unlock()
+			return []ChannelHealth{}, nil
+		}
+
+		// Exclude manually disabled (maintenance/decommissioned) channels from
+		// user-facing status views so internal channel maintenance is not leaked.
+		var channels []Channel
+		if err := DB.
+			Select("id", "status", "response_time", "test_time").
+			Where("id IN ? AND status <> ?", channelIds, common.ChannelStatusManuallyDisabled).
+			Order("id asc").
+			Find(&channels).Error; err != nil {
+			return nil, err
+		}
+		if len(channels) == 0 {
+			healthCacheMu.Lock()
+			channelHealthCache[group] = cachedChannelHealth{
+				expiresAt: now.Add(channelHealthCacheTTL),
+				items:     []ChannelHealth{},
+			}
+			sweepHealthCachesLocked(now)
+			healthCacheMu.Unlock()
+			return []ChannelHealth{}, nil
+		}
+		visibleIds := make([]int, 0, len(channels))
+		for _, ch := range channels {
+			visibleIds = append(visibleIds, ch.Id)
+		}
+
+		since := now.Add(-window).Unix()
+		type aggregate struct {
+			ChannelId int
+			Requests  int64
+			Successes int64
+		}
+		var aggregates []aggregate
+		if err := LOG_DB.Model(&Log{}).
+			Select("channel_id, COUNT(*) AS requests, SUM(CASE WHEN type = ? THEN 1 ELSE 0 END) AS successes", LogTypeConsume).
+			Where("channel_id IN ?", visibleIds).
+			Where("created_at >= ?", since).
+			Where("type IN ?", []int{LogTypeConsume, LogTypeError}).
+			Group("channel_id").
+			Scan(&aggregates).Error; err != nil {
+			return nil, err
+		}
+
+		byChannel := make(map[int]aggregate, len(aggregates))
+		for _, row := range aggregates {
+			byChannel[row.ChannelId] = row
+		}
+
+		health := make([]ChannelHealth, 0, len(channels))
+		for _, channel := range channels {
+			row := byChannel[channel.Id]
+			var successRate *float64
+			if row.Requests > 0 {
+				rate := (float64(row.Successes) / float64(row.Requests)) * 100
+				successRate = &rate
+			}
+			health = append(health, ChannelHealth{
+				Id:           channel.Id,
+				Name:         fmt.Sprintf("Channel #%d", channel.Id),
+				Status:       channel.Status,
+				ResponseTime: channel.ResponseTime,
+				TestTime:     channel.TestTime,
+				SuccessRate:  successRate,
+				Requests:     row.Requests,
+				Successes:    row.Successes,
+			})
+		}
+
 		healthCacheMu.Lock()
 		channelHealthCache[group] = cachedChannelHealth{
 			expiresAt: now.Add(channelHealthCacheTTL),
-			items:     []ChannelHealth{},
+			items:     slices.Clone(health),
 		}
 		sweepHealthCachesLocked(now)
 		healthCacheMu.Unlock()
-		return []ChannelHealth{}, nil
-	}
-
-	var channels []Channel
-	if err := DB.
-		Select("id", "status", "response_time", "test_time").
-		Where("id IN ?", channelIds).
-		Order("id asc").
-		Find(&channels).Error; err != nil {
+		return health, nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	if len(channels) == 0 {
-		healthCacheMu.Lock()
-		channelHealthCache[group] = cachedChannelHealth{
-			expiresAt: now.Add(channelHealthCacheTTL),
-			items:     []ChannelHealth{},
-		}
-		sweepHealthCachesLocked(now)
-		healthCacheMu.Unlock()
-		return []ChannelHealth{}, nil
-	}
-
-	since := now.Add(-window).Unix()
-	type aggregate struct {
-		ChannelId int
-		Requests  int64
-		Successes int64
-	}
-	var aggregates []aggregate
-	if err := LOG_DB.Model(&Log{}).
-		Select("channel_id, COUNT(*) AS requests, SUM(CASE WHEN type = ? THEN 1 ELSE 0 END) AS successes", LogTypeConsume).
-		Where("channel_id IN ?", channelIds).
-		Where("created_at >= ?", since).
-		Where("type IN ?", []int{LogTypeConsume, LogTypeError}).
-		Group("channel_id").
-		Scan(&aggregates).Error; err != nil {
-		return nil, err
-	}
-
-	byChannel := make(map[int]aggregate, len(aggregates))
-	for _, row := range aggregates {
-		byChannel[row.ChannelId] = row
-	}
-
-	health := make([]ChannelHealth, 0, len(channels))
-	for _, channel := range channels {
-		row := byChannel[channel.Id]
-		var successRate *float64
-		if row.Requests > 0 {
-			rate := (float64(row.Successes) / float64(row.Requests)) * 100
-			successRate = &rate
-		}
-		health = append(health, ChannelHealth{
-			Id:           channel.Id,
-			Name:         fmt.Sprintf("Channel #%d", channel.Id),
-			Status:       channel.Status,
-			ResponseTime: channel.ResponseTime,
-			TestTime:     channel.TestTime,
-			SuccessRate:  successRate,
-			Requests:     row.Requests,
-			Successes:    row.Successes,
-		})
-	}
-
-	healthCacheMu.Lock()
-	channelHealthCache[group] = cachedChannelHealth{
-		expiresAt: now.Add(channelHealthCacheTTL),
-		items:     slices.Clone(health),
-	}
-	sweepHealthCachesLocked(now)
-	healthCacheMu.Unlock()
-	return health, nil
+	return slices.Clone(raw.([]ChannelHealth)), nil
 }
 
 // ModelHealth is the per-model health derived from the user's own traffic.
@@ -224,58 +249,73 @@ func GetUserModelHealth(userId int, window time.Duration) ([]ModelHealth, error)
 	}
 	healthCacheMu.RUnlock()
 
-	since := now.Add(-window).Unix()
-	type row struct {
-		ModelName         string
-		Requests          int64
-		Successes         int64
-		AvgLatencySeconds float64
-	}
-	var rows []row
-	selectClause := "model_name, COUNT(*) AS requests, SUM(CASE WHEN type = ? THEN 1 ELSE 0 END) AS successes, COALESCE(AVG(CASE WHEN type = ? THEN use_time ELSE NULL END), 0) AS avg_latency_seconds"
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		// ClickHouse AVG over an all-filtered group returns NaN rather than NULL.
-		selectClause = "model_name, COUNT(*) AS requests, SUM(CASE WHEN type = ? THEN 1 ELSE 0 END) AS successes, if(isNaN(avgIf(use_time, type = ?)), 0, avgIf(use_time, type = ?)) AS avg_latency_seconds"
-	}
-	query := LOG_DB.Model(&Log{})
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		query = query.Select(selectClause, LogTypeConsume, LogTypeConsume, LogTypeConsume)
-	} else {
-		query = query.Select(selectClause, LogTypeConsume, LogTypeConsume)
-	}
-	err := query.
-		Where("user_id = ?", userId).
-		Where("model_name != ?", "").
-		Where("created_at >= ?", since).
-		Where("type IN ?", []int{LogTypeConsume, LogTypeError}).
-		Group("model_name").
-		Order("requests desc").
-		Limit(50).
-		Scan(&rows).Error
+	raw, err, _ := modelHealthFlight.Do(strconv.Itoa(userId), func() (any, error) {
+		now := time.Now()
+		healthCacheMu.RLock()
+		if entry, ok := modelHealthCache[userId]; ok && now.Before(entry.expiresAt) {
+			items := slices.Clone(entry.items)
+			healthCacheMu.RUnlock()
+			return items, nil
+		}
+		healthCacheMu.RUnlock()
+
+		since := now.Add(-window).Unix()
+		type row struct {
+			ModelName         string
+			Requests          int64
+			Successes         int64
+			AvgLatencySeconds float64
+		}
+		var rows []row
+		selectClause := "model_name, COUNT(*) AS requests, SUM(CASE WHEN type = ? THEN 1 ELSE 0 END) AS successes, COALESCE(AVG(CASE WHEN type = ? THEN use_time ELSE NULL END), 0) AS avg_latency_seconds"
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			// ClickHouse AVG over an all-filtered group returns NaN rather than NULL.
+			selectClause = "model_name, COUNT(*) AS requests, SUM(CASE WHEN type = ? THEN 1 ELSE 0 END) AS successes, if(isNaN(avgIf(use_time, type = ?)), 0, avgIf(use_time, type = ?)) AS avg_latency_seconds"
+		}
+		query := LOG_DB.Model(&Log{})
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			query = query.Select(selectClause, LogTypeConsume, LogTypeConsume, LogTypeConsume)
+		} else {
+			query = query.Select(selectClause, LogTypeConsume, LogTypeConsume)
+		}
+		err := query.
+			Where("user_id = ?", userId).
+			Where("model_name != ?", "").
+			Where("created_at >= ?", since).
+			Where("type IN ?", []int{LogTypeConsume, LogTypeError}).
+			Group("model_name").
+			Order("requests desc").
+			Limit(50).
+			Scan(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		out := make([]ModelHealth, 0, len(rows))
+		for _, r := range rows {
+			avgSec := r.AvgLatencySeconds
+			if math.IsNaN(avgSec) || math.IsInf(avgSec, 0) || avgSec < 0 {
+				avgSec = 0
+			}
+			out = append(out, ModelHealth{
+				ModelName:         r.ModelName,
+				Requests:          r.Requests,
+				Successes:         r.Successes,
+				AvgLatencySeconds: avgSec,
+				AvgLatencyMs:      avgSec * 1000,
+			})
+		}
+
+		healthCacheMu.Lock()
+		modelHealthCache[userId] = cachedModelHealth{
+			expiresAt: now.Add(modelHealthCacheTTL),
+			items:     slices.Clone(out),
+		}
+		sweepHealthCachesLocked(now)
+		healthCacheMu.Unlock()
+		return out, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ModelHealth, 0, len(rows))
-	for _, r := range rows {
-		avgSec := r.AvgLatencySeconds
-		if math.IsNaN(avgSec) || math.IsInf(avgSec, 0) || avgSec < 0 {
-			avgSec = 0
-		}
-		out = append(out, ModelHealth{
-			ModelName:         r.ModelName,
-			Requests:          r.Requests,
-			Successes:         r.Successes,
-			AvgLatencySeconds: avgSec,
-			AvgLatencyMs:      avgSec * 1000,
-		})
-	}
-
-	healthCacheMu.Lock()
-	modelHealthCache[userId] = cachedModelHealth{
-		expiresAt: now.Add(modelHealthCacheTTL),
-		items:     slices.Clone(out),
-	}
-	sweepHealthCachesLocked(now)
-	healthCacheMu.Unlock()
-	return out, nil
+	return slices.Clone(raw.([]ModelHealth)), nil
 }

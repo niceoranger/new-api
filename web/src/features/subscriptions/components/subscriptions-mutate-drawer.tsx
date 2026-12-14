@@ -76,6 +76,7 @@ import {
 import { getDurationUnitOptions, getResetPeriodOptions } from '../constants'
 import {
   getPlanFormSchema,
+  getDefaultPlanCurrency,
   PLAN_FORM_DEFAULTS,
   planToFormValues,
   formValuesToPlanPayload,
@@ -119,7 +120,10 @@ export function SubscriptionsMutateDrawer({
       if (currentRow?.plan) {
         form.reset(planToFormValues(currentRow.plan))
       } else {
-        form.reset(PLAN_FORM_DEFAULTS)
+        form.reset({
+          ...PLAN_FORM_DEFAULTS,
+          currency: getDefaultPlanCurrency(),
+        })
       }
       getGroups()
         .then((res) => {
@@ -331,7 +335,7 @@ export function SubscriptionsMutateDrawer({
                 )}
               />
 
-              <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
+              <div className='grid grid-cols-1 gap-3 sm:grid-cols-3'>
                 <FormField
                   control={form.control}
                   name='price_amount'
@@ -356,6 +360,37 @@ export function SubscriptionsMutateDrawer({
                           'Amount the user pays to purchase this plan; the actual currency depends on the payment gateway.'
                         )}
                       </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name='currency'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Currency')}</FormLabel>
+                      <Select
+                        value={field.value}
+                        onValueChange={(val) => {
+                          if (val === 'CNY' || val === 'USD') {
+                            field.onChange(val)
+                          }
+                        }}
+                      >
+                        <FormControl>
+                          <SelectTrigger className='w-full'>
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectGroup>
+                            <SelectItem value='CNY'>CNY (¥)</SelectItem>
+                            <SelectItem value='USD'>USD ($)</SelectItem>
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
                       <FormMessage />
                     </FormItem>
                   )}

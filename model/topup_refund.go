@@ -127,7 +127,7 @@ func applyGatewayRefund(tradeNo, expectedProvider, refundNo string, refundMoney 
 		// with invoice requests and operator refunds.
 		if ownerHint.UserId > 0 {
 			var lockUser User
-			if err := lockForUpdate(tx).Select("id").Where("id = ?", ownerHint.UserId).First(&lockUser).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			if err := lockForUpdate(tx).Unscoped().Select("id").Where("id = ?", ownerHint.UserId).First(&lockUser).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
 		}
@@ -153,7 +153,7 @@ func applyGatewayRefund(tradeNo, expectedProvider, refundNo string, refundMoney 
 			result.AlreadyRefunded = true
 			return nil
 		}
-		isPending := topUp.Status == common.TopUpStatusPending
+		isPending := topUp.Status == common.TopUpStatusPending || topUp.Status == common.TopUpStatusExpired
 		if !isPending && topUp.Status != common.TopUpStatusSuccess {
 			return ErrTopUpStatusInvalid
 		}
@@ -223,34 +223,65 @@ func applyGatewayRefund(tradeNo, expectedProvider, refundNo string, refundMoney 
 		if quotaErr != nil {
 			return quotaErr
 		}
+		fullRefund := !alreadyRefunded.Add(appliedMoney).Round(2).LessThan(orderMoney)
 		remainingQuota := max(creditedQuota-alreadyDeducted-alreadyShortfall, 0)
 		quotaToDeduct := 0
 		if remainingQuota > 0 && orderMoney.IsPositive() {
-			// Proportional clawback; the strict wallet conversion saturates and
-			// rejects values outside the JavaScript-safe range.
-			proportional := decimal.NewFromInt(int64(creditedQuota)).
-				Mul(appliedMoney).
-				Div(orderMoney)
-			converted, err := common.WalletQuotaFromDecimalStrict(proportional)
-			if err != nil {
-				return ErrInvalidTopUpQuota
-			}
-			if converted > 0 {
-				quotaToDeduct = min(converted, remainingQuota)
+			if fullRefund {
+				// Final refund consumes all remaining quota so N partial refunds summing
+				// to 100% of orderMoney never leak residual rounding units.
+				quotaToDeduct = remainingQuota
+			} else {
+				// Proportional clawback; the strict wallet conversion saturates and
+				// rejects values outside the JavaScript-safe range.
+				proportional := decimal.NewFromInt(int64(creditedQuota)).
+					Mul(appliedMoney).
+					Div(orderMoney)
+				converted, err := common.WalletQuotaFromDecimalStrict(proportional)
+				if err != nil {
+					return ErrInvalidTopUpQuota
+				}
+				if converted > 0 {
+					quotaToDeduct = min(converted, remainingQuota)
+				}
 			}
 		}
 
 		if quotaToDeduct > 0 {
 			var user User
-			if err := lockForUpdate(tx).Select("id", "quota").Where("id = ?", topUp.UserId).First(&user).Error; err != nil {
-				return err
+			userErr := lockForUpdate(tx).Unscoped().Select("id", "quota", "deleted_at").Where("id = ?", topUp.UserId).First(&user).Error
+			if userErr != nil && !errors.Is(userErr, gorm.ErrRecordNotFound) {
+				return userErr
 			}
-			deducted := min(max(user.Quota, 0), quotaToDeduct)
-			if deducted > 0 {
-				if err := tx.Model(&User{}).
-					Where("id = ? AND quota >= ?", user.Id, deducted).
-					Update("quota", gorm.Expr("quota - ?", deducted)).Error; err != nil {
-					return err
+			deducted := 0
+			if userErr == nil && !user.DeletedAt.Valid {
+				deducted = min(max(user.Quota, 0), quotaToDeduct)
+				if deducted > 0 {
+					res := tx.Model(&User{}).
+						Where("id = ? AND quota >= ?", user.Id, deducted).
+						Update("quota", gorm.Expr("quota - ?", deducted))
+					if res.Error != nil {
+						return res.Error
+					}
+					if res.RowsAffected == 0 {
+						var fresh User
+						if err := tx.Select("id", "quota").Where("id = ?", user.Id).First(&fresh).Error; err != nil {
+							deducted = 0
+						} else {
+							deducted = min(max(fresh.Quota, 0), quotaToDeduct)
+							if deducted > 0 {
+								retryRes := tx.Model(&User{}).
+									Where("id = ? AND quota >= ?", user.Id, deducted).
+									Update("quota", gorm.Expr("quota - ?", deducted))
+								if retryRes.Error != nil {
+									return retryRes.Error
+								}
+								if retryRes.RowsAffected == 0 {
+									deducted = 0
+								}
+							}
+						}
+					}
 				}
 			}
 			result.Deducted = deducted
@@ -262,7 +293,7 @@ func applyGatewayRefund(tradeNo, expectedProvider, refundNo string, refundMoney 
 			return err
 		}
 
-		if !alreadyRefunded.Add(appliedMoney).Round(2).LessThan(orderMoney) {
+		if fullRefund {
 			topUp.Status = common.TopUpStatusRefunded
 			topUp.RefundTime = common.GetTimestamp()
 			topUp.RefundReason = reason
@@ -320,7 +351,7 @@ func ApplyGatewaySubscriptionRefund(tradeNo, expectedProvider, refundNo string, 
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		if ownerHint.UserId > 0 {
 			var lockUser User
-			if err := lockForUpdate(tx).Select("id").Where("id = ?", ownerHint.UserId).First(&lockUser).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			if err := lockForUpdate(tx).Unscoped().Select("id").Where("id = ?", ownerHint.UserId).First(&lockUser).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
 		}
@@ -342,7 +373,7 @@ func ApplyGatewaySubscriptionRefund(tradeNo, expectedProvider, refundNo string, 
 			result.AlreadyRefunded = true
 			return nil
 		}
-		isPending := order.Status == common.TopUpStatusPending
+		isPending := order.Status == common.TopUpStatusPending || order.Status == common.TopUpStatusExpired
 		if !isPending && order.Status != common.TopUpStatusSuccess {
 			return ErrSubscriptionOrderStatusInvalid
 		}

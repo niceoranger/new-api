@@ -49,6 +49,7 @@ services:
     image: ${NEW_API_IMAGE:-new-api:local}
     container_name: new-api
     restart: always
+    mem_limit: ${NEW_API_MEM_LIMIT:-4g}
     logging: *default-logging
     stop_grace_period: 130s
     command: --log-dir /app/logs
@@ -77,12 +78,15 @@ services:
       - SQL_MAX_OPEN_CONNS=${SQL_MAX_OPEN_CONNS:-60}
       - SQL_MAX_IDLE_CONNS=${SQL_MAX_IDLE_CONNS:-20}
       - SHUTDOWN_TIMEOUT_SECONDS=${SHUTDOWN_TIMEOUT_SECONDS:-120}
-      - LOG_RETENTION_DAYS=${LOG_RETENTION_DAYS:-14}
+      - LOG_RETENTION_DAYS=${LOG_RETENTION_DAYS:-185}
+      - LOG_CLEANUP_MIN_RETENTION_DAYS=${LOG_CLEANUP_MIN_RETENTION_DAYS:-185}
       - TZ=Asia/Shanghai
       - ERROR_LOG_ENABLED=true # 是否启用错误日志记录 (Whether to enable error log recording)
       - BATCH_UPDATE_ENABLED=${BATCH_UPDATE_ENABLED:-false}  # 商用默认关闭内存缓冲，避免崩溃或缓存淘汰导致扣费丢失/额度复活 (Disabled by default for billing durability)
       - NODE_NAME=${NODE_NAME:-gateway-node-1}  # 节点名称，多节点部署时必须各自唯一 (Node name used in audit logs; must be unique per instance)
-#      - DEFAULT_LANGUAGE=zh-CN  # 默认语言：日志输出，以及对方没有指定语言时返回的提示、邮件和通知；可选 en、zh-CN、zh-TW，不设置为 en (Default language of logs and of messages, emails and notifications when the reader states none: en, zh-CN or zh-TW; en if unset)
+      - DEFAULT_LANGUAGE=${DEFAULT_LANGUAGE:-zh-CN}  # 默认语言：日志输出，以及对方没有指定语言时返回的提示、邮件和通知；可选 en、zh-CN、zh-TW
+      - PLAYGROUND_RATE_LIMIT=${PLAYGROUND_RATE_LIMIT:-30}
+      - PLAYGROUND_RATE_LIMIT_DURATION=${PLAYGROUND_RATE_LIMIT_DURATION:-60}
 #      - STREAMING_TIMEOUT=300  # 流模式无响应超时时间，单位秒，默认300秒，如果出现空补全可以尝试改为更大值 (Streaming timeout in seconds, default is 300s. Increase if experiencing empty completions)
 #      - RELAY_IDLE_CONN_TIMEOUT=90  # Relay HTTP 客户端空闲连接超时时间，单位秒，默认跟随 Go 标准库，设置为0表示不限制 (Relay HTTP client idle keep-alive timeout in seconds, defaults to Go standard library; set 0 to disable)
       # Console origin and proxy trust. The defaults keep local HTTP development
@@ -132,6 +136,7 @@ services:
     profiles: ["https"]
     container_name: caddy
     restart: always
+    mem_limit: ${CADDY_MEM_LIMIT:-512m}
     logging: *default-logging
     ports:
       - "80:80"
@@ -161,6 +166,7 @@ services:
     image: redis:7-alpine
     container_name: redis
     restart: always
+    mem_limit: ${REDIS_MEM_LIMIT:-1g}
     logging: *default-logging
     command:
       - redis-server
@@ -188,6 +194,7 @@ services:
     image: postgres:15
     container_name: postgres
     restart: always
+    mem_limit: ${POSTGRES_MEM_LIMIT:-4g}
     logging: *default-logging
     environment:
       POSTGRES_USER: root

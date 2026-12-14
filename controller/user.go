@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/QuantumNous/new-api/constant"
 
@@ -285,6 +286,11 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
+	legalDocsPublished := system_setting.HasPublishedLegalDocs()
+	if legalDocsPublished && !user.LegalConsentAgreed {
+		common.ApiErrorT(c, "Please agree to the User Agreement, Privacy Policy, and Refund Policy")
+		return
+	}
 	if common.EmailVerificationEnabled {
 		if user.Email == "" || user.VerificationCode == "" {
 			common.ApiErrorT(c, "Email verification is enabled, please enter email address and verification code")
@@ -347,6 +353,15 @@ func Register(c *gin.Context) {
 	if err := model.DB.Where("username = ?", cleanUser.Username).First(&insertedUser).Error; err != nil {
 		common.ApiErrorT(c, "User registration failed or user ID retrieval failed")
 		return
+	}
+	if legalDocsPublished {
+		recordUserSecurityAudit(c, insertedUser.Id, "user.legal_consent", map[string]any{
+			"success":        true,
+			"user_agreement": true,
+			"privacy_policy": true,
+			"refund_policy":  true,
+			"agreed_at":      common.GetTimestamp(),
+		})
 	}
 	// 生成默认令牌
 	if constant.GenerateDefaultToken {
@@ -1481,7 +1496,9 @@ func UpdateUserSetting(c *gin.Context) {
 	settings := user.GetSetting()
 	settings.NotifyType = req.QuotaWarningType
 	settings.QuotaWarningThreshold = req.QuotaWarningThreshold
-	settings.AcceptUnsetRatioModel = req.AcceptUnsetModelRatioModel
+	if user.Role >= common.RoleAdminUser {
+		settings.AcceptUnsetRatioModel = req.AcceptUnsetModelRatioModel
+	}
 	settings.RecordIpLog = req.RecordIpLog
 	if req.QuotaWarningEnabled != nil {
 		settings.QuotaWarningEnabled = req.QuotaWarningEnabled

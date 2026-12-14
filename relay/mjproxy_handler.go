@@ -512,10 +512,8 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		//}
 	}
 
-	if midjRequest.Action == constant.MjActionInPaint || midjRequest.Action == constant.MjActionCustomZoom {
-		consumeQuota = false
-	}
-
+	// Pricing for MjActionInPaint and MjActionCustomZoom comes from model price
+	// settings rather than a hardcoded free bypass so operators can price them.
 	//baseURL := common.ChannelBaseURLs[channelType]
 	requestURL := getMjRequestPath(c.Request.URL.String())
 
@@ -535,19 +533,23 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		}
 	}
 
-	userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
-	if err != nil {
-		return &dto.MidjourneyResponse{
-			Code:        4,
-			Description: err.Error(),
+	// Atomically reserve both wallet and token quota BEFORE dispatching upstream
+	// so concurrent Midjourney submits cannot overspend wallet or token limits.
+	mjPreConsumed := false
+	if consumeQuota && priceData.Quota > 0 {
+		relayInfo.ForcePreConsume = true
+		if preErr := service.PreConsumeBilling(c, priceData.Quota, relayInfo); preErr != nil {
+			return &dto.MidjourneyResponse{
+				Code:        4,
+				Description: "quota_not_enough",
+			}
 		}
-	}
-
-	if consumeQuota && userQuota-priceData.Quota < 0 {
-		return &dto.MidjourneyResponse{
-			Code:        4,
-			Description: "quota_not_enough",
-		}
+		mjPreConsumed = true
+		defer func() {
+			if mjPreConsumed && relayInfo.Billing != nil {
+				relayInfo.Billing.Refund(c)
+			}
+		}()
 	}
 
 	service.RequestPolicy(c).BeginAttempt(&model.Channel{Id: c.GetInt("channel_id")}, relayInfo.UsingGroup)
@@ -629,14 +631,31 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		midjourneyTask.Progress = "100%"
 		midjourneyTask.Status = "SUCCESS"
 	}
-	billingPrepared, billingErr := service.PrepareMidjourneyTaskBilling(
-		relayInfo,
-		midjourneyTask,
-		priceData.Quota,
-		consumeQuota && midjResponseWithStatus.StatusCode == http.StatusOK,
-	)
-	if billingErr != nil {
-		common.SysLog(common.LogText("error consuming Midjourney quota: %s", billingErr.Error()))
+	shouldCharge := consumeQuota && midjResponseWithStatus.StatusCode == http.StatusOK && priceData.Quota > 0
+	var billingPrepared bool
+	var billingErr error
+	if mjPreConsumed {
+		if shouldCharge {
+			midjourneyTask.Quota = priceData.Quota
+			midjourneyTask.BillingChannelId = midjourneyTask.ChannelId
+			if relayInfo.ChannelMeta != nil && relayInfo.ChannelId > 0 {
+				midjourneyTask.BillingChannelId = relayInfo.ChannelId
+			}
+			if !relayInfo.TokenUnlimited {
+				midjourneyTask.TokenId = relayInfo.TokenId
+			}
+			billingPrepared = true
+		}
+	} else {
+		billingPrepared, billingErr = service.PrepareMidjourneyTaskBilling(
+			relayInfo,
+			midjourneyTask,
+			priceData.Quota,
+			shouldCharge,
+		)
+		if billingErr != nil {
+			common.SysLog(common.LogText("error consuming Midjourney quota: %s", billingErr.Error()))
+		}
 	}
 	err = midjourneyTask.Insert()
 	if err != nil {
@@ -645,9 +664,21 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 			Description: "insert_midjourney_task_failed",
 		}
 	}
-	billingApplied, billingErr := service.SettleMidjourneyTaskBilling(relayInfo, midjourneyTask, billingPrepared)
-	if billingErr != nil {
-		common.SysLog(common.LogText("error settling Midjourney quota: %s", billingErr.Error()))
+	var billingApplied bool
+	if mjPreConsumed {
+		if billingPrepared {
+			mjPreConsumed = false
+			if settleErr := service.SettleBilling(c, relayInfo, midjourneyTask.Quota); settleErr != nil {
+				common.SysLog(common.LogText("error settling Midjourney quota: %s", settleErr.Error()))
+			} else {
+				billingApplied = true
+			}
+		}
+	} else {
+		billingApplied, billingErr = service.SettleMidjourneyTaskBilling(relayInfo, midjourneyTask, billingPrepared)
+		if billingErr != nil {
+			common.SysLog(common.LogText("error settling Midjourney quota: %s", billingErr.Error()))
+		}
 	}
 	if accepted {
 		service.MarkRequestPolicySuccess(c, nil)

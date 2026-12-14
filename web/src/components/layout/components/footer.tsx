@@ -140,25 +140,41 @@ function LegalLinks(props: { leadingSeparator?: boolean }) {
 // Renders optional regulatory filing identifiers (ICP / PSB) when configured.
 function RegulatoryFilings(props: { leadingSeparator?: boolean }) {
   const { status } = useStatus()
-  const filings = [
-    status?.icp_license?.trim(),
-    status?.psb_license?.trim(),
-  ].filter((value): value is string => Boolean(value))
+  const icp = status?.icp_license?.trim() ?? ''
+  const psb = status?.psb_license?.trim() ?? ''
+  const items: { key: string; label: string; href?: string }[] = []
+  if (icp) {
+    items.push({ key: 'icp', label: icp, href: 'https://beian.miit.gov.cn/' })
+  }
+  if (psb) {
+    items.push({ key: 'psb', label: psb })
+  }
 
-  if (filings.length === 0) {
+  if (items.length === 0) {
     return null
   }
 
   return (
     <>
-      {filings.map((filing, index) => (
-        <Fragment key={filing}>
+      {items.map((item, index) => (
+        <Fragment key={item.key}>
           {(props.leadingSeparator || index > 0) && (
             <span aria-hidden='true' className='text-muted-foreground/30'>
               ·
             </span>
           )}
-          <span>{filing}</span>
+          {item.href ? (
+            <a
+              href={item.href}
+              target='_blank'
+              rel='noopener noreferrer'
+              className='hover:text-foreground transition-colors duration-200'
+            >
+              {item.label}
+            </a>
+          ) : (
+            <span>{item.label}</span>
+          )}
         </Fragment>
       ))}
     </>
@@ -205,6 +221,7 @@ export function Footer(props: FooterProps) {
           { text: 'home.footer.aboutUs', href: '/about' },
           { text: 'User Agreement', href: '/user-agreement' },
           { text: 'Privacy Policy', href: '/privacy-policy' },
+          { text: 'Refund Policy', href: '/refund-policy' },
         ],
       },
     ],
@@ -269,6 +286,23 @@ export function Footer(props: FooterProps) {
                 &copy; {currentYear} {displayName}.{' '}
                 {props.copyright ?? t('footer.defaultCopyright')}
               </p>
+              <div className='text-muted-foreground/70 flex flex-wrap items-center gap-x-2 gap-y-1 pt-1'>
+                {status?.license_notice && (
+                  <span className='whitespace-pre-wrap'>
+                    {status.license_notice}
+                  </span>
+                )}
+                <RegulatoryFilings
+                  leadingSeparator={Boolean(status?.license_notice)}
+                />
+                <LegalLinks
+                  leadingSeparator={Boolean(
+                    status?.license_notice ||
+                      status?.icp_license?.trim() ||
+                      status?.psb_license?.trim()
+                  )}
+                />
+              </div>
             </div>
           </div>
 

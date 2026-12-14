@@ -2,6 +2,8 @@ package middleware
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"net/http"
@@ -24,6 +26,56 @@ const (
 	ModelRequestRateLimitSuccessCountMark = "MRRLS"
 	modelRateLimitTimeFormat              = "2006-01-02T15:04:05.000Z"
 )
+
+// redisSuccessReserveScript atomically prunes expired entries, checks capacity,
+// and reserves one in-flight slot in a sliding window ZSET so concurrent bursts
+// cannot bypass successMaxCount via check-then-push TOCTOU races.
+var redisSuccessReserveScript = redis.NewScript(`
+local key = KEYS[1]
+local nowMs = tonumber(ARGV[1])
+local windowMs = tonumber(ARGV[2])
+local maxCount = tonumber(ARGV[3])
+local member = ARGV[4]
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', nowMs - windowMs)
+local count = redis.call('ZCARD', key)
+if count >= maxCount then
+	return 0
+end
+redis.call('ZADD', key, nowMs, member)
+redis.call('PEXPIRE', key, windowMs)
+return 1
+`)
+
+func newRateLimitMember(nowMs int64) string {
+	var buf [8]byte
+	_, _ = rand.Read(buf[:])
+	return strconv.FormatInt(nowMs, 10) + ":" + hex.EncodeToString(buf[:])
+}
+
+func reserveRedisSuccessLimit(ctx context.Context, rdb *redis.Client, key string, maxCount int, duration int64) (string, bool, error) {
+	if maxCount <= 0 || duration <= 0 {
+		return "", true, nil
+	}
+	nowMs := time.Now().UTC().UnixMilli()
+	windowMs := duration * 1000
+	member := newRateLimitMember(nowMs)
+	res, err := redisSuccessReserveScript.Run(ctx, rdb, []string{key}, nowMs, windowMs, maxCount, member).Int()
+	if err != nil {
+		return "", false, err
+	}
+	if res == 0 {
+		return "", false, nil
+	}
+	return member, true, nil
+}
+
+func releaseRedisSuccessLimit(ctx context.Context, rdb *redis.Client, key, member string) {
+	if member == "" {
+		return
+	}
+	_ = rdb.ZRem(ctx, key, member).Err()
+}
 
 // 检查Redis中的请求限制
 func checkRedisRateLimit(ctx context.Context, rdb *redis.Client, key string, maxCount int, duration int64) (bool, error) {
@@ -84,9 +136,9 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 		ctx := context.Background()
 		rdb := common.RDB
 
-		// 1. 检查成功请求数限制
-		successKey := fmt.Sprintf("rateLimit:%s:%s", ModelRequestRateLimitSuccessCountMark, subject)
-		allowed, err := checkRedisRateLimit(ctx, rdb, successKey, successMaxCount, duration)
+		// 1. 原子预占成功请求额度，避免高并发瞬间同时通过 LLEN 检查
+		successKey := fmt.Sprintf("rateLimit:%s:z:%s", ModelRequestRateLimitSuccessCountMark, subject)
+		member, allowed, err := reserveRedisSuccessLimit(ctx, rdb, successKey, successMaxCount, duration)
 		if err != nil {
 			fmt.Println(common.LogText("failed to check the successful request limit: %s", err.Error()))
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
@@ -96,11 +148,16 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 			abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitReached, map[string]any{"Minutes": setting.ModelRequestRateLimitDurationMinutes, "Max": successMaxCount}))
 			return
 		}
+		completed := false
+		defer func() {
+			if !completed {
+				releaseRedisSuccessLimit(ctx, rdb, successKey, member)
+			}
+		}()
 
-		//2.检查总请求数限制并记录总请求（当totalMaxCount为0时会自动跳过，使用令牌桶限流器
+		// 2. 检查总请求数限制并记录总请求（当 totalMaxCount 为 0 时自动跳过）
 		if totalMaxCount > 0 {
 			totalKey := fmt.Sprintf("rateLimit:%s", subject)
-			// 初始化
 			tb := limiter.New(ctx, rdb)
 			allowed, err = tb.Allow(
 				ctx,
@@ -122,12 +179,12 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 			}
 		}
 
-		// 4. 处理请求
+		// 3. 处理请求
 		c.Next()
 
-		// 5. 如果请求成功，记录成功请求
+		// 4. 仅在请求成功时保留已预占名额；失败时由 defer 释放
 		if modelRequestSucceeded(c) {
-			recordRedisRequest(ctx, rdb, successKey, successMaxCount)
+			completed = true
 		}
 	}
 }
@@ -205,6 +262,44 @@ func ModelRequestRateLimit() func(c *gin.Context) {
 		} else {
 			memoryRateLimitHandler(subject, duration, totalMaxCount, successMaxCount)(c)
 		}
+	}
+}
+
+// PlaygroundRateLimit enforces a dedicated per-user rate limit on the web
+// Playground endpoint (/pg/chat/completions) even when global
+// ModelRequestRateLimitEnabled is off, preventing session-JWT automation from
+// bypassing API-token throttles.
+func PlaygroundRateLimit() gin.HandlerFunc {
+	maxRequests := common.GetEnvOrDefault("PLAYGROUND_RATE_LIMIT", 30)
+	duration := int64(common.GetEnvOrDefault("PLAYGROUND_RATE_LIMIT_DURATION", 60))
+	if maxRequests <= 0 || duration <= 0 {
+		return func(c *gin.Context) { c.Next() }
+	}
+	return func(c *gin.Context) {
+		userID := c.GetInt("id")
+		key := fmt.Sprintf("PG:%d", userID)
+		if userID <= 0 {
+			key = "PG:ip:" + c.ClientIP()
+		}
+		if common.RedisEnabled && common.RDB != nil {
+			redisKey := "rateLimit:" + key
+			member, allowed, err := reserveRedisSuccessLimit(context.Background(), common.RDB, redisKey, maxRequests, duration)
+			if err == nil {
+				if !allowed {
+					abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": max(int(duration/60), 1), "Max": maxRequests}))
+					return
+				}
+				_ = member
+				c.Next()
+				return
+			}
+		}
+		inMemoryRateLimiter.Init(time.Duration(duration) * time.Second)
+		if !inMemoryRateLimiter.Request(key, maxRequests, duration) {
+			abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": max(int(duration/60), 1), "Max": maxRequests}))
+			return
+		}
+		c.Next()
 	}
 }
 

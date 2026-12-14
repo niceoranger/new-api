@@ -28,6 +28,10 @@ export interface InvoiceRequest {
   invoice_type: string
   title: string
   tax_no: string
+  company_address?: string
+  company_phone?: string
+  bank_name?: string
+  bank_account?: string
   email: string
   remark: string
   status: string
@@ -87,6 +91,10 @@ export async function createInvoice(input: {
   invoice_type: string
   title: string
   tax_no: string
+  company_address?: string
+  company_phone?: string
+  bank_name?: string
+  bank_account?: string
   email: string
   remark: string
 }) {

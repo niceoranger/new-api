@@ -104,6 +104,8 @@ func SetApiRouter(router *gin.Engine) {
 			userRoute.POST("/login/passkey/finish", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.LoginPasskeyFinish)
 			userRoute.POST("/passkey/login/begin", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.PasskeyLoginBegin)
 			userRoute.POST("/passkey/login/finish", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.PasskeyLoginFinish)
+			userRoute.GET("/direct-pay/alipay-wap/:token", middleware.DisableCache(), controller.AlipayWapRedirect)
+			userRoute.GET("/direct-pay/return", middleware.DisableCache(), controller.DirectPayReturnPage)
 			//userRoute.POST("/tokenlog", middleware.CriticalRateLimit(), controller.TokenLog)
 			userRoute.GET("/groups", controller.GetUserGroups)
 
@@ -224,6 +226,7 @@ func SetApiRouter(router *gin.Engine) {
 			subscriptionRoute.POST("/waffo-pancake/pay", middleware.CriticalRateLimit(), controller.SubscriptionRequestWaffoPancakePay)
 			subscriptionRoute.POST("/direct-pay/pay", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("direct-pay"), controller.SubscriptionRequestDirectPay)
 			subscriptionRoute.GET("/direct-pay/order/:trade_no", controller.GetSubscriptionDirectPayOrderStatus)
+			subscriptionRoute.POST("/direct-pay/order/:trade_no/cancel", middleware.CriticalRateLimit(), controller.CancelSubscriptionDirectPayOrder)
 		}
 		subscriptionAdminRoute := apiRouter.Group("/subscription/admin")
 		subscriptionAdminRoute.Use(middleware.AdminAuth())
@@ -234,6 +237,8 @@ func SetApiRouter(router *gin.Engine) {
 			subscriptionAdminRoute.PATCH("/plans/:id", controller.AdminUpdateSubscriptionPlanStatus)
 			subscriptionAdminRoute.POST("/bind", controller.AdminBindSubscription)
 			subscriptionAdminRoute.POST("/plans/:id/subscriptions/reset", controller.AdminResetPlanSubscriptions)
+			subscriptionAdminRoute.GET("/orders", controller.AdminListSubscriptionOrders)
+			subscriptionAdminRoute.POST("/orders/:trade_no/complete", controller.AdminCompleteSubscriptionOrder)
 
 			// User subscription management (admin)
 			subscriptionAdminRoute.GET("/users/:id/subscriptions", controller.AdminListUserSubscriptions)

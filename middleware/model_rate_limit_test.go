@@ -197,3 +197,48 @@ func TestModelRateLimitCountsConfiguredGroupsSeparately(t *testing.T) {
 		})
 	}
 }
+
+func TestModelRedisRateLimitReservesConcurrentSuccessAdmission(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	useRateLimitMiniRedis(t)
+	subject := strconv.Itoa(7200000 + int(modelRateLimitTestUsers.Add(1)))
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	router := gin.New()
+	router.GET("/:outcome", redisRateLimitHandler(subject, 60, 0, 1), func(c *gin.Context) {
+		if c.Param("outcome") == "failed" {
+			close(entered)
+			<-release
+			status := relaycommon.NewStreamStatus()
+			status.MarkFailed("server_error", "", 0)
+			common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
+		}
+		c.Status(http.StatusOK)
+	})
+	go func() {
+		defer close(finished)
+		assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/failed", "127.0.0.1:1000").Code)
+	}()
+	<-entered
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+	close(release)
+	<-finished
+	assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+}
+
+func TestUpdateModelRequestRateLimitGroupConcurrentReadWrite(t *testing.T) {
+	prev := setting.ModelRequestRateLimitGroup
+	t.Cleanup(func() { setting.ModelRequestRateLimitGroup = prev })
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 50 {
+			_ = setting.UpdateModelRequestRateLimitGroupByJSONString(fmt.Sprintf(`{"vip":[%d,%d]}`, i+1, i+2))
+		}
+	}()
+	for range 200 {
+		_, _, _ = setting.GetGroupRateLimit("vip")
+	}
+	<-done
+}

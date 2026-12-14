@@ -65,6 +65,62 @@ type Channel struct {
 	// BalanceDetail is the last balance query in channel responses; see
 	// GetBalanceDetail.
 	BalanceDetail *ChannelBalanceDetail `json:"balance_detail,omitempty" gorm:"-"`
+	// storedRawKey preserves the exact DB value loaded by AfterFind so SQLite
+	// optimistic CAS updates in UpdateChannelLocked match encrypted rows.
+	storedRawKey string `gorm:"-"`
+}
+
+func encryptModelSecret(plaintext string) (string, error) {
+	if plaintext == "" || !common.CryptoSecretConfigured {
+		return plaintext, nil
+	}
+	return common.EncryptSecret(plaintext)
+}
+
+func decryptModelSecret(stored string) (string, error) {
+	if stored == "" {
+		return "", nil
+	}
+	return common.DecryptSecret(stored)
+}
+
+func (channel *Channel) BeforeSave(_ *gorm.DB) error {
+	if channel.Key == "" || !common.CryptoSecretConfigured {
+		return nil
+	}
+	encrypted, err := encryptModelSecret(channel.Key)
+	if err != nil {
+		return err
+	}
+	channel.Key = encrypted
+	channel.storedRawKey = encrypted
+	return nil
+}
+
+func (channel *Channel) AfterSave(_ *gorm.DB) error {
+	if channel.Key == "" {
+		return nil
+	}
+	channel.storedRawKey = channel.Key
+	decrypted, err := decryptModelSecret(channel.Key)
+	if err != nil {
+		return err
+	}
+	channel.Key = decrypted
+	return nil
+}
+
+func (channel *Channel) AfterFind(_ *gorm.DB) error {
+	if channel.Key == "" {
+		return nil
+	}
+	channel.storedRawKey = channel.Key
+	decrypted, err := decryptModelSecret(channel.Key)
+	if err != nil {
+		return err
+	}
+	channel.Key = decrypted
+	return nil
 }
 
 const ChannelStatusReasonAllKeysDisabled = "All keys are disabled"

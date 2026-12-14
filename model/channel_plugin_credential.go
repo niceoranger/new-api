@@ -68,7 +68,11 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 		channel.Keys = nil
 		updates := map[string]any{}
 		if channel.Key != key {
-			updates["key"], keyChanged = channel.Key, true
+			encryptedKey, err := encryptModelSecret(channel.Key)
+			if err != nil {
+				return nil, err
+			}
+			updates["key"], keyChanged = encryptedKey, true
 		}
 		if channel.Status != status {
 			updates["status"], statusChanged = channel.Status, true
@@ -90,7 +94,10 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 		if err := DB.Where("id = ?", channelID).First(&channel).Error; err != nil {
 			return nil, err
 		}
-		stored := channel.Key
+		stored := channel.storedRawKey
+		if stored == "" {
+			stored = channel.Key
+		}
 		updates, err := changes()
 		if err != nil {
 			return nil, err
@@ -102,6 +109,9 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 			}
 			if result.RowsAffected != 1 {
 				return nil, ErrChannelKeyChanged
+			}
+			if encKey, ok := updates["key"].(string); ok {
+				channel.storedRawKey = encKey
 			}
 			written = true
 		}
@@ -270,7 +280,11 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 		channel.Keys = nil
 		updates := map[string]any{}
 		if channel.Key != key {
-			updates["key"], keyChanged = channel.Key, true
+			encryptedKey, err := encryptModelSecret(channel.Key)
+			if err != nil {
+				return err
+			}
+			updates["key"], keyChanged = encryptedKey, true
 		}
 		if channel.Status != status {
 			updates["status"], statusChanged = channel.Status, true

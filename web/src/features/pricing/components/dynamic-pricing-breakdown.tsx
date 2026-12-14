@@ -209,12 +209,19 @@ function formatBreakdownPrice(
   taskPriceOptions: DynamicPricingBreakdownProps['taskPriceOptions'],
   language: string
 ): string {
+  const effectiveValue =
+    taskPriceOptions?.showRechargePrice &&
+    taskPriceOptions.priceRate != null &&
+    (taskPriceOptions.usdExchangeRate ?? 1) > 0
+      ? (value * taskPriceOptions.priceRate) /
+        (taskPriceOptions.usdExchangeRate ?? 1)
+      : value
   const amount =
     field.labelKind === 'schema' ||
     field.unit === 'request' ||
     field.unit === 'image'
       ? formatTaskUsageUnitPrice(value, { tokenUnit: 'M', ...taskPriceOptions })
-      : `${symbol}${(value * rate).toFixed(4)}`
+      : `${symbol}${(effectiveValue * rate).toFixed(4)}`
   if (field.unit === 'second') return `${amount}/${t('s')}`
   if (field.unit === 'count') {
     return `${amount}/${taskUsageUnitLabel(field, language, t('unit'))}`
@@ -304,7 +311,7 @@ export function DynamicPricingBreakdown({
 
   const { symbol, rate } = useMemo(() => {
     if (currency.quotaDisplayType === 'CNY') {
-      return { symbol: '¥', rate: currency.usdExchangeRate || 7 }
+      return { symbol: '¥', rate: currency.usdExchangeRate || 1 }
     }
     if (currency.quotaDisplayType === 'CUSTOM') {
       return {

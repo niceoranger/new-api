@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -632,7 +633,7 @@ func TestSecurityBatch2Hardening(t *testing.T) {
 
 	// 9. Self-deletion blocks on pending invoice requests, and once cleared
 	// purges credentials/tokens and scrubs PII before soft-deleting.
-	require.NoError(t, model.DB.AutoMigrate(&model.UserSession{}, &model.UserAccessToken{}, &model.Token{}, &model.SubscriptionOrder{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.UserSession{}, &model.UserAccessToken{}, &model.Token{}, &model.SubscriptionOrder{}, &model.UserSubscription{}, &model.DeletedIdentityHash{}))
 	delUser := &model.User{
 		Username:    "pii_delete_user",
 		DisplayName: "Alice Real Name",
@@ -703,4 +704,36 @@ func TestSecurityBatch2Hardening(t *testing.T) {
 	require.NoError(t, model.DB.Unscoped().Model(&model.TwoFA{}).Where("user_id = ?", delUser.Id).Count(&remTwoFA).Error)
 	assert.Zero(t, remTokens)
 	assert.Zero(t, remTwoFA)
+
+	// 10. Register enforces server-side legal_consent_agreed when legal docs are published,
+	// and SecurityHeaders emits baseline Content-Security-Policy.
+	prevReg, prevPwdReg, prevEmailVerify := common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled
+	common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled = true, true, false
+	t.Cleanup(func() {
+		common.RegisterEnabled = prevReg
+		common.PasswordRegisterEnabled = prevPwdReg
+		common.EmailVerificationEnabled = prevEmailVerify
+	})
+	wNoConsent := httptest.NewRecorder()
+	cNoConsent, _ := gin.CreateTestContext(wNoConsent)
+	cNoConsent.Request = httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(`{"username":"consent_u1","password":"StrongPass123!"}`))
+	cNoConsent.Request.Header.Set("Content-Type", "application/json")
+	Register(cNoConsent)
+	assert.Contains(t, wNoConsent.Body.String(), `"success":false`)
+	assert.Contains(t, wNoConsent.Body.String(), `Please agree to the User Agreement`)
+
+	wWithConsent := httptest.NewRecorder()
+	cWithConsent, _ := gin.CreateTestContext(wWithConsent)
+	cWithConsent.Request = httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(`{"username":"consent_u2","password":"StrongPass123!","legal_consent_agreed":true}`))
+	cWithConsent.Request.Header.Set("Content-Type", "application/json")
+	Register(cWithConsent)
+	assert.Contains(t, wWithConsent.Body.String(), `"success":true`)
+
+	secRouter := gin.New()
+	secRouter.Use(middleware.SecurityHeaders())
+	secRouter.GET("/ping", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+	wSec := httptest.NewRecorder()
+	secRouter.ServeHTTP(wSec, httptest.NewRequest(http.MethodGet, "/ping", nil))
+	assert.Contains(t, wSec.Header().Get("Content-Security-Policy"), "default-src 'self'")
+	assert.Contains(t, wSec.Header().Get("Content-Security-Policy"), "object-src 'none'")
 }

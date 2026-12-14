@@ -492,7 +492,10 @@ func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now
 	if err != nil {
 		return "", err
 	}
-	// If another active upgraded subscription exists, keep the current group.
+	// If another active upgraded subscription exists, reconcile the user's group
+	// to that remaining active subscription's upgrade_group rather than blindly
+	// keeping currentGroup (which prevents permanent privilege escalation after
+	// refunding or expiring a higher-tier stacked subscription).
 	var activeSub UserSubscription
 	activeQuery := lockForUpdate(tx).Where("user_id = ? AND status = ? AND end_time > ? AND id <> ? AND upgrade_group <> ''",
 		sub.UserId, "active", now, sub.Id).
@@ -500,6 +503,14 @@ func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now
 		Limit(1).
 		Find(&activeSub)
 	if activeQuery.Error == nil && activeQuery.RowsAffected > 0 {
+		activeGroup := strings.TrimSpace(activeSub.UpgradeGroup)
+		if activeGroup != "" && activeGroup != currentGroup {
+			if err := tx.Model(&User{}).Where("id = ?", sub.UserId).
+				Update("group", activeGroup).Error; err != nil {
+				return "", err
+			}
+			return activeGroup, nil
+		}
 		return "", nil
 	}
 	// Determine the downgrade target: an explicit downgrade group takes precedence,
@@ -645,7 +656,7 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		// 同时使并发完成同一用户的不同订单按用户串行通过 MaxPurchasePerUser 检查。
 		if ownerHint.UserId > 0 {
 			var userRow User
-			if err := lockForUpdate(tx).Select("id").Where("id = ?", ownerHint.UserId).First(&userRow).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			if err := lockForUpdate(tx).Unscoped().Select("id").Where("id = ?", ownerHint.UserId).First(&userRow).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
 		}
@@ -659,7 +670,7 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		if order.Status == common.TopUpStatusSuccess {
 			return nil
 		}
-		if order.Status != common.TopUpStatusPending {
+		if order.Status != common.TopUpStatusPending && order.Status != common.TopUpStatusExpired {
 			return ErrSubscriptionOrderStatusInvalid
 		}
 		plan, err := getSubscriptionPlanByIdTx(tx, order.PlanId)
@@ -1384,7 +1395,9 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 			}
 			expiredCount += int(res.RowsAffected)
 
-			// If there's an active upgraded subscription, keep current group.
+			// If another active upgraded subscription remains, align the user's
+			// group to that active subscription's upgrade_group so an expired
+			// higher-tier plan never leaves elevated privileges behind.
 			var activeSub UserSubscription
 			activeQuery := lockForUpdate(tx).Where("user_id = ? AND status = ? AND end_time > ? AND upgrade_group <> ''",
 				userId, "active", now).
@@ -1392,6 +1405,14 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 				Limit(1).
 				Find(&activeSub)
 			if activeQuery.Error == nil && activeQuery.RowsAffected > 0 {
+				activeGroup := strings.TrimSpace(activeSub.UpgradeGroup)
+				if activeGroup != "" && activeGroup != currentGroup {
+					if err := tx.Model(&User{}).Where("id = ?", userId).
+						Update("group", activeGroup).Error; err != nil {
+						return err
+					}
+					cacheGroup = activeGroup
+				}
 				return nil
 			}
 
@@ -1439,6 +1460,55 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 		}
 	}
 	return expiredCount, nil
+}
+
+// CancelUserPendingSubscriptionOrder lets a user cancel their own pending
+// subscription checkout so abandoned orders do not lock MaxPurchasePerUser.
+func CancelUserPendingSubscriptionOrder(tradeNo string, userId int) error {
+	tradeNo = strings.TrimSpace(tradeNo)
+	if tradeNo == "" || userId <= 0 {
+		return ErrSubscriptionOrderNotFound
+	}
+	res := DB.Model(&SubscriptionOrder{}).
+		Where("trade_no = ? AND user_id = ? AND status = ?", tradeNo, userId, common.TopUpStatusPending).
+		Update("status", common.TopUpStatusExpired)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrSubscriptionOrderStatusInvalid
+	}
+	return nil
+}
+
+// ExpireStaleNonDirectPaySubscriptionOrders expires abandoned pending
+// subscription orders from gateways without active reconciliation (Epay, Creem,
+// Waffo Pancake, Stripe) so they do not permanently block MaxPurchasePerUser.
+func ExpireStaleNonDirectPaySubscriptionOrders(createdBefore int64) (int64, error) {
+	res := DB.Model(&SubscriptionOrder{}).
+		Where("status = ? AND create_time <= ? AND payment_provider NOT IN ?",
+			common.TopUpStatusPending, createdBefore, []string{PaymentProviderAlipay, PaymentProviderWechatPay}).
+		Update("status", common.TopUpStatusExpired)
+	return res.RowsAffected, res.Error
+}
+
+// ListSubscriptionOrders returns paginated subscription orders for admin visibility
+// and manual recovery of stuck or expired orders.
+func ListSubscriptionOrders(pageInfo *common.PageInfo, status, provider string) ([]*SubscriptionOrder, int64, error) {
+	query := DB.Model(&SubscriptionOrder{})
+	if status = strings.TrimSpace(status); status != "" {
+		query = query.Where("status = ?", status)
+	}
+	if provider = strings.TrimSpace(provider); provider != "" {
+		query = query.Where("payment_provider = ?", provider)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var orders []*SubscriptionOrder
+	err := query.Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&orders).Error
+	return orders, total, err
 }
 
 // SubscriptionPreConsumeRecord stores idempotent pre-consume operations per request.

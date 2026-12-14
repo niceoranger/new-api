@@ -258,7 +258,7 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.UserAccessToken{}))
 	previousDB, previousRedis, previousServerAddress, previousValidMinutes := model.DB, common.RedisEnabled, system_setting.ServerAddress, common.VerificationValidMinutes
 	model.DB, common.RedisEnabled, system_setting.ServerAddress = db, false, "https://gateway.example"
 	t.Cleanup(func() {
@@ -281,6 +281,12 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 		AuthVersion: 1,
 	}
 	require.NoError(t, db.Create(&victim).Error)
+	// Seed a PAT to verify password reset revokes personal access tokens.
+	require.NoError(t, db.Create(&model.UserAccessToken{
+		UserId:    victim.Id,
+		Name:      "pre-reset-pat",
+		TokenHash: "pre-reset-pat-hash",
+	}).Error)
 	// Also ensure a look-alike email stored alongside does not confuse lookup.
 	require.NoError(t, db.Create(&model.User{
 		Username: "other",
@@ -388,6 +394,13 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	assert.True(t, common.ValidatePasswordAndHash(resetResp.Data, updated.Password))
 	assert.False(t, common.ValidatePasswordAndHash("OriginalPass123!", updated.Password))
 	assert.Equal(t, int64(2), updated.AuthVersion)
+	var patCount int64
+	require.NoError(t, db.Model(&model.UserAccessToken{}).Where("user_id = ?", victim.Id).Count(&patCount).Error)
+	assert.Zero(t, patCount, "password reset must revoke all personal access tokens")
+	// Security change notification email is sent after password reset.
+	require.Len(t, delivered, 2)
+	assert.Equal(t, []string{victim.Email}, delivered[1].To)
+	assert.NotContains(t, delivered[1].HTML, resetResp.Data)
 
 	// 6. Replaying the same token is rejected.
 	resp = httptest.NewRecorder()
@@ -404,8 +417,8 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("victim+tag@example.com"), nil)
 	SendPasswordResetEmail(ctx)
 	assert.Contains(t, resp.Body.String(), `"success":false`)
-	require.Len(t, delivered, 2)
-	failedMatches := tokenRe.FindStringSubmatch(delivered[1].HTML)
+	require.Len(t, delivered, 3)
+	failedMatches := tokenRe.FindStringSubmatch(delivered[2].HTML)
 	require.Len(t, failedMatches, 3)
 	assert.False(t, common.VerifyCodeWithKey("victim+tag@example.com", failedMatches[2], common.PasswordResetPurpose))
 
@@ -414,7 +427,7 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	ctx, _ = gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape(victim.Email), nil)
 	SendPasswordResetEmail(ctx)
-	require.Len(t, delivered, 3)
+	require.Len(t, delivered, 4)
 	assert.True(t, common.ConsumeCodeWithKey(model.NormalizeEmail(victim.Email), replacementCode, common.PasswordResetPurpose))
 
 	// 8. Expired token is rejected and cleared.
@@ -442,5 +455,5 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.Code)
 	assert.Contains(t, resp.Body.String(), `"success":false`)
 	assert.Contains(t, resp.Body.String(), `"message_key":"This email is not bound to any account`)
-	assert.Len(t, delivered, 3)
+	assert.Len(t, delivered, 4)
 }

@@ -132,6 +132,7 @@ func resetDirectPayClients() {
 	alipayDirectClientMu.Lock()
 	alipayDirectClientKey, alipayDirectClient = "", nil
 	alipayDirectClientMu.Unlock()
+	resetAlipayPrecreateForbidden()
 	wechatPayDirectClientMu.Lock()
 	wechatPayDirectClientKey, wechatPayDirectClient = "", nil
 	wechatPayDirectClientMu.Unlock()
@@ -480,8 +481,8 @@ func directPaySubject(detail string) string {
 		siteName = "API"
 	}
 	subject := fmt.Sprintf("%s 余额充值 (%s)", siteName, detail)
-	if subjectRunes := []rune(subject); len(subjectRunes) > 100 {
-		subject = string(subjectRunes[:100])
+	if subjectRunes := []rune(subject); len(subjectRunes) > 60 {
+		subject = string(subjectRunes[:60])
 	}
 	return subject
 }
@@ -562,8 +563,15 @@ func settleDirectPayTopUp(ctx context.Context, gateway directPayGateway, topUp *
 		}
 		return common.TopUpStatusExpired
 	case directPayRemoteRefunded:
-		// Refunded orders are settled by the refund webhook; do not attempt to
-		// close them repeatedly after expiry.
+		// Refunded orders are normally settled by the refund webhook. Once the
+		// payment window and grace period have elapsed without local credit,
+		// expire the never-credited pending order so reconcile does not poll it forever.
+		if time.Now().After(directPayOrderExpiry(topUp).Add(directPayCloseGracePeriod)) {
+			if err := expireDirectPayOrder(topUp.TradeNo, gateway.provider()); err != nil {
+				return directPayStoredStatus(topUp)
+			}
+			return common.TopUpStatusExpired
+		}
 		return topUp.Status
 	}
 	if !time.Now().After(directPayOrderExpiry(topUp).Add(directPayCloseGracePeriod)) {
@@ -612,6 +620,12 @@ func settleDirectPaySubscriptionOrder(ctx context.Context, gateway directPayGate
 		}
 		return common.TopUpStatusExpired
 	case directPayRemoteRefunded:
+		if time.Now().After(time.Unix(order.CreateTime, 0).Add(directPayOrderTimeout + directPayCloseGracePeriod)) {
+			if err := expireDirectPaySubscriptionOrder(order.TradeNo, gateway.provider()); err != nil {
+				return directPayStoredSubscriptionStatus(order)
+			}
+			return common.TopUpStatusExpired
+		}
 		return order.Status
 	}
 	if !time.Now().After(time.Unix(order.CreateTime, 0).Add(directPayOrderTimeout + directPayCloseGracePeriod)) {
@@ -656,6 +670,8 @@ func applyGatewayRefundNotification(ctx context.Context, provider, tradeNo, refu
 	if !refundMoney.IsPositive() {
 		return true
 	}
+	LockOrder(tradeNo)
+	defer UnlockOrder(tradeNo)
 	var (
 		result *model.GatewayRefundResult
 		err    error
@@ -677,6 +693,7 @@ func applyGatewayRefundNotification(ctx context.Context, provider, tradeNo, refu
 	}
 	if result.Applied && result.UserId > 0 {
 		notifyTopUpRefunded(ctx, result.UserId, result.Deducted, result.Shortfall, reason)
+		alertUncoveredInvoicesAfterRefund(result.UserId, tradeNo, "CNY")
 	} else if result.AlreadyRefunded {
 		logger.LogInfo(ctx, common.LogText("Gateway duplicate refund notification ignored provider=%s trade_no=%s refund_no=%s", provider, tradeNo, refundNo))
 	}
@@ -690,6 +707,8 @@ func applyGatewaySubscriptionRefundNotification(ctx context.Context, provider, t
 	if !refundMoney.IsPositive() {
 		return true
 	}
+	LockOrder(tradeNo)
+	defer UnlockOrder(tradeNo)
 	result, err := model.ApplyGatewaySubscriptionRefund(tradeNo, provider, refundNo, refundMoney, cumulative, reason)
 	if err != nil {
 		switch {
@@ -702,11 +721,30 @@ func applyGatewaySubscriptionRefundNotification(ctx context.Context, provider, t
 		}
 	}
 	if result.Applied && result.UserId > 0 {
-		notifySubscriptionRefunded(result.UserId, tradeNo, reason)
+		if result.SubscriptionRevoked {
+			notifySubscriptionRefunded(result.UserId, tradeNo, reason)
+		}
+		alertUncoveredInvoicesAfterRefund(result.UserId, tradeNo, "CNY")
 	} else if result.AlreadyRefunded {
 		logger.LogInfo(ctx, common.LogText("Gateway duplicate subscription refund notification ignored provider=%s trade_no=%s refund_no=%s", provider, tradeNo, refundNo))
 	}
 	return true
+}
+
+// alertUncoveredInvoicesAfterRefund checks whether a gateway refund caused a
+// user's already-issued invoices to exceed their remaining net paid amount and
+// immediately alerts finance operators to void/red-flush affected invoices.
+func alertUncoveredInvoicesAfterRefund(userId int, tradeNo, currency string) {
+	uncovered, totalPaid, issuedAmount, err := model.HasUncoveredIssuedInvoices(userId, currency)
+	if err != nil || !uncovered {
+		return
+	}
+	service.NotifyInvoiceAdmins(func(_ string) (string, string) {
+		return "Action required: refund undercuts issued invoices", fmt.Sprintf(
+			"Refund on order %s for user %d reduced net paid %s total to %.2f, which is below issued invoices (%.2f). Please review and void/red-flush affected invoices.",
+			html.EscapeString(tradeNo), userId, html.EscapeString(currency), totalPaid, issuedAmount,
+		)
+	})
 }
 
 // notifyTopUpRefunded tells a user asynchronously that quota was taken back for

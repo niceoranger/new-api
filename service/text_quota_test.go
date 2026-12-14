@@ -80,7 +80,7 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			model.DB, model.LOG_DB = db, logDB
 			common.SetDatabaseTypes(dialect.name, dialect.name)
 			t.Cleanup(func() { model.DB, model.LOG_DB = oldDB, oldLogDB; common.SetDatabaseTypes(oldMainType, oldLogType) })
-			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}))
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.UserSubscription{}))
 			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
 			versionQuery := "select version()"
 			if dialect.name == common.DatabaseTypeSQLite {
@@ -1704,4 +1704,60 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 	assert.Equal(t, []any{
 		map[string]any{"key": "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"},
 	}, other["content_parts"])
+}
+
+func TestRealtimeWssPreAndPostConsumeChargesOnce(t *testing.T) {
+	truncate(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserSubscription{}))
+	const userID, channelID, startQuota = 71, 71, 100_000
+	seedUser(t, userID, startQuota)
+	seedChannel(t, channelID)
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("GET", "/v1/realtime", nil)
+
+	info := &relaycommon.RelayInfo{
+		UserId:          userID,
+		TokenUnlimited:  true,
+		OriginModelName: "gpt-realtime",
+		UsingGroup:      "default",
+		UserGroup:       "default",
+		UserSetting:     dto.UserSetting{BillingPreference: "wallet_only"},
+		ForcePreConsume: true,
+		StartTime:       time.Now(),
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelId: channelID},
+		PriceData: hosttypes.PriceData{
+			ModelRatio:      1,
+			CompletionRatio: 1,
+			GroupRatioInfo:  hosttypes.GroupRatioInfo{GroupRatio: 1},
+		},
+	}
+
+	// Simulate initial WS pre-consume (3000) followed by incremental turn pre-consume
+	// (1000 input + 1000 output * default completionRatio 2 = 3000 -> total reserved 6000).
+	require.Nil(t, PreConsumeBilling(ctx, 3000, info))
+	require.NotNil(t, info.Billing)
+	_, err := PreWssConsumeQuota(ctx, info, &dto.RealtimeUsage{
+		InputTokens:        1000,
+		OutputTokens:       1000,
+		TotalTokens:        2000,
+		InputTokenDetails:  dto.InputTokenDetails{TextTokens: 1000},
+		OutputTokenDetails: dto.OutputTokenDetails{TextTokens: 1000},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 6000, info.Billing.GetPreConsumedQuota())
+
+	// Final settlement with actual usage = 1500 input + 1500 output * 2 = 4500.
+	// Total charged must be 4500 (refunding 1500), never double-billed!
+	PostWssConsumeQuota(ctx, info, "gpt-realtime", &dto.RealtimeUsage{
+		InputTokens:        1500,
+		OutputTokens:       1500,
+		TotalTokens:        3000,
+		InputTokenDetails:  dto.InputTokenDetails{TextTokens: 1500},
+		OutputTokenDetails: dto.OutputTokenDetails{TextTokens: 1500},
+	}, nil)
+
+	remaining, err := model.GetUserQuota(userID, true)
+	require.NoError(t, err)
+	assert.Equal(t, startQuota-4500, remaining, "realtime settlement must charge actual usage once and refund over-reservation")
 }

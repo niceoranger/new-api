@@ -217,3 +217,76 @@ func GetSubscriptionDirectPayOrderStatus(c *gin.Context) {
 		"remote_status": remoteStatus,
 	})
 }
+
+// CancelSubscriptionDirectPayOrder lets a user cancel their own unpaid pending
+// subscription checkout so they can immediately retry or switch gateways.
+func CancelSubscriptionDirectPayOrder(c *gin.Context) {
+	if !requirePaymentCompliance(c) {
+		return
+	}
+	tradeNo := strings.TrimSpace(c.Param("trade_no"))
+	if tradeNo == "" {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	LockOrder(tradeNo)
+	err := model.CancelUserPendingSubscriptionOrder(tradeNo, c.GetInt("id"))
+	UnlockOrder(tradeNo)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"trade_no": tradeNo, "status": common.TopUpStatusExpired})
+}
+
+// AdminListSubscriptionOrders lists subscription payment orders (including
+// pending and expired orders that have not yet been mirrored to top_ups).
+func AdminListSubscriptionOrders(c *gin.Context) {
+	pageInfo := common.GetPageQuery(c)
+	orders, total, err := model.ListSubscriptionOrders(pageInfo, c.Query("status"), c.Query("payment_provider"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(orders)
+	common.ApiSuccess(c, pageInfo)
+}
+
+// AdminCompleteSubscriptionOrder lets an operator manually complete a paid
+// subscription order whose webhook failed or arrived late. PATs are disallowed.
+func AdminCompleteSubscriptionOrder(c *gin.Context) {
+	if c.GetBool("use_access_token") {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": "This operation requires dashboard session authentication. API access token is not allowed.",
+		})
+		return
+	}
+	tradeNo := strings.TrimSpace(c.Param("trade_no"))
+	if tradeNo == "" {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	order := model.GetSubscriptionOrderByTradeNo(tradeNo)
+	if order == nil {
+		common.ApiError(c, model.ErrSubscriptionOrderNotFound)
+		return
+	}
+	LockOrder(tradeNo)
+	err := model.CompleteSubscriptionOrder(tradeNo, common.GetJsonString(map[string]any{
+		"manual_operator_id": c.GetInt("id"),
+		"manual_complete":    true,
+	}), order.PaymentProvider, order.PaymentMethod)
+	UnlockOrder(tradeNo)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	recordManageAuditFor(c, order.UserId, "subscription.order_complete", map[string]any{
+		"trade_no": tradeNo,
+		"plan_id":  order.PlanId,
+		"money":    order.Money,
+	})
+	common.ApiSuccess(c, model.GetSubscriptionOrderByTradeNo(tradeNo))
+}

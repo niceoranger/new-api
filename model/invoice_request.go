@@ -50,6 +50,7 @@ const (
 	maxInvoiceNoLen           = 128
 	maxInvoiceFileURLLen      = 512
 	maxInvoiceRejectReasonLen = 500
+	maxPendingInvoicesPerUser = 3
 )
 
 var (
@@ -67,24 +68,28 @@ var (
 // top-up amount. Currency scopes the request to one payment currency because
 // top-up money is stored in the gateway's own currency.
 type InvoiceRequest struct {
-	Id           int     `json:"id" gorm:"primaryKey"`
-	UserId       int     `json:"user_id" gorm:"index;index:idx_invoice_user_currency_status,priority:1"`
-	Username     string  `json:"username,omitempty" gorm:"-"`
-	Amount       float64 `json:"amount"`
-	Currency     string  `json:"currency" gorm:"type:varchar(8);index;index:idx_invoice_user_currency_status,priority:2"`
-	InvoiceType  string  `json:"invoice_type" gorm:"type:varchar(32)"`
-	Title        string  `json:"title" gorm:"type:varchar(200)"`
-	TaxNo        string  `json:"tax_no" gorm:"type:varchar(64)"`
-	Email        string  `json:"email" gorm:"type:varchar(128)"`
-	Remark       string  `json:"remark" gorm:"type:text"`
-	Status       string  `json:"status" gorm:"type:varchar(16);index;index:idx_invoice_user_currency_status,priority:3"`
-	InvoiceNo    string  `json:"invoice_no" gorm:"type:varchar(128)"`
-	FileUrl      string  `json:"file_url" gorm:"type:varchar(512)"`
-	RejectReason string  `json:"reject_reason" gorm:"type:varchar(500)"`
-	ReviewedBy   int     `json:"reviewed_by"`
-	ReviewedAt   int64   `json:"reviewed_at" gorm:"bigint"`
-	CreatedAt    int64   `json:"created_at" gorm:"bigint"`
-	UpdatedAt    int64   `json:"updated_at" gorm:"bigint"`
+	Id             int     `json:"id" gorm:"primaryKey"`
+	UserId         int     `json:"user_id" gorm:"index;index:idx_invoice_user_currency_status,priority:1"`
+	Username       string  `json:"username,omitempty" gorm:"-"`
+	Amount         float64 `json:"amount"`
+	Currency       string  `json:"currency" gorm:"type:varchar(8);index;index:idx_invoice_user_currency_status,priority:2"`
+	InvoiceType    string  `json:"invoice_type" gorm:"type:varchar(32)"`
+	Title          string  `json:"title" gorm:"type:varchar(200)"`
+	TaxNo          string  `json:"tax_no" gorm:"type:varchar(64)"`
+	CompanyAddress string  `json:"company_address" gorm:"type:varchar(256)"`
+	CompanyPhone   string  `json:"company_phone" gorm:"type:varchar(64)"`
+	BankName       string  `json:"bank_name" gorm:"type:varchar(128)"`
+	BankAccount    string  `json:"bank_account" gorm:"type:varchar(64)"`
+	Email          string  `json:"email" gorm:"type:varchar(128)"`
+	Remark         string  `json:"remark" gorm:"type:text"`
+	Status         string  `json:"status" gorm:"type:varchar(16);index;index:idx_invoice_user_currency_status,priority:3"`
+	InvoiceNo      string  `json:"invoice_no" gorm:"type:varchar(128)"`
+	FileUrl        string  `json:"file_url" gorm:"type:varchar(512)"`
+	RejectReason   string  `json:"reject_reason" gorm:"type:varchar(500)"`
+	ReviewedBy     int     `json:"reviewed_by"`
+	ReviewedAt     int64   `json:"reviewed_at" gorm:"bigint"`
+	CreatedAt      int64   `json:"created_at" gorm:"bigint"`
+	UpdatedAt      int64   `json:"updated_at" gorm:"bigint"`
 }
 
 // InvoiceSummary reports how much of a user's completed top-ups remains
@@ -301,8 +306,24 @@ func CreateInvoiceRequest(record *InvoiceRequest) error {
 	if !IsValidInvoiceType(record.InvoiceType) {
 		return ErrInvoiceTypeInvalid
 	}
-	if record.InvoiceType != InvoiceTypePersonal && strings.TrimSpace(record.TaxNo) == "" {
-		return common.NewMessage("Tax number is required for company invoices")
+	if record.InvoiceType != InvoiceTypePersonal {
+		trimmedTaxNo := strings.TrimSpace(record.TaxNo)
+		if trimmedTaxNo == "" {
+			return common.NewMessage("Tax number is required for company invoices")
+		}
+		if !isValidTaxNo(trimmedTaxNo) {
+			return common.NewMessage("Invalid tax number format")
+		}
+		record.TaxNo = trimmedTaxNo
+		if record.InvoiceType == InvoiceTypeCompanySpecial {
+			record.CompanyAddress = strings.TrimSpace(record.CompanyAddress)
+			record.CompanyPhone = strings.TrimSpace(record.CompanyPhone)
+			record.BankName = strings.TrimSpace(record.BankName)
+			record.BankAccount = strings.TrimSpace(record.BankAccount)
+			if record.CompanyAddress == "" || record.CompanyPhone == "" || record.BankName == "" || record.BankAccount == "" {
+				return common.NewMessage("Company address, phone, bank name, and bank account are required for VAT special invoices")
+			}
+		}
 	}
 	if strings.TrimSpace(record.Title) == "" ||
 		math.IsNaN(record.Amount) || math.IsInf(record.Amount, 0) || record.Amount <= 0 {
@@ -326,6 +347,15 @@ func CreateInvoiceRequest(record *InvoiceRequest) error {
 		if err := lockForUpdate(tx).Select("id").Where("id = ?", record.UserId).First(&user).Error; err != nil {
 			return err
 		}
+		var pendingCount int64
+		if err := tx.Model(&InvoiceRequest{}).
+			Where("user_id = ? AND status = ?", record.UserId, InvoiceStatusPending).
+			Count(&pendingCount).Error; err != nil {
+			return err
+		}
+		if pendingCount >= maxPendingInvoicesPerUser {
+			return common.NewMessage("Too many pending invoice requests, please wait for review before submitting more")
+		}
 		summary, err := computeInvoiceSummary(tx, record.UserId, record.Currency)
 		if err != nil {
 			return err
@@ -335,6 +365,48 @@ func CreateInvoiceRequest(record *InvoiceRequest) error {
 		}
 		return tx.Create(record).Error
 	})
+}
+
+func isValidTaxNo(taxNo string) bool {
+	if len(taxNo) < 6 || len(taxNo) > 32 {
+		return false
+	}
+	for _, r := range taxNo {
+		if !((r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || r == '-' || r == ' ') {
+			return false
+		}
+	}
+	return true
+}
+
+// HasUncoveredIssuedInvoices reports whether a user's issued invoices in
+// currency now exceed net paid top-ups (e.g. after a gateway refund or
+// chargeback) so finance operators can be alerted to void/red-flush them.
+func HasUncoveredIssuedInvoices(userId int, currency string) (uncovered bool, totalPaid float64, issuedAmount float64, err error) {
+	if userId <= 0 || !DB.Migrator().HasTable(&InvoiceRequest{}) {
+		return false, 0, 0, nil
+	}
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	if currency == "" {
+		currency = "CNY"
+	}
+	summary, err := computeInvoiceSummary(DB, userId, currency)
+	if err != nil {
+		return false, 0, 0, err
+	}
+	var issued float64
+	if err := DB.Model(&InvoiceRequest{}).
+		Select("COALESCE(SUM(amount), 0)").
+		Where("user_id = ? AND currency = ? AND status = ?", userId, currency, InvoiceStatusIssued).
+		Scan(&issued).Error; err != nil {
+		return false, 0, 0, err
+	}
+	dPaid := decimal.NewFromFloat(summary.TotalPaid).Round(2)
+	dIssued := decimal.NewFromFloat(issued).Round(2)
+	if dIssued.IsPositive() && dPaid.LessThan(dIssued) {
+		return true, summary.TotalPaid, issued, nil
+	}
+	return false, summary.TotalPaid, issued, nil
 }
 
 func populateUsernamesForIds(userIds []int) map[int]string {

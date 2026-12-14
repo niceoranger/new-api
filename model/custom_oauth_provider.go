@@ -72,6 +72,42 @@ func (CustomOAuthProvider) TableName() string {
 	return "custom_oauth_providers"
 }
 
+func (p *CustomOAuthProvider) BeforeSave(_ *gorm.DB) error {
+	if p.ClientSecret == "" || !common.CryptoSecretConfigured {
+		return nil
+	}
+	encrypted, err := encryptModelSecret(p.ClientSecret)
+	if err != nil {
+		return err
+	}
+	p.ClientSecret = encrypted
+	return nil
+}
+
+func (p *CustomOAuthProvider) AfterSave(_ *gorm.DB) error {
+	if p.ClientSecret == "" {
+		return nil
+	}
+	decrypted, err := decryptModelSecret(p.ClientSecret)
+	if err != nil {
+		return err
+	}
+	p.ClientSecret = decrypted
+	return nil
+}
+
+func (p *CustomOAuthProvider) AfterFind(_ *gorm.DB) error {
+	if p.ClientSecret == "" {
+		return nil
+	}
+	decrypted, err := decryptModelSecret(p.ClientSecret)
+	if err != nil {
+		return err
+	}
+	p.ClientSecret = decrypted
+	return nil
+}
+
 // GetAllCustomOAuthProviders returns all custom OAuth providers
 func GetAllCustomOAuthProviders() ([]*CustomOAuthProvider, error) {
 	var providers []*CustomOAuthProvider

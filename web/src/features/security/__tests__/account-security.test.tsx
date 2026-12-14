@@ -85,6 +85,8 @@ it('requires verification after username confirmation and cancels without deleti
   render(<DeleteAccountDialog open username='user' onOpenChange={vi.fn()} />)
   expect(screen.getByRole('button', { name: 'Delete Account' })).toBeDisabled()
   await user.type(screen.getByRole('textbox'), 'user')
+  expect(screen.getByRole('button', { name: 'Delete Account' })).toBeDisabled()
+  await user.click(screen.getByRole('checkbox'))
   await user.click(screen.getByRole('button', { name: 'Delete Account' }))
   expect(
     await screen.findByRole('textbox', {
@@ -170,6 +172,7 @@ it.each(['2fa', 'passkey'])(
       </QueryClientProvider>
     )
     await user.type(screen.getByRole('textbox'), 'user')
+    await user.click(screen.getByRole('checkbox'))
     await user.click(screen.getByRole('button', { name: 'Delete Account' }))
     expect(await screen.findByRole('tab', { name: 'Passkey' })).toHaveAttribute(
       'aria-selected',
@@ -243,6 +246,7 @@ it.each(['unmount', 'account change'])(
       <DeleteAccountDialog open username='user' onOpenChange={vi.fn()} />
     )
     await user.type(screen.getByRole('textbox'), 'user')
+    await user.click(screen.getByRole('checkbox'))
     await user.click(screen.getByRole('button', { name: 'Delete Account' }))
     await user.type(
       await screen.findByLabelText('Password', { selector: 'input' }),

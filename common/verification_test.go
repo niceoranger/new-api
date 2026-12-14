@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,4 +87,36 @@ func TestValidateTOTPCodeWithStepRejectsReplay(t *testing.T) {
 	nextStep, ok := validateTOTPCodeAtTime(key.Secret(), nextCode, step, nextTime)
 	require.True(t, ok)
 	assert.Equal(t, step+1, nextStep)
+}
+
+func TestRedisVerificationCodeAndCooldown(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	prevRDB, prevEnabled := RDB, RedisEnabled
+	RDB, RedisEnabled = client, true
+	t.Cleanup(func() {
+		RDB, RedisEnabled = prevRDB, prevEnabled
+	})
+
+	const key = "redis-user@example.com"
+	RegisterVerificationCodeWithKey(key, "123456", EmailVerificationPurpose)
+	// Wrong attempts discard the code after reaching the cap.
+	for range verificationMaxFailedAttempts {
+		assert.False(t, ConsumeCodeWithKey(key, "000000", EmailVerificationPurpose))
+	}
+	assert.False(t, ConsumeCodeWithKey(key, "123456", EmailVerificationPurpose))
+
+	// Fresh code is single-use via ConsumeCodeWithKey.
+	RegisterVerificationCodeWithKey(key, "654321", EmailVerificationPurpose)
+	assert.True(t, VerifyCodeWithKey(key, "654321", EmailVerificationPurpose))
+	assert.True(t, ConsumeCodeWithKey(key, "654321", EmailVerificationPurpose))
+	assert.False(t, ConsumeCodeWithKey(key, "654321", EmailVerificationPurpose))
+
+	// Cooldown blocks immediate resends and unlocks after ReleaseVerificationCooldown.
+	assert.True(t, AcquireVerificationCooldown(key, EmailVerificationPurpose, 30*time.Second))
+	assert.False(t, AcquireVerificationCooldown(key, EmailVerificationPurpose, 30*time.Second))
+	ReleaseVerificationCooldown(key, EmailVerificationPurpose)
+	assert.True(t, AcquireVerificationCooldown(key, EmailVerificationPurpose, 30*time.Second))
 }

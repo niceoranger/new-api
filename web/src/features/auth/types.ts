@@ -43,6 +43,7 @@ export interface RegisterPayload {
   verification_code?: string
   aff_code?: string
   turnstile?: string
+  legal_consent_agreed?: boolean
 }
 
 export interface PasswordResetPayload {

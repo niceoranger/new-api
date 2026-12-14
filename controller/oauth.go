@@ -522,6 +522,11 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 	if genericProvider, ok := provider.(*oauth.GenericOAuthProvider); ok {
 		// Custom provider: create user and binding in a transaction
 		err := model.DB.Transaction(func(tx *gorm.DB) error {
+			if matched, err := model.HasDeletedIdentityHashTx(tx, "custom_oauth:"+strconv.Itoa(genericProvider.GetProviderId()), oauthUser.ProviderUserID); err != nil {
+				return err
+			} else if matched {
+				user.PromoIneligible = true
+			}
 			// Create user
 			if err := user.InsertWithTx(tx, inviterId); err != nil {
 				return err
@@ -546,15 +551,15 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 		// Perform post-transaction tasks (logs, sidebar config, inviter rewards)
 		user.FinalizeOAuthUserCreation(inviterId)
 	} else {
-		// Built-in provider: create user and update provider ID in a transaction
+		// Built-in provider: populate provider ID before InsertWithTx so
+		// deleted-identity tombstone checks cover built-in OAuth identities too.
+		provider.SetProviderUserID(user, oauthUser.ProviderUserID)
 		err := model.DB.Transaction(func(tx *gorm.DB) error {
 			// Create user
 			if err := user.InsertWithTx(tx, inviterId); err != nil {
 				return err
 			}
 
-			// Set the provider user ID on the user model and update
-			provider.SetProviderUserID(user, oauthUser.ProviderUserID)
 			if err := tx.Model(user).Updates(map[string]any{
 				"github_id":   user.GitHubId,
 				"discord_id":  user.DiscordId,

@@ -332,5 +332,14 @@ func runPaymentReconcile(ctx context.Context) (map[string]int64, error) {
 			break
 		}
 	}
+
+	// Expire abandoned non-direct-pay pending subscription orders past the
+	// checkout timeout so they never permanently lock MaxPurchasePerUser.
+	staleBefore := common.GetTimestamp() - int64((directPayOrderTimeout + directPayCloseGracePeriod).Seconds())
+	if staleExpired, err := model.ExpireStaleNonDirectPaySubscriptionOrders(staleBefore); err != nil {
+		common.SysLog(common.LogText("failed to expire stale non-direct-pay subscription orders: %s", err.Error()))
+	} else {
+		summary["subscriptions_expired"] += staleExpired
+	}
 	return summary, nil
 }

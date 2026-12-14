@@ -39,6 +39,8 @@ var auditContentTemplates = map[string]string{
 	"user.2fa_backup_codes":     "Regenerated two-factor backup codes",
 	"user.security_verify":      "Completed security verification",
 	"user.password_change":      "Account password change",
+	"user.password_reset":       "Account password reset",
+	"user.legal_consent":        "Accepted legal agreements during registration",
 	"user.binding_start":        "Account binding request",
 	"user.binding_bind":         "Account binding",
 	"user.binding_unbind":       "Account unlinking",
@@ -73,6 +75,7 @@ var auditContentTemplates = map[string]string{
 	"subscription.plan_reset":       "Reset active subscriptions for plan ${plan_id}",
 	"subscription.user_plan_reset":  "Reset active plan ${plan_id} subscriptions for user ${target_user_id}",
 	"subscription.user_quota_reset": "Administrator reset the quota of subscription plan ${plan_title} (ID: ${plan_id})",
+	"subscription.order_complete":   "Administrator manually completed subscription order ${trade_no} for user ${target_user_id}",
 
 	"support_ticket.admin_reply":  "Replied to support ticket ${ticket_id}",
 	"support_ticket.admin_status": "Changed support ticket ${ticket_id} status to ${status}",

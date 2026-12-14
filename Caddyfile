@@ -22,15 +22,33 @@
 }
 
 https://{$SITE_ADDRESS} {
+	# Guard against unbounded request bodies while allowing large audio/video/file API payloads.
+	request_body {
+		max_size 130MB
+	}
+
 	# Rolling JSON access log persisted under ./logs/caddy/access.log.
-	# 持久化轮转访问日志
+	# Sensitive query parameters (tokens, OAuth codes, API keys) are redacted.
+	# Note: for high-traffic production sites, archive rotated files to cold storage
+	# so total retention stays >= 180 days even when roll_keep rotates out older segments.
 	log {
 		output file /var/log/caddy/access.log {
 			roll_size 50MiB
-			roll_keep 20
-			roll_keep_for 4320h
+			roll_keep 40
+			roll_keep_for 4440h
 		}
-		format json
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					replace token REDACTED
+					replace code REDACTED
+					replace key REDACTED
+					replace api_key REDACTED
+					replace access_token REDACTED
+				}
+			}
+		}
 	}
 
 	# Once a browser has reached this host over HTTPS, refuse plain HTTP for a

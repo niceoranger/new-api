@@ -37,11 +37,15 @@ import (
 )
 
 const (
-	lotteryHistoryLimit = 20
-	maxInvoiceTitleLen  = 200
-	maxInvoiceTaxNoLen  = 64
-	maxInvoiceEmailLen  = 128
-	maxInvoiceRemarkLen = 1000
+	lotteryHistoryLimit   = 20
+	maxInvoiceTitleLen    = 200
+	maxInvoiceTaxNoLen    = 64
+	maxInvoiceAddressLen  = 256
+	maxInvoicePhoneLen    = 64
+	maxInvoiceBankNameLen = 128
+	maxInvoiceBankAcctLen = 64
+	maxInvoiceEmailLen    = 128
+	maxInvoiceRemarkLen   = 1000
 )
 
 // GetLotteryStatus returns whether today's draw is available plus recent draws.
@@ -82,13 +86,17 @@ func DrawLottery(c *gin.Context) {
 }
 
 type createInvoiceRequest struct {
-	Amount      float64 `json:"amount"`
-	Currency    string  `json:"currency"`
-	InvoiceType string  `json:"invoice_type"`
-	Title       string  `json:"title"`
-	TaxNo       string  `json:"tax_no"`
-	Email       string  `json:"email"`
-	Remark      string  `json:"remark"`
+	Amount         float64 `json:"amount"`
+	Currency       string  `json:"currency"`
+	InvoiceType    string  `json:"invoice_type"`
+	Title          string  `json:"title"`
+	TaxNo          string  `json:"tax_no"`
+	CompanyAddress string  `json:"company_address"`
+	CompanyPhone   string  `json:"company_phone"`
+	BankName       string  `json:"bank_name"`
+	BankAccount    string  `json:"bank_account"`
+	Email          string  `json:"email"`
+	Remark         string  `json:"remark"`
 }
 
 type invoiceStatusRequest struct {
@@ -118,6 +126,10 @@ func CreateInvoiceRequest(c *gin.Context) {
 	}
 	title := strings.TrimSpace(req.Title)
 	taxNo := strings.TrimSpace(req.TaxNo)
+	companyAddress := strings.TrimSpace(req.CompanyAddress)
+	companyPhone := strings.TrimSpace(req.CompanyPhone)
+	bankName := strings.TrimSpace(req.BankName)
+	bankAccount := strings.TrimSpace(req.BankAccount)
 	email := strings.TrimSpace(req.Email)
 	remark := strings.TrimSpace(req.Remark)
 
@@ -129,7 +141,13 @@ func CreateInvoiceRequest(c *gin.Context) {
 		common.ApiErrorT(c, "Title is too long")
 		return
 	}
-	if len([]rune(taxNo)) > maxInvoiceTaxNoLen || len([]rune(email)) > maxInvoiceEmailLen || len([]rune(remark)) > maxInvoiceRemarkLen {
+	if len([]rune(taxNo)) > maxInvoiceTaxNoLen ||
+		len([]rune(companyAddress)) > maxInvoiceAddressLen ||
+		len([]rune(companyPhone)) > maxInvoicePhoneLen ||
+		len([]rune(bankName)) > maxInvoiceBankNameLen ||
+		len([]rune(bankAccount)) > maxInvoiceBankAcctLen ||
+		len([]rune(email)) > maxInvoiceEmailLen ||
+		len([]rune(remark)) > maxInvoiceRemarkLen {
 		common.ApiErrorT(c, "Input exceeds maximum allowed length")
 		return
 	}
@@ -141,15 +159,19 @@ func CreateInvoiceRequest(c *gin.Context) {
 	}
 
 	record := &model.InvoiceRequest{
-		UserId:      c.GetInt("id"),
-		Amount:      req.Amount,
-		Currency:    strings.ToUpper(strings.TrimSpace(req.Currency)),
-		InvoiceType: strings.TrimSpace(req.InvoiceType),
-		Title:       title,
-		TaxNo:       taxNo,
-		Email:       email,
-		Remark:      remark,
-		Status:      model.InvoiceStatusPending,
+		UserId:         c.GetInt("id"),
+		Amount:         req.Amount,
+		Currency:       strings.ToUpper(strings.TrimSpace(req.Currency)),
+		InvoiceType:    strings.TrimSpace(req.InvoiceType),
+		Title:          title,
+		TaxNo:          taxNo,
+		CompanyAddress: companyAddress,
+		CompanyPhone:   companyPhone,
+		BankName:       bankName,
+		BankAccount:    bankAccount,
+		Email:          email,
+		Remark:         remark,
+		Status:         model.InvoiceStatusPending,
 	}
 	if err := model.CreateInvoiceRequest(record); err != nil {
 		common.ApiError(c, err)
@@ -236,22 +258,33 @@ func UpdateInvoiceRequestStatus(c *gin.Context) {
 			targetEmail = strings.TrimSpace(user.Email)
 		}
 		if targetEmail != "" || strings.TrimSpace(userSetting.NotificationEmail) != "" || strings.TrimSpace(userSetting.WebhookUrl) != "" || strings.TrimSpace(userSetting.BarkUrl) != "" || strings.TrimSpace(userSetting.GotifyUrl) != "" {
+			// When the user provided a dedicated invoice email (e.g. corporate
+			// finance mailbox), always deliver by email regardless of their
+			// general quota-warning NotifyType preference.
+			if strings.TrimSpace(record.Email) != "" {
+				userSetting.NotifyType = dto.NotifyTypeEmail
+				userSetting.NotificationEmail = targetEmail
+			}
+			isEmailDelivery := userSetting.NotifyType == "" || userSetting.NotifyType == dto.NotifyTypeEmail
 			content := fmt.Sprintf("Your invoice request #%d has been %s.", record.Id, html.EscapeString(record.Status))
+			if record.InvoiceNo != "" {
+				content += " Invoice No: " + html.EscapeString(record.InvoiceNo)
+			}
 			if (record.Status == model.InvoiceStatusRejected || record.Status == model.InvoiceStatusVoided) && record.RejectReason != "" {
 				content += " Reason: " + html.EscapeString(record.RejectReason)
 			}
 			if record.FileUrl != "" {
-				content += " File: " + html.EscapeString(record.FileUrl)
+				if isEmailDelivery {
+					escapedURL := html.EscapeString(record.FileUrl)
+					content += fmt.Sprintf(` File: <a href="%s">%s</a>`, escapedURL, escapedURL)
+				} else {
+					// Preserve query parameters (&) unescaped for plain-text channels.
+					content += " File: " + record.FileUrl
+				}
 			}
 			uid := user.Id
-			// When the user provided a dedicated invoice email on the request,
-			// route email delivery to that address instead of their default
-			// notification mailbox.
-			if strings.TrimSpace(record.Email) != "" {
-				userSetting.NotificationEmail = targetEmail
-			}
 			gopool.Go(func() {
-				if notifyErr := service.NotifyUser(uid, targetEmail, userSetting, dto.NewNotify(dto.NotifyTypeInvoiceUpdate, "Invoice request updated", content, nil)); notifyErr != nil {
+				if notifyErr := service.NotifyUserTransactional(uid, targetEmail, userSetting, dto.NewNotify(dto.NotifyTypeInvoiceUpdate, "Invoice request updated", content, nil)); notifyErr != nil {
 					common.SysLog(common.LogText("failed to notify user %d about invoice update: %s", uid, notifyErr.Error()))
 				}
 			})

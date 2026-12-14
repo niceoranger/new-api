@@ -227,7 +227,7 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
       const qrSize = qrValue.length > 500 ? 288 : 216
       payTargetContent = (
         <div className='rounded-xl border bg-white p-4 shadow-xs'>
-          <QRCodeSVG value={qrValue} size={qrSize} level='M' marginSize={0} />
+          <QRCodeSVG value={qrValue} size={qrSize} level='M' marginSize={2} />
         </div>
       )
     } else if (safePayUrl) {

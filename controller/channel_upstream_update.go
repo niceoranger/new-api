@@ -344,11 +344,20 @@ func getFetchModelsResponseBody(method string, requestURL string, channel *model
 	return readFetchModelsResponse(response)
 }
 
+const maxFetchModelsResponseBytes = 16 << 20
+
 func readFetchModelsResponse(response *http.Response) ([]byte, error) {
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("status code: %d", response.StatusCode)
 	}
-	return io.ReadAll(response.Body)
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxFetchModelsResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxFetchModelsResponseBytes {
+		return nil, fmt.Errorf("upstream model list response exceeds %d bytes", maxFetchModelsResponseBytes)
+	}
+	return data, nil
 }
 
 // sendFetchModelsRequest sends a model list request through the channel's

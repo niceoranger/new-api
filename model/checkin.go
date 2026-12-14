@@ -1,7 +1,8 @@
 package model
 
 import (
-	"math/rand"
+	"crypto/rand"
+	"math/big"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -38,9 +39,13 @@ func GetUserCheckinRecords(userId int, startDate, endDate string) ([]Checkin, er
 	return records, err
 }
 
+func checkinToday() string {
+	return time.Now().In(lotteryLocation()).Format("2006-01-02")
+}
+
 // HasCheckedInToday 检查用户今天是否已签到
 func HasCheckedInToday(userId int) (bool, error) {
-	today := time.Now().Format("2006-01-02")
+	today := checkinToday()
 	var count int64
 	err := DB.Model(&Checkin{}).
 		Where("user_id = ? AND checkin_date = ?", userId, today).
@@ -56,6 +61,13 @@ func UserCheckin(userId int) (*Checkin, error) {
 	if !setting.Enabled {
 		return nil, common.NewMessage("Check-in feature is not enabled")
 	}
+	eligible, err := IsUserPromoEligible(userId)
+	if err != nil {
+		return nil, err
+	}
+	if !eligible {
+		return nil, common.NewMessage("Promotional benefits require a completed top-up for re-registered accounts")
+	}
 
 	// 检查今天是否已签到
 	hasChecked, err := HasCheckedInToday(userId)
@@ -66,13 +78,16 @@ func UserCheckin(userId int) (*Checkin, error) {
 		return nil, common.NewMessage("Already checked in today")
 	}
 
-	// 计算随机额度奖励
+	// 计算随机额度奖励（使用加密安全随机数）
 	quotaAwarded := setting.MinQuota
 	if setting.MaxQuota > setting.MinQuota {
-		quotaAwarded = setting.MinQuota + rand.Intn(setting.MaxQuota-setting.MinQuota+1)
+		span := int64(setting.MaxQuota - setting.MinQuota + 1)
+		if n, randErr := rand.Int(rand.Reader, big.NewInt(span)); randErr == nil {
+			quotaAwarded = setting.MinQuota + int(n.Int64())
+		}
 	}
 
-	today := time.Now().Format("2006-01-02")
+	today := checkinToday()
 	checkin := &Checkin{
 		UserId:       userId,
 		CheckinDate:  today,
@@ -99,9 +114,8 @@ func userCheckinWithTransaction(checkin *Checkin, userId int, quotaAwarded int) 
 			return common.NewMessage("Check-in failed, please try again later")
 		}
 
-		// 步骤2: 在事务中增加用户额度
-		if err := tx.Model(&User{}).Where("id = ?", userId).
-			Update("quota", gorm.Expr("quota + ?", quotaAwarded)).Error; err != nil {
+		// 步骤2: 在事务中安全增加用户额度（遵守 MaxWalletQuota 上限）
+		if err := creditTopUpQuota(tx, userId, quotaAwarded, nil); err != nil {
 			return common.NewMessage("Check-in failed: quota update error")
 		}
 
@@ -112,10 +126,7 @@ func userCheckinWithTransaction(checkin *Checkin, userId int, quotaAwarded int) 
 		return nil, err
 	}
 
-	// 事务成功后，异步更新缓存
-	go func() {
-		_ = cacheIncrUserQuota(userId, int64(quotaAwarded))
-	}()
+	syncCreditUserQuotaCache(userId, quotaAwarded, common.LogText("daily check-in"))
 
 	return checkin, nil
 }

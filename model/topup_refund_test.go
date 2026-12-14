@@ -2,14 +2,21 @@ package model
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 func TestRefundTopUpClawsBackQuotaAndIsIdempotent(t *testing.T) {
@@ -469,4 +476,241 @@ func TestDeleteOldLogBatchRespectsBatchLimit(t *testing.T) {
 	var remainingNew int64
 	require.NoError(t, LOG_DB.Model(&Log{}).Where("model_name = ? AND created_at >= ?", marker, cutoff).Count(&remainingNew).Error)
 	assert.Equal(t, int64(1), remainingNew)
+}
+
+func TestRefundSucceedsAfterUserSelfDeletion(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&InvoiceRequest{}, &TopUpRefund{}, &DeletedIdentityHash{}, &UserSubscription{}))
+
+	user := &User{
+		Username: "deleted_refund_" + common.GetRandomString(8),
+		Email:    "deleted_refund_" + common.GetRandomString(6) + "@example.com",
+		AffCode:  "delref_" + common.GetRandomString(6),
+		Status:   common.UserStatusEnabled,
+		Quota:    5_000_000,
+	}
+	require.NoError(t, DB.Create(user).Error)
+
+	gatewayTradeNo := "del-gw-" + common.GetRandomString(10)
+	require.NoError(t, DB.Create(&TopUp{
+		UserId:          user.Id,
+		Amount:          10,
+		Money:           100,
+		Currency:        "CNY",
+		TradeNo:         gatewayTradeNo,
+		PaymentMethod:   PaymentMethodAlipayDirect,
+		PaymentProvider: PaymentProviderAlipay,
+		CreateTime:      time.Now().Unix(),
+		Status:          common.TopUpStatusSuccess,
+	}).Error)
+
+	opTradeNo := "del-op-" + common.GetRandomString(10)
+	require.NoError(t, DB.Create(&TopUp{
+		UserId:          user.Id,
+		Amount:          10,
+		Money:           100,
+		Currency:        "CNY",
+		TradeNo:         opTradeNo,
+		PaymentMethod:   PaymentMethodAlipayDirect,
+		PaymentProvider: PaymentProviderAlipay,
+		CreateTime:      time.Now().Unix(),
+		Status:          common.TopUpStatusSuccess,
+	}).Error)
+
+	require.NoError(t, DB.Delete(user).Error)
+
+	gwRes, err := ApplyGatewayRefund(gatewayTradeNo, PaymentProviderAlipay, "gw-ref-deleted-1", decimal.NewFromInt(100), "after self-delete")
+	require.NoError(t, err)
+	assert.True(t, gwRes.Applied)
+	assert.Zero(t, gwRes.Deducted)
+	assert.Equal(t, int(10*common.QuotaPerUnit), gwRes.Shortfall)
+	assert.Equal(t, common.TopUpStatusRefunded, GetTopUpByTradeNo(gatewayTradeNo).Status)
+
+	_, deducted, shortfall, err := RefundTopUp(opTradeNo, "operator refund after self-delete", 1, "127.0.0.1")
+	require.NoError(t, err)
+	assert.Zero(t, deducted)
+	assert.Equal(t, int(10*common.QuotaPerUnit), shortfall)
+	assert.Equal(t, common.TopUpStatusRefunded, GetTopUpByTradeNo(opTradeNo).Status)
+}
+
+func TestSelfDeleteTombstonePreventsReRegisterBonusFarming(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&DeletedIdentityHash{}, &UserSubscription{}, &TopUp{}, &LotteryRecord{}, &LotteryBudget{}, &Checkin{}))
+
+	oldNewUserQuota := common.QuotaForNewUser
+	common.QuotaForNewUser = 10000
+	t.Cleanup(func() { common.QuotaForNewUser = oldNewUserQuota })
+
+	email := "farm_" + common.GetRandomString(8) + "@example.com"
+	u1 := &User{
+		Username: "farm1_" + common.GetRandomString(6),
+		Password: "password123",
+		Email:    email,
+	}
+	require.NoError(t, u1.Insert(0))
+	assert.Equal(t, 10000, u1.Quota)
+	assert.False(t, u1.PromoIneligible)
+
+	require.NoError(t, DB.Create(&UserSubscription{
+		UserId:    u1.Id,
+		PlanId:    1,
+		Status:    "active",
+		StartTime: time.Now().Unix(),
+		EndTime:   time.Now().Add(24 * time.Hour).Unix(),
+	}).Error)
+
+	_, err := u1.delete(nil)
+	require.NoError(t, err)
+
+	var activeSubs int64
+	require.NoError(t, DB.Model(&UserSubscription{}).Where("user_id = ? AND status = ?", u1.Id, "active").Count(&activeSubs).Error)
+	assert.Zero(t, activeSubs)
+
+	u2 := &User{
+		Username: "farm2_" + common.GetRandomString(6),
+		Password: "password123",
+		Email:    email,
+	}
+	require.NoError(t, u2.Insert(0))
+	assert.True(t, u2.PromoIneligible)
+	assert.Zero(t, u2.Quota)
+
+	eligible, err := IsUserPromoEligible(u2.Id)
+	require.NoError(t, err)
+	assert.False(t, eligible)
+
+	require.NoError(t, DB.Create(&TopUp{
+		UserId:     u2.Id,
+		Amount:     10,
+		Money:      10,
+		Currency:   "CNY",
+		TradeNo:    "paid-unlock-" + common.GetRandomString(8),
+		CreateTime: time.Now().Unix(),
+		Status:     common.TopUpStatusSuccess,
+	}).Error)
+	eligible, err = IsUserPromoEligible(u2.Id)
+	require.NoError(t, err)
+	assert.True(t, eligible)
+}
+
+func TestCommercialHardeningDatabaseMatrix(t *testing.T) {
+	dialects := []struct {
+		name      common.DatabaseType
+		env       string
+		dialector func(string) gorm.Dialector
+	}{
+		{name: common.DatabaseTypeSQLite, dialector: func(string) gorm.Dialector { return sqlite.Open(":memory:") }},
+		{name: common.DatabaseTypeMySQL, env: "TEST_MYSQL_DSN", dialector: func(dsn string) gorm.Dialector { return mysql.Open(dsn) }},
+		{name: common.DatabaseTypePostgreSQL, env: "TEST_POSTGRES_DSN", dialector: func(dsn string) gorm.Dialector {
+			return postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+		}},
+	}
+
+	models := []any{
+		&User{}, &DeletedIdentityHash{}, &TopUp{}, &TopUpRefund{}, &InvoiceRequest{},
+		&SubscriptionPlan{}, &SubscriptionOrder{}, &UserSubscription{},
+		&SupportTicket{}, &SupportTicketMessage{},
+		&Channel{}, &Ability{}, &TwoFA{}, &CustomOAuthProvider{},
+		&UserAccessToken{}, &UserSession{}, &Token{}, &Log{},
+	}
+
+	for _, d := range dialects {
+		t.Run(string(d.name), func(t *testing.T) {
+			dsn := ""
+			if d.env != "" {
+				dsn = strings.TrimSpace(os.Getenv(d.env))
+				if dsn == "" {
+					t.Skip(d.env + " is not configured")
+				}
+			}
+			db, err := gorm.Open(d.dialector(dsn), &gorm.Config{})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = sqlDB.Close() })
+
+			prevDB, prevLogDB := DB, LOG_DB
+			prevMain, prevLog := common.MainDatabaseType(), common.LogDatabaseType()
+			prevSecret, prevCfg := common.CryptoSecret, common.CryptoSecretConfigured
+			DB, LOG_DB = db, db
+			common.SetDatabaseTypes(d.name, d.name)
+			initCol()
+			common.CryptoSecret = "matrix-test-secret-0123456789abcdef"
+			common.CryptoSecretConfigured = true
+			t.Cleanup(func() {
+				DB, LOG_DB = prevDB, prevLogDB
+				common.SetDatabaseTypes(prevMain, prevLog)
+				initCol()
+				common.CryptoSecret = prevSecret
+				common.CryptoSecretConfigured = prevCfg
+			})
+
+			verQuery := "SELECT version()"
+			if d.name == common.DatabaseTypeSQLite {
+				verQuery = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(verQuery).Scan(&version).Error)
+			t.Logf("database=%s version=%s", d.name, version)
+
+			// 1. Fresh AutoMigrate + 2nd idempotent run.
+			require.NoError(t, db.AutoMigrate(models...))
+			require.NoError(t, db.AutoMigrate(models...))
+
+			// 2. Simulate upgrading from a pre-change schema (existing rows without new columns/table).
+			legacyUser := &User{
+				Username: "legacy_u_" + common.GetRandomString(6),
+				AffCode:  "leg_" + common.GetRandomString(6),
+				Email:    "legacy_" + common.GetRandomString(6) + "@example.test",
+				Status:   common.UserStatusEnabled,
+				Quota:    500000,
+			}
+			require.NoError(t, db.Create(legacyUser).Error)
+			if d.name != common.DatabaseTypeSQLite {
+				require.NoError(t, db.Migrator().DropTable(&DeletedIdentityHash{}))
+				require.NoError(t, db.Migrator().DropColumn(&User{}, "promo_ineligible"))
+				require.NoError(t, db.Migrator().DropColumn(&InvoiceRequest{}, "company_address"))
+				require.NoError(t, db.Migrator().DropColumn(&InvoiceRequest{}, "company_phone"))
+				require.NoError(t, db.Migrator().DropColumn(&InvoiceRequest{}, "bank_name"))
+				require.NoError(t, db.Migrator().DropColumn(&InvoiceRequest{}, "bank_account"))
+				require.NoError(t, db.AutoMigrate(models...))
+				require.NoError(t, db.AutoMigrate(models...))
+				var afterUpgrade User
+				require.NoError(t, db.First(&afterUpgrade, legacyUser.Id).Error)
+				assert.Equal(t, legacyUser.Username, afterUpgrade.Username)
+				assert.Equal(t, 500000, afterUpgrade.Quota)
+				assert.False(t, afterUpgrade.PromoIneligible)
+			}
+
+			// 3. Soft-deleted user gateway refund + tombstone + VAT special invoice + encrypted channel key.
+			tradeNo := "M3DB-" + common.GetRandomString(10)
+			require.NoError(t, db.Create(&TopUp{
+				UserId: legacyUser.Id, Amount: 1, Money: 100, Currency: "CNY",
+				TradeNo: tradeNo, PaymentMethod: PaymentMethodAlipayDirect, PaymentProvider: PaymentProviderAlipay,
+				CreateTime: time.Now().Unix(), Status: common.TopUpStatusSuccess,
+			}).Error)
+			require.NoError(t, CreateInvoiceRequest(&InvoiceRequest{
+				UserId: legacyUser.Id, Amount: 50, Currency: "CNY", InvoiceType: InvoiceTypeCompanySpecial,
+				Title: "Matrix Co", TaxNo: "91310000MA1FL8XQ30", Email: "fin@matrix.test",
+				CompanyAddress: "1 Matrix Way", CompanyPhone: "021-88889999", BankName: "Matrix Bank", BankAccount: "622288889999",
+			}))
+			require.NoError(t, db.Delete(legacyUser).Error)
+			res, err := ApplyGatewayRefund(tradeNo, PaymentProviderAlipay, "ref-"+tradeNo, decimal.NewFromInt(100), "chargeback")
+			require.NoError(t, err)
+			assert.True(t, res.Applied)
+			assert.True(t, res.FullRefund)
+
+			ch := Channel{Type: constant.ChannelTypeOpenAI, Name: "m3db-ch-" + common.GetRandomString(4), Key: "sk-matrix-secret", Status: common.ChannelStatusEnabled, Models: "gpt-4o", Group: "default"}
+			require.NoError(t, ch.Insert())
+			loadedCh, err := GetChannelById(ch.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, "sk-matrix-secret", loadedCh.Key)
+			_, err = UpdateChannelLocked(ch.Id, func(c *Channel) error {
+				c.Key = "sk-matrix-rotated"
+				return nil
+			})
+			require.NoError(t, err)
+			loadedCh, err = GetChannelById(ch.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, "sk-matrix-rotated", loadedCh.Key)
+		})
+	}
 }

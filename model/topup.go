@@ -349,7 +349,7 @@ func RechargeDirectPay(tradeNo string, expectedPaymentProvider string, callerIp 
 			alreadyDone = true
 			return nil
 		}
-		if topUp.Status != common.TopUpStatusPending {
+		if topUp.Status != common.TopUpStatusPending && topUp.Status != common.TopUpStatusExpired {
 			return ErrTopUpStatusInvalid
 		}
 		var quotaErr error
@@ -414,7 +414,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (alreadyDo
 			alreadyDone = true
 			return nil
 		}
-		if topUp.Status != common.TopUpStatusPending {
+		if topUp.Status != common.TopUpStatusPending && topUp.Status != common.TopUpStatusExpired {
 			return ErrTopUpStatusInvalid
 		}
 
@@ -728,11 +728,18 @@ func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string)
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		// Lock the user row before reading invoice totals or locking top_ups so
 		// concurrent CreateInvoiceRequest / SetInvoiceRequestStatus transactions
-		// serialize cleanly without TOCTOU gaps or deadlocks.
+		// serialize cleanly without TOCTOU gaps or deadlocks. Include soft-deleted
+		// users so operator refunds still succeed after account self-deletion.
 		var user User
-		if err := lockForUpdate(tx).Select("id", "quota").Where("id = ?", ownerHint.UserId).First(&user).Error; err != nil {
-			return err
+		userFound := true
+		if err := lockForUpdate(tx).Unscoped().Select("id", "quota", "deleted_at").Where("id = ?", ownerHint.UserId).First(&user).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				userFound = false
+			} else {
+				return err
+			}
 		}
+		userActive := userFound && !user.DeletedAt.Valid
 
 		topUp := &TopUp{}
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
@@ -795,15 +802,41 @@ func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string)
 				return ErrInvalidTopUpQuota
 			}
 			remainingQuota := max(creditedQuota-alreadyDeducted-alreadyShortfall, 0)
-			deducted = min(max(user.Quota, 0), remainingQuota)
-			shortfall = remainingQuota - deducted
-			if deducted > 0 {
-				if err := tx.Model(&User{}).
-					Where("id = ? AND quota >= ?", user.Id, deducted).
-					Update("quota", gorm.Expr("quota - ?", deducted)).Error; err != nil {
-					return err
+			if userActive && remainingQuota > 0 {
+				deducted = min(max(user.Quota, 0), remainingQuota)
+				if deducted > 0 {
+					res := tx.Model(&User{}).
+						Where("id = ? AND quota >= ?", user.Id, deducted).
+						Update("quota", gorm.Expr("quota - ?", deducted))
+					if res.Error != nil {
+						return res.Error
+					}
+					if res.RowsAffected == 0 {
+						// Concurrent spend (e.g. SQLite without FOR UPDATE) lowered quota;
+						// re-read and deduct whatever remains so no ghost deduction is logged.
+						var fresh User
+						if err := tx.Select("id", "quota").Where("id = ?", user.Id).First(&fresh).Error; err != nil {
+							deducted = 0
+						} else {
+							deducted = min(max(fresh.Quota, 0), remainingQuota)
+							if deducted > 0 {
+								retryRes := tx.Model(&User{}).
+									Where("id = ? AND quota >= ?", user.Id, deducted).
+									Update("quota", gorm.Expr("quota - ?", deducted))
+								if retryRes.Error != nil {
+									return retryRes.Error
+								}
+								if retryRes.RowsAffected == 0 {
+									deducted = 0
+								}
+							}
+						}
+					}
 				}
+			} else {
+				deducted = 0
 			}
+			shortfall = remainingQuota - deducted
 		}
 
 		// Record the operator refund using OnConflict DoNothing (safe on

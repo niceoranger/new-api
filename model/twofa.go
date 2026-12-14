@@ -25,6 +25,42 @@ type TwoFA struct {
 	DeletedAt      gorm.DeletedAt `json:"-" gorm:"index"`
 }
 
+func (t *TwoFA) BeforeSave(_ *gorm.DB) error {
+	if t.Secret == "" || !common.CryptoSecretConfigured {
+		return nil
+	}
+	encrypted, err := encryptModelSecret(t.Secret)
+	if err != nil {
+		return err
+	}
+	t.Secret = encrypted
+	return nil
+}
+
+func (t *TwoFA) AfterSave(_ *gorm.DB) error {
+	if t.Secret == "" {
+		return nil
+	}
+	decrypted, err := decryptModelSecret(t.Secret)
+	if err != nil {
+		return err
+	}
+	t.Secret = decrypted
+	return nil
+}
+
+func (t *TwoFA) AfterFind(_ *gorm.DB) error {
+	if t.Secret == "" {
+		return nil
+	}
+	decrypted, err := decryptModelSecret(t.Secret)
+	if err != nil {
+		return err
+	}
+	t.Secret = decrypted
+	return nil
+}
+
 // TwoFABackupCode 备用码使用记录表
 type TwoFABackupCode struct {
 	Id        int            `json:"id" gorm:"primaryKey"`

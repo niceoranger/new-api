@@ -31,7 +31,21 @@ const (
 	TicketStatusOpen       = "open"
 	TicketStatusProcessing = "processing"
 	TicketStatusClosed     = "closed"
+
+	MaxOpenTicketsPerUser = 5
+	MaxMessagesPerTicket  = 200
 )
+
+var ValidTicketCategories = []string{"general", "billing", "technical", "account", "invoice", "other"}
+
+func IsValidTicketCategory(category string) bool {
+	for _, allowed := range ValidTicketCategories {
+		if category == allowed {
+			return true
+		}
+	}
+	return false
+}
 
 var (
 	ErrTicketNotFound      error = common.NewMessage("Ticket not found")
@@ -81,6 +95,12 @@ func CreateSupportTicket(ticket *SupportTicket, firstMessage string) error {
 	if content == "" {
 		return common.NewMessage("Content is required")
 	}
+	ticket.Category = strings.TrimSpace(ticket.Category)
+	if ticket.Category == "" {
+		ticket.Category = "general"
+	} else if !IsValidTicketCategory(ticket.Category) {
+		return common.NewMessage("Invalid ticket category")
+	}
 	now := time.Now().Unix()
 	ticket.CreatedAt = now
 	ticket.UpdatedAt = now
@@ -90,6 +110,15 @@ func CreateSupportTicket(ticket *SupportTicket, firstMessage string) error {
 		ticket.Status = TicketStatusOpen
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
+		var openCount int64
+		if err := tx.Model(&SupportTicket{}).
+			Where("user_id = ? AND status IN ?", ticket.UserId, []string{TicketStatusOpen, TicketStatusProcessing}).
+			Count(&openCount).Error; err != nil {
+			return err
+		}
+		if openCount >= MaxOpenTicketsPerUser {
+			return common.NewMessage("Too many open support tickets, please close resolved tickets before opening a new one")
+		}
 		if err := tx.Create(ticket).Error; err != nil {
 			return err
 		}
@@ -218,8 +247,18 @@ func GetSupportTicket(id int) (*SupportTicket, error) {
 }
 
 func ListSupportTicketMessages(ticketId int) ([]*SupportTicketMessage, error) {
+	return ListSupportTicketMessagesPaginated(ticketId, 0, MaxMessagesPerTicket)
+}
+
+func ListSupportTicketMessagesPaginated(ticketId, offset, limit int) ([]*SupportTicketMessage, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 || limit > MaxMessagesPerTicket {
+		limit = MaxMessagesPerTicket
+	}
 	var messages []*SupportTicketMessage
-	err := DB.Where("ticket_id = ?", ticketId).Order("id asc").Find(&messages).Error
+	err := DB.Where("ticket_id = ?", ticketId).Order("id asc").Offset(offset).Limit(limit).Find(&messages).Error
 	return messages, err
 }
 
@@ -239,6 +278,13 @@ func AddSupportTicketMessage(ticketId, userId int, isAdmin bool, content string)
 		}
 		if ticket.Status == TicketStatusClosed {
 			return ErrTicketClosed
+		}
+		var msgCount int64
+		if err := tx.Model(&SupportTicketMessage{}).Where("ticket_id = ?", ticketId).Count(&msgCount).Error; err != nil {
+			return err
+		}
+		if msgCount >= MaxMessagesPerTicket {
+			return common.NewMessage("Maximum messages reached for this ticket; please open a new ticket")
 		}
 		if err := tx.Create(&SupportTicketMessage{
 			TicketId:  ticketId,

@@ -85,6 +85,10 @@ export function Invoices() {
   const [invoiceType, setInvoiceType] = useState<InvoiceType>('personal')
   const [title, setTitle] = useState('')
   const [taxNo, setTaxNo] = useState('')
+  const [companyAddress, setCompanyAddress] = useState('')
+  const [companyPhone, setCompanyPhone] = useState('')
+  const [bankName, setBankName] = useState('')
+  const [bankAccount, setBankAccount] = useState('')
   const [email, setEmail] = useState(() => user?.email ?? '')
   const [remark, setRemark] = useState('')
   const [cancelTargetId, setCancelTargetId] = useState<number | null>(null)
@@ -121,6 +125,13 @@ export function Invoices() {
   const exceedsAvailable =
     summary !== undefined && parsedAmount > availableAmount + 0.001
   const companyInvoice = invoiceType !== 'personal'
+  const specialVatInvoice = invoiceType === 'company_special'
+  const missingSpecialVatFields =
+    specialVatInvoice &&
+    (!companyAddress.trim() ||
+      !companyPhone.trim() ||
+      !bankName.trim() ||
+      !bankAccount.trim())
 
   useEffect(() => {
     if (!email && user?.email) {
@@ -150,6 +161,10 @@ export function Invoices() {
         invoice_type: invoiceType,
         title,
         tax_no: taxNo,
+        company_address: specialVatInvoice ? companyAddress : '',
+        company_phone: specialVatInvoice ? companyPhone : '',
+        bank_name: specialVatInvoice ? bankName : '',
+        bank_account: specialVatInvoice ? bankAccount : '',
         email,
         remark,
       }),
@@ -158,6 +173,10 @@ export function Invoices() {
       setAmount('')
       setTitle('')
       setTaxNo('')
+      setCompanyAddress('')
+      setCompanyPhone('')
+      setBankName('')
+      setBankAccount('')
       setEmail('')
       setRemark('')
       invalidate()
@@ -307,8 +326,13 @@ export function Invoices() {
                         {row.invoice_no || t('invoices.viewFile')}
                       </a>
                     ) : (
-                      row.invoice_no || row.reject_reason || '-'
+                      <span>{row.invoice_no || (!row.reject_reason ? '-' : '')}</span>
                     )}
+                    {row.reject_reason ? (
+                      <p className='text-destructive mt-0.5 text-xs'>
+                        {row.reject_reason}
+                      </p>
+                    ) : null}
                   </td>
                   <td className='px-4 py-2.5'>
                     <InvoiceStatusBadge status={row.status} />
@@ -389,7 +413,8 @@ export function Invoices() {
     exceedsAvailable ||
     !title.trim() ||
     !currency ||
-    (companyInvoice && !taxNo.trim())
+    (companyInvoice && !taxNo.trim()) ||
+    missingSpecialVatFields
 
   return (
     <SectionPageLayout>
@@ -568,6 +593,42 @@ export function Invoices() {
                     aria-label={t('invoices.email')}
                     maxLength={128}
                   />
+                  {specialVatInvoice && (
+                    <>
+                      <Input
+                        value={companyAddress}
+                        onChange={(event) =>
+                          setCompanyAddress(event.target.value)
+                        }
+                        placeholder={t('invoices.companyAddress')}
+                        aria-label={t('invoices.companyAddress')}
+                        maxLength={256}
+                      />
+                      <Input
+                        value={companyPhone}
+                        onChange={(event) =>
+                          setCompanyPhone(event.target.value)
+                        }
+                        placeholder={t('invoices.companyPhone')}
+                        aria-label={t('invoices.companyPhone')}
+                        maxLength={64}
+                      />
+                      <Input
+                        value={bankName}
+                        onChange={(event) => setBankName(event.target.value)}
+                        placeholder={t('invoices.bankName')}
+                        aria-label={t('invoices.bankName')}
+                        maxLength={128}
+                      />
+                      <Input
+                        value={bankAccount}
+                        onChange={(event) => setBankAccount(event.target.value)}
+                        placeholder={t('invoices.bankAccount')}
+                        aria-label={t('invoices.bankAccount')}
+                        maxLength={64}
+                      />
+                    </>
+                  )}
                 </div>
                 <Textarea
                   value={remark}
@@ -588,6 +649,11 @@ export function Invoices() {
                 {companyInvoice && !taxNo.trim() && (
                   <p className='text-destructive mt-2 text-xs'>
                     {t('invoices.taxNoRequired')}
+                  </p>
+                )}
+                {missingSpecialVatFields && (
+                  <p className='text-destructive mt-2 text-xs'>
+                    {t('invoices.specialFieldsRequired')}
                   </p>
                 )}
                 <div className='mt-3 flex flex-wrap items-center gap-2'>

@@ -316,7 +316,17 @@ func getPayMoney(amount int64, group string) float64 {
 	}
 
 	dPrice := decimal.NewFromFloat(operation_setting.Price)
-	payMoney := dAmount.Mul(dPrice).Mul(topUpChargeMultiplier(group, decimal.NewFromInt(amount)))
+	// In CNY display mode, AmountDiscount keys are denominated in CNY yuan
+	// (applied in quoteCnyTopUp). Do not apply those yuan-keyed discounts to a
+	// legacy unit-denominated `amount`, or discounts would be amplified by Price.
+	multiplier := decimal.NewFromFloat(1)
+	if topupGroupRatio := common.GetTopupGroupRatio(group); topupGroupRatio != 0 {
+		multiplier = decimal.NewFromFloat(topupGroupRatio)
+	}
+	if !isCnyPriced() {
+		multiplier = topUpChargeMultiplier(group, decimal.NewFromInt(amount))
+	}
+	payMoney := dAmount.Mul(dPrice).Mul(multiplier)
 
 	return payMoney.InexactFloat64()
 }

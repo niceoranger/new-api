@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/pprof"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/shirou/gopsutil/cpu"
@@ -15,6 +17,8 @@ const cpuProfileThreshold = 80.0
 
 // cpuProfileDuration is how long each CPU profile records.
 const cpuProfileDuration = 10 * time.Second
+
+const maxRetainedCPUProfiles = 10
 
 // Monitor 定时监控cpu使用率，超过阈值输出pprof文件
 func Monitor() {
@@ -48,5 +52,33 @@ func writeCPUProfile(now time.Time) error {
 	}
 	time.Sleep(cpuProfileDuration)
 	pprof.StopCPUProfile()
+	pruneCPUProfiles(dir, maxRetainedCPUProfiles)
 	return nil
+}
+
+func pruneCPUProfiles(dir string, keep int) {
+	if keep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var profiles []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, "cpu-") && strings.HasSuffix(name, ".pprof") {
+			profiles = append(profiles, name)
+		}
+	}
+	if len(profiles) <= keep {
+		return
+	}
+	slices.Sort(profiles)
+	for _, old := range profiles[:len(profiles)-keep] {
+		_ = os.Remove(filepath.Join(dir, old))
+	}
 }

@@ -212,8 +212,17 @@ export function processChartData(
     }
   }
 
-  const { config } = getCurrencyDisplay()
+  const { config, meta } = getCurrencyDisplay()
   const quotaPerUnit = config.quotaPerUnit
+  let usageExchangeRate = 1
+  if (meta.kind !== 'tokens' && 'exchangeRate' in meta) {
+    usageExchangeRate = meta.exchangeRate
+  }
+  const toDisplayUsage = (rawQuota: number) => {
+    if (!rawQuota) return 0
+    if (meta.kind === 'tokens') return rawQuota
+    return Number(((rawQuota / quotaPerUnit) * usageExchangeRate).toFixed(4))
+  }
 
   // Aggregate all metrics by time and model
   const timeModelMap = new Map<
@@ -333,9 +342,7 @@ export function processChartData(
     let timeData = sortedModels.map((model) => {
       const stats = timeModelMap.get(time)?.get(model)
       const rawQuota = Number(stats?.quota) || 0
-      const usd = rawQuota ? rawQuota / quotaPerUnit : 0
-      // Match legacy frontend getQuotaWithUnit(..., 4)
-      const usage = usd ? Number(usd.toFixed(4)) : 0
+      const usage = toDisplayUsage(rawQuota)
       return {
         Time: time,
         Model: model,
@@ -371,8 +378,7 @@ export function processChartData(
     sortedModels.forEach((model) => {
       const stats = modelMap?.get(model)
       const rawQuota = Number(stats?.quota) || 0
-      const usd = rawQuota ? rawQuota / quotaPerUnit : 0
-      const usage = usd ? Number(usd.toFixed(4)) : 0
+      const usage = toDisplayUsage(rawQuota)
       timeSum += rawQuota
       const key = topAreaModels.has(model) ? model : otherLabel
       const prev = buckets.get(key) || { rawQuota: 0, usage: 0 }

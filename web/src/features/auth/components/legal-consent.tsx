@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Fragment } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Checkbox } from '@/components/ui/checkbox'
@@ -38,10 +39,18 @@ export function LegalConsent({
   className,
 }: LegalConsentProps) {
   const { t } = useTranslation()
-  const hasUserAgreement = Boolean(status?.user_agreement_enabled)
-  const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
+  const links: Array<{ label: string; href: string }> = []
+  if (status?.user_agreement_enabled) {
+    links.push({ label: 'User Agreement', href: '/user-agreement' })
+  }
+  if (status?.privacy_policy_enabled) {
+    links.push({ label: 'Privacy Policy', href: '/privacy-policy' })
+  }
+  if (status?.refund_policy_enabled) {
+    links.push({ label: 'Refund Policy', href: '/refund-policy' })
+  }
 
-  if (!hasUserAgreement && !hasPrivacyPolicy) {
+  if (links.length === 0) {
     return null
   }
 
@@ -68,27 +77,26 @@ export function LegalConsent({
       >
         <span>
           {t('I have read and agree to the')}{' '}
-          {hasUserAgreement && (
-            <a
-              href='/user-agreement'
-              target='_blank'
-              rel='noopener noreferrer'
-              className='text-primary hover:underline'
-            >
-              {t('User Agreement')}
-            </a>
-          )}
-          {hasUserAgreement && hasPrivacyPolicy && ` ${t('and')} `}
-          {hasPrivacyPolicy && (
-            <a
-              href='/privacy-policy'
-              target='_blank'
-              rel='noopener noreferrer'
-              className='text-primary hover:underline'
-            >
-              {t('Privacy Policy')}
-            </a>
-          )}
+          {links.map((item, index) => {
+            let separator = ''
+            if (index > 0) {
+              separator =
+                index === links.length - 1 ? ` ${t('and')} ` : ', '
+            }
+            return (
+              <Fragment key={item.href}>
+                {separator}
+                <a
+                  href={item.href}
+                  target='_blank'
+                  rel='noopener noreferrer'
+                  className='text-primary hover:underline'
+                >
+                  {t(item.label)}
+                </a>
+              </Fragment>
+            )
+          })}
           .
         </span>
       </Label>

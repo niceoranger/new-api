@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Fragment } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
@@ -39,55 +40,42 @@ export function TermsFooter({
       ? 'By clicking sign in, you agree to our'
       : 'By creating an account, you agree to our'
 
-  const hasUserAgreement = Boolean(status?.user_agreement_enabled)
-  const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
+  const activeLinks: Array<{ label: string; href: string }> = []
+  if (status?.user_agreement_enabled) {
+    activeLinks.push({ label: 'User Agreement', href: '/user-agreement' })
+  }
+  if (status?.privacy_policy_enabled) {
+    activeLinks.push({ label: 'Privacy Policy', href: '/privacy-policy' })
+  }
+  if (status?.refund_policy_enabled) {
+    activeLinks.push({ label: 'Refund Policy', href: '/refund-policy' })
+  }
 
-  if (!hasUserAgreement && !hasPrivacyPolicy) {
+  if (activeLinks.length === 0) {
     return null
   }
-
-  const agreementLink = {
-    label: 'User Agreement',
-    href: '/user-agreement',
-  }
-  const privacyLink = {
-    label: 'Privacy Policy',
-    href: '/privacy-policy',
-  }
-
-  const activeLinks =
-    hasUserAgreement || hasPrivacyPolicy
-      ? ([
-          hasUserAgreement ? agreementLink : null,
-          hasPrivacyPolicy ? privacyLink : null,
-        ].filter(Boolean) as Array<{ label: string; href: string }>)
-      : [agreementLink, privacyLink]
-
-  const [firstLink, secondLink] = activeLinks
 
   return (
     <p className={cn('text-muted-foreground text-center text-xs', className)}>
       {t(text)}{' '}
-      {firstLink && (
-        <a
-          href={firstLink.href}
-          className='hover:text-primary underline underline-offset-4'
-        >
-          {t(firstLink.label)}
-        </a>
-      )}
-      {secondLink && (
-        <>
-          {' '}
-          {t('and')}{' '}
-          <a
-            href={secondLink.href}
-            className='hover:text-primary underline underline-offset-4'
-          >
-            {t(secondLink.label)}
-          </a>
-        </>
-      )}
+      {activeLinks.map((item, index) => {
+        let separator = ''
+        if (index > 0) {
+          separator =
+            index === activeLinks.length - 1 ? ` ${t('and')} ` : ', '
+        }
+        return (
+          <Fragment key={item.href}>
+            {separator}
+            <a
+              href={item.href}
+              className='hover:text-primary underline underline-offset-4'
+            >
+              {t(item.label)}
+            </a>
+          </Fragment>
+        )
+      })}
       .
     </p>
   )

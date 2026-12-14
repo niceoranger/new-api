@@ -214,9 +214,7 @@ export function LotterySettingsSection(props: LotterySettingsSectionProps) {
                 <FormControl>
                   <Textarea
                     rows={8}
-                    placeholder={t(
-                      '[{"label":"lottery.prize.thanks","quota":0,"weight":4500}]'
-                    )}
+                    placeholder='[{"label":"lottery.prize.thanks","quota":0,"weight":4500}]'
                     {...field}
                   />
                 </FormControl>

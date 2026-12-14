@@ -108,8 +108,40 @@ var (
 	// systemTaskWakeup signals the runner to check for runnable tasks
 	// immediately instead of waiting for the idle poll. Buffered so a signal
 	// raised while the runner is busy is not lost and is handled on the next loop.
-	systemTaskWakeup = make(chan struct{}, 1)
+	systemTaskWakeup     = make(chan struct{}, 1)
+	systemTaskRunnerMu   sync.Mutex
+	systemTaskStopCancel context.CancelFunc
+	systemTaskRunnerDone chan struct{}
+	systemTaskActiveWG   sync.WaitGroup
 )
+
+// StopSystemTaskRunner signals the background system task runner to stop
+// claiming new work and waits for in-flight tasks up to ctx's deadline.
+func StopSystemTaskRunner(ctx context.Context) {
+	systemTaskRunnerMu.Lock()
+	cancel := systemTaskStopCancel
+	done := systemTaskRunnerDone
+	systemTaskRunnerMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		}
+	}
+	activeDone := make(chan struct{})
+	go func() {
+		systemTaskActiveWG.Wait()
+		close(activeDone)
+	}()
+	select {
+	case <-activeDone:
+	case <-ctx.Done():
+	}
+}
 
 // notifySystemTaskRunner wakes the runner without blocking. If a wakeup is
 // already pending it is a no-op, which is fine since one pass drains all work.
@@ -126,8 +158,16 @@ func StartSystemTaskRunner() {
 			return
 		}
 
+		runCtx, runCancel := context.WithCancel(context.Background())
+		doneCh := make(chan struct{})
+		systemTaskRunnerMu.Lock()
+		systemTaskStopCancel = runCancel
+		systemTaskRunnerDone = doneCh
+		systemTaskRunnerMu.Unlock()
+
 		runnerID := fmt.Sprintf("%s-%s", common.NodeName, common.GetRandomString(8))
 		gopool.Go(func() {
+			defer close(doneCh)
 			logger.LogInfo(context.Background(), common.LogText("system task runner started: runner=%s idle_interval=%s", runnerID, systemTaskRunnerIdleInterval))
 
 			ticker := time.NewTicker(systemTaskRunnerIdleInterval)
@@ -136,6 +176,9 @@ func StartSystemTaskRunner() {
 			var lastScheduler time.Time
 			var lastStaleLockCleanup time.Time
 			runPass := func() {
+				if runCtx.Err() != nil {
+					return
+				}
 				// The scheduler/stale-lock pass is throttled independently of the
 				// claim pass: wakeups (e.g. a manual log cleanup) should claim
 				// immediately without re-running the scheduler every time.
@@ -150,13 +193,15 @@ func StartSystemTaskRunner() {
 					lastScheduler = now
 					runSystemTaskScheduler()
 				}
-				runSystemTaskClaimPass(runnerID)
+				runSystemTaskClaimPassWithContext(runCtx, runnerID)
 				finishAppliedSyncTasks()
 			}
 
 			runPass()
 			for {
 				select {
+				case <-runCtx.Done():
+					return
 				case <-ticker.C:
 				case <-systemTaskWakeup:
 				}
@@ -224,6 +269,13 @@ func EnqueueSystemTask(taskType string, payload any) (*model.SystemTask, bool, e
 // and dispatches each claimed task in its own goroutine so a long-running
 // handler (e.g. channel test) never blocks another type (e.g. log cleanup).
 func runSystemTaskClaimPass(runnerID string) {
+	runSystemTaskClaimPassWithContext(context.Background(), runnerID)
+}
+
+func runSystemTaskClaimPassWithContext(parentCtx context.Context, runnerID string) {
+	if parentCtx.Err() != nil {
+		return
+	}
 	handlers := registeredSystemTaskHandlers()
 	taskTypes := make([]string, 0, len(handlers))
 	for _, handler := range handlers {
@@ -235,6 +287,9 @@ func runSystemTaskClaimPass(runnerID string) {
 		return
 	}
 	for _, handler := range handlers {
+		if parentCtx.Err() != nil {
+			return
+		}
 		task := pendingTasks[handler.Type()]
 		if task == nil {
 			continue
@@ -249,8 +304,10 @@ func runSystemTaskClaimPass(runnerID string) {
 		}
 		dispatchHandler := handler
 		dispatchTask := claimedTask
+		systemTaskActiveWG.Add(1)
 		gopool.Go(func() {
-			runWithLeaseHeartbeat(dispatchTask, runnerID, func(ctx context.Context) {
+			defer systemTaskActiveWG.Done()
+			runWithLeaseHeartbeat(parentCtx, dispatchTask, runnerID, func(ctx context.Context) {
 				dispatchHandler.Run(ctx, dispatchTask, runnerID)
 			})
 		})
@@ -306,8 +363,8 @@ func runSystemTaskScheduler() {
 // runWithLeaseHeartbeat renews the per-type lock on a background ticker while
 // fn runs. The TTL is a crash-detection window, not a task time limit: an
 // arbitrarily long handler stays alive as long as the heartbeat succeeds.
-func runWithLeaseHeartbeat(task *model.SystemTask, runnerID string, fn func(ctx context.Context)) {
-	ctx, cancel := context.WithCancel(context.Background())
+func runWithLeaseHeartbeat(parentCtx context.Context, task *model.SystemTask, runnerID string, fn func(ctx context.Context)) {
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
 	interval := systemTaskLockTTL / 3

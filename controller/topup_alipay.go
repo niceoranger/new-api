@@ -2,11 +2,18 @@ package controller
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"html"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -21,7 +28,13 @@ import (
 )
 
 const (
-	alipayDirectNotifyPath = "/api/user/direct-pay/notify/alipay"
+	alipayDirectNotifyPath  = "/api/user/direct-pay/notify/alipay"
+	alipayWapRedirectPath   = "/api/user/direct-pay/alipay-wap"
+	directPayReturnPagePath = "/api/user/direct-pay/return"
+
+	// Cache precreate permission refusals briefly per app so desktop checkouts
+	// do not waste a failing round-trip on every order when 当面付 is unsigned.
+	alipayPrecreateForbiddenTTL = 10 * time.Minute
 
 	// Trade states of alipay.trade.query and the asynchronous notification.
 	alipayTradeSuccess  = "TRADE_SUCCESS"
@@ -37,6 +50,38 @@ const (
 )
 
 var alipayDirectLocation = time.FixedZone("CST", 8*60*60)
+
+var (
+	alipayPrecreateForbiddenMu    sync.Mutex
+	alipayPrecreateForbiddenKey   string
+	alipayPrecreateForbiddenUntil time.Time
+)
+
+func alipayPrecreateCacheKey(ps *operation_setting.PaymentSetting) string {
+	return strings.TrimSpace(ps.AlipayAppID) + "\x00" + strconv.FormatBool(ps.AlipaySandbox)
+}
+
+func isAlipayPrecreateRecentlyForbidden(ps *operation_setting.PaymentSetting) bool {
+	key := alipayPrecreateCacheKey(ps)
+	alipayPrecreateForbiddenMu.Lock()
+	defer alipayPrecreateForbiddenMu.Unlock()
+	return alipayPrecreateForbiddenKey == key && time.Now().Before(alipayPrecreateForbiddenUntil)
+}
+
+func markAlipayPrecreateForbidden(ps *operation_setting.PaymentSetting) {
+	key := alipayPrecreateCacheKey(ps)
+	alipayPrecreateForbiddenMu.Lock()
+	alipayPrecreateForbiddenKey = key
+	alipayPrecreateForbiddenUntil = time.Now().Add(alipayPrecreateForbiddenTTL)
+	alipayPrecreateForbiddenMu.Unlock()
+}
+
+func resetAlipayPrecreateForbidden() {
+	alipayPrecreateForbiddenMu.Lock()
+	alipayPrecreateForbiddenKey = ""
+	alipayPrecreateForbiddenUntil = time.Time{}
+	alipayPrecreateForbiddenMu.Unlock()
+}
 
 // alipayPrecreateForbiddenCodes lists the alipay.trade.precreate rejections
 // that mean the application has no 当面付 to sell: the product was never
@@ -170,8 +215,8 @@ func newAlipayDirectOrderBody(order directPayOrder) gopay.BodyMap {
 
 // createOrder leads the user to Alipay: a desktop order becomes a 当面付 QR
 // code, a mobile order a 手机网站支付 page when that product is enabled. An
-// application without 当面付 has its desktop orders shown as a QR code of the
-// 手机网站支付 page instead, which the Alipay app opens once it is scanned.
+// application without 当面付 has its desktop orders encoded as a compact signed
+// short-link QR code that signs a fresh 手机网站支付 redirect on scan.
 func (alipayDirectGateway) createOrder(ctx context.Context, order directPayOrder) (directPayCheckout, error) {
 	client := getAlipayDirectClient()
 	if client == nil {
@@ -182,17 +227,17 @@ func (alipayDirectGateway) createOrder(ctx context.Context, order directPayOrder
 	if order.Mobile && wapAvailable {
 		return newAlipayDirectWapPay(ctx, client, order)
 	}
+	if wapAvailable && isAlipayPrecreateRecentlyForbidden(&ps) {
+		return alipayDesktopWapFallback(ctx, client, order)
+	}
 
 	rsp, err := client.TradePrecreate(ctx, newAlipayDirectOrderBody(order))
 	if err != nil {
 		bizErr, isBizErr := alipay.IsBizError(err)
 		if isBizErr && wapAvailable && slices.Contains(alipayPrecreateForbiddenCodes, bizErr.SubCode) {
+			markAlipayPrecreateForbidden(&ps)
 			logger.LogWarn(ctx, common.LogText("Alipay precreate is not permitted, falling back to wap pay QR trade_no=%s error=%q", order.TradeNo, err.Error()))
-			checkout, wapErr := newAlipayDirectWapPay(ctx, client, order)
-			if wapErr != nil {
-				return directPayCheckout{}, wapErr
-			}
-			return directPayCheckout{QRCode: checkout.PayURL}, nil
+			return alipayDesktopWapFallback(ctx, client, order)
 		}
 		return directPayCheckout{}, err
 	}
@@ -205,14 +250,39 @@ func (alipayDirectGateway) createOrder(ctx context.Context, order directPayOrder
 	return directPayCheckout{QRCode: rsp.Response.QrCode}, nil
 }
 
-// newAlipayDirectWapPay signs a 手机网站支付 request. The page is a signed
-// URL, so nothing reaches Alipay until the user opens it.
+func alipayDesktopWapFallback(ctx context.Context, client *alipay.Client, order directPayOrder) (directPayCheckout, error) {
+	if shortURL := buildAlipayWapShortURL(order.TradeNo, order.ExpiresAt); shortURL != "" {
+		return directPayCheckout{QRCode: shortURL}, nil
+	}
+	// Fallback when no public callback/site origin is configured (e.g. local tests).
+	desktopOrder := order
+	if returnPage := directPayMobileReturnURL(); returnPage != "" {
+		desktopOrder.ReturnURL = returnPage
+	}
+	checkout, err := newAlipayDirectWapPay(ctx, client, desktopOrder)
+	if err != nil {
+		return directPayCheckout{}, err
+	}
+	return directPayCheckout{QRCode: checkout.PayURL}, nil
+}
+
+// newAlipayDirectWapPay signs a 手机网站支付 request. notify_url and return_url
+// are set on a shallow client copy instead of biz_content so gopay emits them
+// only as top-level public parameters and does not duplicate them inside JSON.
 func newAlipayDirectWapPay(ctx context.Context, client *alipay.Client, order directPayOrder) (directPayCheckout, error) {
-	bm := newAlipayDirectOrderBody(order)
-	// return_url lands the user back on the wallet after paying, quit_url
-	// does the same when they leave the cashier without paying.
-	bm.Set("return_url", order.ReturnURL).Set("quit_url", order.ReturnURL)
-	payURL, err := client.TradeWapPay(ctx, bm)
+	wapClient := *client
+	wapClient.NotifyUrl = strings.TrimSpace(order.NotifyURL)
+	wapClient.ReturnUrl = strings.TrimSpace(order.ReturnURL)
+
+	bm := make(gopay.BodyMap)
+	bm.Set("out_trade_no", order.TradeNo).
+		Set("total_amount", order.Money.StringFixed(2)).
+		Set("subject", order.Subject).
+		Set("time_expire", order.ExpiresAt.In(alipayDirectLocation).Format(alipayTimeLayout))
+	if wapClient.ReturnUrl != "" {
+		bm.Set("quit_url", wapClient.ReturnUrl)
+	}
+	payURL, err := wapClient.TradeWapPay(ctx, bm)
 	if err != nil {
 		return directPayCheckout{}, err
 	}
@@ -220,6 +290,172 @@ func newAlipayDirectWapPay(ctx context.Context, client *alipay.Client, order dir
 		return directPayCheckout{}, errors.New("missing pay url")
 	}
 	return directPayCheckout{PayURL: payURL}, nil
+}
+
+func alipayWapTokenMAC(tradeNo string, exp int64) []byte {
+	mac := hmac.New(sha256.New, []byte("alipay-wap-short:v1:"+common.CryptoSecret))
+	_, _ = fmt.Fprintf(mac, "%s|%d", tradeNo, exp)
+	return mac.Sum(nil)[:16]
+}
+
+func signAlipayWapToken(tradeNo string, expiresAt time.Time) string {
+	exp := expiresAt.Unix()
+	sig := base64.RawURLEncoding.EncodeToString(alipayWapTokenMAC(tradeNo, exp))
+	return fmt.Sprintf("%s.%d.%s", tradeNo, exp, sig)
+}
+
+func verifyAlipayWapToken(token string) (tradeNo string, exp int64, ok bool) {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 || parts[0] == "" {
+		return "", 0, false
+	}
+	expVal, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || expVal <= 0 {
+		return "", 0, false
+	}
+	provided, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(provided) != 16 {
+		return "", 0, false
+	}
+	expected := alipayWapTokenMAC(parts[0], expVal)
+	if !hmac.Equal(provided, expected) {
+		return "", 0, false
+	}
+	return parts[0], expVal, true
+}
+
+func directPayPublicBaseURL() string {
+	if base := directPayCallbackURL(""); base != "" {
+		return base
+	}
+	if wallet := directPayWalletURL(); wallet != "" {
+		if parsed, err := url.Parse(wallet); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+			return parsed.Scheme + "://" + parsed.Host
+		}
+	}
+	return ""
+}
+
+func directPayMobileReturnURL() string {
+	base := directPayPublicBaseURL()
+	if base == "" {
+		return ""
+	}
+	return base + directPayReturnPagePath
+}
+
+func buildAlipayWapShortURL(tradeNo string, expiresAt time.Time) string {
+	base := directPayPublicBaseURL()
+	if base == "" || strings.TrimSpace(tradeNo) == "" {
+		return ""
+	}
+	return base + alipayWapRedirectPath + "/" + signAlipayWapToken(tradeNo, expiresAt)
+}
+
+func renderDirectPayStatusHTML(c *gin.Context, statusCode int, title, body string) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	site := html.EscapeString(strings.TrimSpace(common.SystemName))
+	if site == "" {
+		site = "Payment"
+	}
+	page := fmt.Sprintf(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s - %s</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;box-sizing:border-box}.card{max-width:420px;width:100%%;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px 24px;text-align:center;box-shadow:0 4px 20px rgba(15,23,42,.05)}h1{font-size:18px;margin:0 0 12px}p{font-size:14px;line-height:1.6;color:#475569;margin:0}</style></head><body><div class="card"><h1>%s</h1><p>%s</p></div></body></html>`,
+		html.EscapeString(title), site, html.EscapeString(title), html.EscapeString(body))
+	c.Data(statusCode, "text/html; charset=utf-8", []byte(page))
+}
+
+// AlipayWapRedirect handles a scanned desktop Alipay WAP QR short-link by
+// signing a fresh alipay.trade.wap.pay URL with the current timestamp so the
+// QR stays compact and never hits Alipay's short timestamp replay window.
+func AlipayWapRedirect(c *gin.Context) {
+	tradeNo, exp, ok := verifyAlipayWapToken(c.Param("token"))
+	if !ok {
+		renderDirectPayStatusHTML(c, http.StatusBadRequest, "支付链接无效", "该支付二维码链接无效或已被篡改，请返回原页面重新下单。")
+		return
+	}
+	if time.Now().Unix() > exp {
+		renderDirectPayStatusHTML(c, http.StatusGone, "订单已过期", "该支付订单已超过有效期，请返回原页面重新发起充值。")
+		return
+	}
+	ps := operation_setting.SnapshotPaymentSetting()
+	if !isAlipayDirectConfigured() || !ps.AlipayWapEnabled {
+		renderDirectPayStatusHTML(c, http.StatusServiceUnavailable, "支付通道暂不可用", "当前支付宝手机网站支付未启用，请稍后重试或选择其他支付方式。")
+		return
+	}
+	client := getAlipayDirectClient()
+	if client == nil {
+		renderDirectPayStatusHTML(c, http.StatusServiceUnavailable, "支付通道暂不可用", "支付宝客户端初始化失败，请稍后重试。")
+		return
+	}
+
+	var (
+		status    string
+		money     decimal.Decimal
+		subject   string
+		expiresAt time.Time
+	)
+	if strings.HasPrefix(tradeNo, "SUBUSR") {
+		order := model.GetSubscriptionOrderByTradeNo(tradeNo)
+		if order == nil || order.PaymentProvider != model.PaymentProviderAlipay {
+			renderDirectPayStatusHTML(c, http.StatusNotFound, "订单不存在", "未找到对应的订阅支付订单，请返回原页面核对。")
+			return
+		}
+		status = order.Status
+		money = decimal.NewFromFloat(order.Money).Round(2)
+		planTitle := ""
+		if plan, err := model.GetSubscriptionPlanById(order.PlanId); err == nil && plan != nil {
+			planTitle = plan.Title
+		}
+		subject = subscriptionDirectPaySubject(planTitle)
+		expiresAt = time.Unix(order.CreateTime, 0).Add(directPayOrderTimeout)
+	} else {
+		topUp := model.GetTopUpByTradeNo(tradeNo)
+		if topUp == nil || topUp.PaymentProvider != model.PaymentProviderAlipay {
+			renderDirectPayStatusHTML(c, http.StatusNotFound, "订单不存在", "未找到对应的充值订单，请返回原页面核对。")
+			return
+		}
+		status = topUp.Status
+		money = decimal.NewFromFloat(topUp.Money).Round(2)
+		subject = directPaySubject(money.StringFixed(2) + "元")
+		expiresAt = directPayOrderExpiry(topUp)
+	}
+
+	if status == common.TopUpStatusSuccess {
+		renderDirectPayStatusHTML(c, http.StatusOK, "订单已完成支付", "该订单已成功入账，请返回电脑端页面查看余额或订阅状态。")
+		return
+	}
+	if status != common.TopUpStatusPending || time.Now().After(expiresAt) {
+		renderDirectPayStatusHTML(c, http.StatusGone, "订单已失效", "该订单已关闭或过期，请返回电脑端页面重新发起支付。")
+		return
+	}
+
+	gw := alipayDirectGateway{}
+	returnURL := directPayMobileReturnURL()
+	if returnURL == "" {
+		returnURL = directPayReturnURLWithTradeNo(gw.returnURL(), tradeNo)
+	}
+	checkout, err := newAlipayDirectWapPay(c.Request.Context(), client, directPayOrder{
+		TradeNo:   tradeNo,
+		Subject:   subject,
+		Money:     money,
+		ExpiresAt: expiresAt,
+		NotifyURL: gw.notifyURL(),
+		ReturnURL: returnURL,
+		Mobile:    true,
+	})
+	if err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Alipay WAP short-link sign failed trade_no=%s error=%q", tradeNo, err.Error()))
+		renderDirectPayStatusHTML(c, http.StatusBadGateway, "拉起支付失败", "支付宝收银台生成失败，请返回电脑端重试。")
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Redirect(http.StatusFound, checkout.PayURL)
+}
+
+// DirectPayReturnPage displays a login-free confirmation screen after a user
+// finishes paying inside the mobile Alipay WebView from a desktop QR scan.
+func DirectPayReturnPage(c *gin.Context) {
+	renderDirectPayStatusHTML(c, http.StatusOK, "支付请求已提交", "如果您已完成支付，请关闭此页面并返回电脑端查看入账状态。")
 }
 
 func (alipayDirectGateway) queryOrder(ctx context.Context, tradeNo string) (directPayRemoteOrder, error) {

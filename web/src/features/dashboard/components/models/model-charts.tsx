@@ -36,6 +36,7 @@ import type {
 import { useThemeRadiusPx } from '@/lib/theme-radius'
 import type { TimeGranularity } from '@/lib/time'
 import { VCHART_OPTION } from '@/lib/vchart'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 let themeManagerPromise: Promise<
   (typeof import('@visactor/vchart'))['ThemeManager']
@@ -58,6 +59,7 @@ interface ModelChartsProps {
 
 export function ModelCharts(props: ModelChartsProps) {
   const { t } = useTranslation()
+  const currencyConfig = useSystemConfigStore((state) => state.config.currency)
   const { resolvedTheme } = useTheme()
   const { customization } = useThemeCustomization()
   const chartRadius = useThemeRadiusPx(
@@ -96,16 +98,15 @@ export function ModelCharts(props: ModelChartsProps) {
     updateTheme()
   }, [resolvedTheme])
 
-  const chartData = useMemo(
-    () =>
-      processChartData(
-        props.loading ? [] : props.data,
-        timeGranularity,
-        t,
-        chartRadius
-      ),
-    [props.data, props.loading, timeGranularity, t, chartRadius]
-  )
+  const chartData = useMemo(() => {
+    void currencyConfig
+    return processChartData(
+      props.loading ? [] : props.data,
+      timeGranularity,
+      t,
+      chartRadius
+    )
+  }, [props.data, props.loading, timeGranularity, t, chartRadius, currencyConfig])
 
   const spec = chartData[CHART_SPEC_KEYS[activeTab]]
   const specType = typeof spec?.type === 'string' ? spec.type : activeTab

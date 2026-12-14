@@ -277,7 +277,11 @@ func (wechatDirectGateway) queryOrder(ctx context.Context, tradeNo string) (dire
 	}
 	if rsp.Code != wechat.Success {
 		if rsp.ErrResponse.Code == wechatBizOrderNotExist {
-			return directPayRemoteOrder{Status: directPayRemoteClosed}, nil
+			// Before the buyer scans the Native QR code or opens the H5 cashier,
+			// WeChat Pay has not materialized the queryable order yet and answers
+			// ORDER_NOT_EXIST. Keep the local order pending until the expiry window
+			// elapses so polling at second 3 never kills a live checkout.
+			return directPayRemoteOrder{Status: directPayRemotePending}, nil
 		}
 		return directPayRemoteOrder{}, wechatPayError(rsp.Code, rsp.ErrResponse.Code, rsp.ErrResponse.Message)
 	}

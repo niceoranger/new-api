@@ -33,9 +33,12 @@ import { getAboutContent } from './api'
 
 function ContactInfoCard(props: { info?: LegalInfo }) {
   const { t } = useTranslation()
+  const operatorName = props.info?.operator_name?.trim() ?? ''
   const contact = props.info?.contact_email?.trim() ?? ''
+  const icp = props.info?.icp_license?.trim() ?? ''
+  const psb = props.info?.psb_license?.trim() ?? ''
 
-  if (!contact) {
+  if (!operatorName && !contact && !icp && !psb) {
     return null
   }
 
@@ -45,10 +48,37 @@ function ContactInfoCard(props: { info?: LegalInfo }) {
         <CardTitle>{t('Contact')}</CardTitle>
       </CardHeader>
       <CardContent className='space-y-3 text-sm'>
-        <div className='grid gap-2 sm:grid-cols-[8rem_1fr]'>
-          <span className='text-muted-foreground'>{t('Email')}</span>
-          <span>{contact}</span>
-        </div>
+        {operatorName && (
+          <div className='grid gap-2 sm:grid-cols-[8rem_1fr]'>
+            <span className='text-muted-foreground'>{t('Operator')}</span>
+            <span>{operatorName}</span>
+          </div>
+        )}
+        {contact && (
+          <div className='grid gap-2 sm:grid-cols-[8rem_1fr]'>
+            <span className='text-muted-foreground'>{t('Email')}</span>
+            <span>{contact}</span>
+          </div>
+        )}
+        {icp && (
+          <div className='grid gap-2 sm:grid-cols-[8rem_1fr]'>
+            <span className='text-muted-foreground'>{t('ICP Filing')}</span>
+            <a
+              href='https://beian.miit.gov.cn/'
+              target='_blank'
+              rel='noopener noreferrer'
+              className='text-primary hover:underline'
+            >
+              {icp}
+            </a>
+          </div>
+        )}
+        {psb && (
+          <div className='grid gap-2 sm:grid-cols-[8rem_1fr]'>
+            <span className='text-muted-foreground'>{t('PSB Filing')}</span>
+            <span>{psb}</span>
+          </div>
+        )}
       </CardContent>
     </Card>
   )

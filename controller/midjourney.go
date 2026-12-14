@@ -90,6 +90,13 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 		midjourneyChannel, err := model.CacheGetChannel(channelId)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("CacheGetChannel: %v", err))
+			for _, taskId := range taskIds {
+				task := taskM[taskId]
+				if task == nil {
+					continue
+				}
+				service.RefundMidjourneyQuota(ctx, task, "Failed to get the channel information")
+			}
 			err := model.MjBulkUpdate(taskIds, map[string]any{
 				"fail_reason": "Failed to get the channel information. Please contact the administrator",
 				"status":      "FAILURE",

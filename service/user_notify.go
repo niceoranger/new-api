@@ -39,27 +39,34 @@ func NotifyUpstreamModelUpdateWatchers(render func(lang string) (subject string,
 	common.SysLog(common.LogText("upstream model update notifications sent: %d", sentCount))
 }
 
-// NotifyInvoiceAdmins sends a new invoice request to administrators who hold
-// the invoice-read permission. It runs in the background so a slow SMTP server
-// or webhook cannot delay the user's request, and enforces the notification
-// rate limit so end users cannot flood operator inboxes.
+// NotifyInvoiceAdmins sends a new invoice request or refund-uncovered alert to
+// administrators who hold the invoice-read permission. It does not share the
+// low end-user notification limit (default 2/10min) so a burst of requests or
+// one noisy user can never blind finance operators.
 func NotifyInvoiceAdmins(render func(lang string) (subject string, content string)) {
 	gopool.Go(func() {
 		notifyAdmins(dto.NotifyTypeInvoiceUpdate, func(userId int, role int, _ dto.UserSetting) bool {
 			return authz.Can(userId, role, authz.InvoiceRead)
-		}, render, true)
+		}, render, false)
 	})
 }
 
 // NotifyTicketAdmins sends a new support ticket or user reply to administrators
-// who hold the ticket-read permission. It runs in the background and enforces
-// the notification rate limit to prevent operator inbox flooding.
+// who hold the ticket-read permission without sharing the low end-user quota
+// reminder cap.
 func NotifyTicketAdmins(render func(lang string) (subject string, content string)) {
 	gopool.Go(func() {
 		notifyAdmins(dto.NotifyTypeTicketUpdate, func(userId int, role int, _ dto.UserSetting) bool {
 			return authz.Can(userId, role, authz.SupportTicketRead)
-		}, render, true)
+		}, render, false)
 	})
+}
+
+// NotifyUserTransactional sends a transactional notice (such as an issued
+// invoice or security alert) without subjecting it to the low quota-reminder
+// notification rate limit.
+func NotifyUserTransactional(userId int, userEmail string, userSetting dto.UserSetting, data dto.Notify) error {
+	return notifyUser(userId, userEmail, userSetting, data, false)
 }
 
 // notifyAdmins sends a notice to each enabled administrator for whom receives

@@ -92,6 +92,7 @@ type User struct {
 	WeChatId             string                     `json:"wechat_id" gorm:"column:wechat_id;index"`
 	TelegramId           string                     `json:"telegram_id" gorm:"column:telegram_id;index"`
 	VerificationCode     string                     `json:"verification_code" gorm:"-:all"`                         // this field is only for Email verification, don't save it to database!
+	LegalConsentAgreed   bool                       `json:"legal_consent_agreed" gorm:"-:all"`                      // signup legal consent flag verified on server when legal docs are published
 	AccessToken          *string                    `json:"-" gorm:"type:char(32);column:access_token;uniqueIndex"` // Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
 	AccessTokenCreatedAt *int64                     `json:"-" gorm:"type:bigint;column:access_token_created_at"`    // Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
 	Quota                int                        `json:"quota" gorm:"type:int;default:0"`
@@ -111,7 +112,134 @@ type User struct {
 	CreatedAt            int64                      `json:"created_at" gorm:"autoCreateTime;column:created_at"`
 	LastLoginAt          int64                      `json:"last_login_at" gorm:"default:0;column:last_login_at"`
 	AuthVersion          int64                      `json:"-" gorm:"type:bigint;not null;default:1;column:auth_version"`
+	PromoIneligible      bool                       `json:"-" gorm:"column:promo_ineligible"`
 	AdminPermissions     map[string]map[string]bool `json:"admin_permissions,omitempty" gorm:"-:all"`
+}
+
+// DeletedIdentityHash stores irreversible keyed HMAC hashes of email and OAuth
+// identities released by account self-deletion so re-registered accounts cannot
+// loop sign-up, referral, check-in, or lottery bonuses while retaining zero PII.
+type DeletedIdentityHash struct {
+	Id           int    `json:"id" gorm:"primaryKey"`
+	IdentityType string `json:"identity_type" gorm:"type:varchar(64);not null;uniqueIndex:idx_deleted_identity_type_hash"`
+	IdentityHash string `json:"identity_hash" gorm:"type:varchar(64);not null;uniqueIndex:idx_deleted_identity_type_hash"`
+	CreatedAt    int64  `json:"created_at" gorm:"bigint;not null"`
+}
+
+func deletedIdentityDigest(identityType, rawValue string) (string, bool) {
+	identityType = strings.ToLower(strings.TrimSpace(identityType))
+	rawValue = strings.TrimSpace(rawValue)
+	if identityType == "email" {
+		rawValue = NormalizeEmail(rawValue)
+	}
+	if identityType == "" || rawValue == "" {
+		return "", false
+	}
+	return common.GenerateHMAC("deleted-identity:v1:" + identityType + ":" + rawValue), true
+}
+
+func recordDeletedIdentityHashesTx(tx *gorm.DB, user *User, bindings []UserOAuthBinding) error {
+	if !tx.Migrator().HasTable(&DeletedIdentityHash{}) {
+		return nil
+	}
+	now := common.GetTimestamp()
+	pairs := [][2]string{
+		{"email", user.Email},
+		{"github", user.GitHubId},
+		{"discord", user.DiscordId},
+		{"oidc", user.OidcId},
+		{"wechat", user.WeChatId},
+		{"telegram", user.TelegramId},
+		{"linux_do", user.LinuxDOId},
+	}
+	for _, b := range bindings {
+		pairs = append(pairs, [2]string{"custom_oauth:" + strconv.Itoa(b.ProviderId), b.ProviderUserId})
+	}
+	for _, pair := range pairs {
+		digest, ok := deletedIdentityDigest(pair[0], pair[1])
+		if !ok {
+			continue
+		}
+		row := DeletedIdentityHash{
+			IdentityType: pair[0],
+			IdentityHash: digest,
+			CreatedAt:    now,
+		}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// HasDeletedIdentityHashTx reports whether the given identity was previously
+// deleted by self-deletion.
+func HasDeletedIdentityHashTx(tx *gorm.DB, identityType, rawValue string) (bool, error) {
+	if !tx.Migrator().HasTable(&DeletedIdentityHash{}) {
+		return false, nil
+	}
+	digest, ok := deletedIdentityDigest(identityType, rawValue)
+	if !ok {
+		return false, nil
+	}
+	var count int64
+	if err := tx.Model(&DeletedIdentityHash{}).
+		Where("identity_type = ? AND identity_hash = ?", strings.ToLower(strings.TrimSpace(identityType)), digest).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func hasDeletedIdentityForUserTx(tx *gorm.DB, user *User) (bool, error) {
+	if user == nil || !tx.Migrator().HasTable(&DeletedIdentityHash{}) {
+		return false, nil
+	}
+	pairs := [][2]string{
+		{"email", user.Email},
+		{"github", user.GitHubId},
+		{"discord", user.DiscordId},
+		{"oidc", user.OidcId},
+		{"wechat", user.WeChatId},
+		{"telegram", user.TelegramId},
+		{"linux_do", user.LinuxDOId},
+	}
+	for _, pair := range pairs {
+		matched, err := HasDeletedIdentityHashTx(tx, pair[0], pair[1])
+		if err != nil {
+			return false, err
+		}
+		if matched {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// IsUserPromoEligible reports whether userId may claim promotional perks such as
+// daily lottery or check-in. Accounts re-registered from a previously self-deleted
+// identity stay ineligible until they complete at least one paid top-up.
+func IsUserPromoEligible(userId int) (bool, error) {
+	if userId <= 0 {
+		return false, nil
+	}
+	var user User
+	if err := DB.Select("id", "promo_ineligible").Where("id = ?", userId).First(&user).Error; err != nil {
+		return false, err
+	}
+	if !user.PromoIneligible {
+		return true, nil
+	}
+	if !DB.Migrator().HasTable(&TopUp{}) {
+		return false, nil
+	}
+	var paidCount int64
+	if err := DB.Model(&TopUp{}).
+		Where("user_id = ? AND status = ? AND money > 0", userId, common.TopUpStatusSuccess).
+		Count(&paidCount).Error; err != nil {
+		return false, err
+	}
+	return paidCount > 0, nil
 }
 
 func (user *User) ToBaseUser() *UserBase {
@@ -685,7 +813,20 @@ func (user *User) Insert(inviterId int) error {
 			if err := user.prepareForInsert(tx); err != nil {
 				return err
 			}
-			user.Quota = common.QuotaForNewUser
+			if !user.PromoIneligible {
+				matched, err := hasDeletedIdentityForUserTx(tx, user)
+				if err != nil {
+					return err
+				}
+				if matched {
+					user.PromoIneligible = true
+				}
+			}
+			if user.PromoIneligible {
+				user.Quota = 0
+			} else {
+				user.Quota = common.QuotaForNewUser
+			}
 			user.AffCode = common.GetRandomString(4)
 
 			// 初始化用户设置，包括默认的边栏配置
@@ -721,10 +862,10 @@ func (user *User) finishInsert(inviterId int) {
 		}
 	}
 
-	if common.QuotaForNewUser > 0 {
+	if !user.PromoIneligible && common.QuotaForNewUser > 0 {
 		RecordLog(user.Id, LogTypeSystem, common.NewMessage("New user sign-up bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForNewUser)}))
 	}
-	if inviterId != 0 && operation_setting.IsPaymentComplianceConfirmed() {
+	if !user.PromoIneligible && inviterId != 0 && operation_setting.IsPaymentComplianceConfirmed() {
 		if common.QuotaForInvitee > 0 {
 			_ = IncreaseUserQuota(user.Id, common.QuotaForInvitee, true)
 			RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInvitee)}))
@@ -749,7 +890,20 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 		if err := user.prepareForInsert(tx); err != nil {
 			return err
 		}
-		user.Quota = common.QuotaForNewUser
+		if !user.PromoIneligible {
+			matched, err := hasDeletedIdentityForUserTx(tx, user)
+			if err != nil {
+				return err
+			}
+			if matched {
+				user.PromoIneligible = true
+			}
+		}
+		if user.PromoIneligible {
+			user.Quota = 0
+		} else {
+			user.Quota = common.QuotaForNewUser
+		}
 		user.AffCode = common.GetRandomString(4)
 
 		// 初始化用户设置
@@ -778,10 +932,10 @@ func (user *User) FinalizeOAuthUserCreation(inviterId int) {
 		}
 	}
 
-	if common.QuotaForNewUser > 0 {
+	if !user.PromoIneligible && common.QuotaForNewUser > 0 {
 		RecordLog(user.Id, LogTypeSystem, common.NewMessage("New user sign-up bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForNewUser)}))
 	}
-	if inviterId != 0 && operation_setting.IsPaymentComplianceConfirmed() {
+	if !user.PromoIneligible && inviterId != 0 && operation_setting.IsPaymentComplianceConfirmed() {
 		if common.QuotaForInvitee > 0 {
 			_ = IncreaseUserQuota(user.Id, common.QuotaForInvitee, true)
 			RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInvitee)}))
@@ -1021,6 +1175,30 @@ func (user *User) delete(identity *AuthSessionIdentity) (int64, error) {
 		}
 		if common.RedisEnabled && tx.Migrator().HasTable(&Token{}) {
 			if err := tx.Unscoped().Select("id", commonKeyCol).Where("user_id = ?", user.Id).Find(&tokens).Error; err != nil {
+				return err
+			}
+		}
+		// Load existing identities and OAuth bindings before purging PII so we
+		// can write irreversible HMAC tombstones that block delete/re-register
+		// bonus farming without retaining plaintext PII.
+		var existingIdentity User
+		if err := tx.Select("id", "email", "github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id", "linux_do_id").
+			Where("id = ?", user.Id).First(&existingIdentity).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		var existingBindings []UserOAuthBinding
+		if tx.Migrator().HasTable(&UserOAuthBinding{}) {
+			if err := tx.Where("user_id = ?", user.Id).Find(&existingBindings).Error; err != nil {
+				return err
+			}
+		}
+		if err := recordDeletedIdentityHashesTx(tx, &existingIdentity, existingBindings); err != nil {
+			return err
+		}
+		if tx.Migrator().HasTable(&UserSubscription{}) {
+			if err := tx.Model(&UserSubscription{}).
+				Where("user_id = ? AND status = ?", user.Id, "active").
+				Updates(map[string]any{"status": "cancelled", "updated_at": common.GetTimestamp()}).Error; err != nil {
 				return err
 			}
 		}
@@ -1307,7 +1485,14 @@ func ResetUserPasswordByEmail(email string, password string) error {
 		if _, err := IncrementUserAuthVersionWithTx(tx, user.Id); err != nil {
 			return err
 		}
-		return tx.Model(&User{}).Where("id = ?", user.Id).Update("password", hashedPassword).Error
+		if _, err := DeleteUserAccessTokensWithTx(tx, user.Id); err != nil {
+			return err
+		}
+		return tx.Model(&User{}).Where("id = ?", user.Id).Updates(map[string]any{
+			"password":                hashedPassword,
+			"access_token":            nil,
+			"access_token_created_at": nil,
+		}).Error
 	}); err != nil {
 		return err
 	}
@@ -1452,21 +1637,15 @@ func IncreaseUserQuota(id int, quota int, db bool) (err error) {
 	}
 	if !db && common.BatchUpdateEnabled {
 		addNewRecord(BatchUpdateTypeUserQuota, id, quota)
-		gopool.Go(func() {
-			if err := cacheIncrUserQuota(id, int64(quota)); err != nil {
-				common.SysLog(common.LogText("failed to increase user quota: %s", err.Error()))
-			}
-		})
+		if err := cacheIncrUserQuota(id, int64(quota)); err != nil {
+			common.SysLog(common.LogText("failed to increase user quota: %s", err.Error()))
+		}
 		return nil
 	}
 	if err := increaseUserQuota(id, quota); err != nil {
 		return err
 	}
-	gopool.Go(func() {
-		if err := cacheIncrUserQuota(id, int64(quota)); err != nil {
-			common.SysLog(common.LogText("failed to increase user quota: %s", err.Error()))
-		}
-	})
+	syncCreditUserQuotaCache(id, quota, "quota increase")
 	return nil
 }
 

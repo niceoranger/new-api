@@ -874,7 +874,7 @@ export function buildGuides(ctx: GuideContext): TutorialGuide[] {
       name: '绘画',
       endpoint: 'openai',
       intro:
-        '图片接口与 OpenAI 兼容：同步返回生成结果。示例模型仅作演示，实际可用的图片模型以「模型广场」为准。',
+        '图片接口与 OpenAI 兼容：同步返回生成结果。示例模型仅作演示，实际可用的图片模型以「模型列表」为准。',
       steps: [
         {
           heading: '生成图片',
@@ -907,7 +907,7 @@ export function buildGuides(ctx: GuideContext): TutorialGuide[] {
         },
         {
           heading: '使用提示',
-          text: '• 不同模型支持的尺寸、质量与编辑能力不同，请以模型广场说明为准。\n• 图片生成同样按量计费，可在「使用日志」中核对每笔消耗。\n• 部分模型返回的图片地址有时效，请及时转存。',
+          text: '• 不同模型支持的尺寸、质量与编辑能力不同，请以模型列表说明为准。\n• 图片生成同样按量计费，可在「使用日志」中核对每笔消耗。\n• 部分模型返回的图片地址有时效，请及时转存。',
         },
       ],
     },
@@ -1556,7 +1556,7 @@ export const FAQ_ITEMS: FaqItem[] = [
     id: 'price-diff',
     category: 'billing',
     q: '为什么同一个模型价格不一样？',
-    a: '不同分组适用的倍率不同，最终价格以实际扣费为准。可在「模型广场」查看各分组的倍率与可用模型。',
+    a: '不同分组适用的倍率不同，最终价格以实际扣费为准。可在「模型列表」查看各分组的倍率与可用模型。',
   },
   {
     id: 'plan-vs-balance',

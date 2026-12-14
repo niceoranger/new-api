@@ -35,9 +35,10 @@ import (
 // LotteryPrize is one possible outcome of the daily draw. Quota is expressed in
 // the project's quota units (common.QuotaPerUnit = 1 USD).
 type LotteryPrize struct {
-	Label  string `json:"label"`
-	Quota  int    `json:"quota"`
-	Weight int    `json:"-"`
+	Label              string  `json:"label"`
+	Quota              int     `json:"quota"`
+	Weight             int     `json:"-"`
+	ProbabilityPercent float64 `json:"probability_percent,omitempty"`
 }
 
 // DefaultLotteryPrizes is the fixed prize table (total weight = 10000:
@@ -59,19 +60,36 @@ var (
 )
 
 // GetLotteryPrizes returns the configured prize table, or the built-in table
-// when the administrator has not configured one.
+// when the administrator has not configured one, with normalized display
+// probabilities computed from the weights.
 func GetLotteryPrizes() []LotteryPrize {
 	configured := operation_setting.SnapshotLotterySetting().Prizes
+	var prizes []LotteryPrize
 	if len(configured) == 0 {
-		return DefaultLotteryPrizes
+		prizes = make([]LotteryPrize, len(DefaultLotteryPrizes))
+		copy(prizes, DefaultLotteryPrizes)
+	} else {
+		prizes = make([]LotteryPrize, 0, len(configured))
+		for _, prize := range configured {
+			prizes = append(prizes, LotteryPrize{
+				Label:  strings.TrimSpace(prize.Label),
+				Quota:  prize.Quota,
+				Weight: prize.Weight,
+			})
+		}
 	}
-	prizes := make([]LotteryPrize, 0, len(configured))
-	for _, prize := range configured {
-		prizes = append(prizes, LotteryPrize{
-			Label:  strings.TrimSpace(prize.Label),
-			Quota:  prize.Quota,
-			Weight: prize.Weight,
-		})
+	totalWeight := 0
+	for _, p := range prizes {
+		if p.Weight > 0 {
+			totalWeight += p.Weight
+		}
+	}
+	if totalWeight > 0 {
+		for i := range prizes {
+			if prizes[i].Weight > 0 {
+				prizes[i].ProbabilityPercent = float64(int(float64(prizes[i].Weight)*10000/float64(totalWeight)+0.5)) / 100
+			}
+		}
 	}
 	return prizes
 }
@@ -129,6 +147,13 @@ func DrawLottery(userId int) (*LotteryRecord, error) {
 	if !operation_setting.IsLotteryEnabled() {
 		return nil, ErrLotteryDisabled
 	}
+	eligible, err := IsUserPromoEligible(userId)
+	if err != nil {
+		return nil, err
+	}
+	if !eligible {
+		return nil, common.NewMessage("Promotional benefits require a completed top-up for re-registered accounts")
+	}
 
 	today := lotteryToday()
 	var existing int64
@@ -152,7 +177,7 @@ func DrawLottery(userId int) (*LotteryRecord, error) {
 		CreatedAt:  time.Now().Unix(),
 	}
 
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err = DB.Transaction(func(tx *gorm.DB) error {
 		if budget > 0 {
 			// Make sure the day's budget row exists, then lock it for the rest
 			// of the transaction. MySQL/PostgreSQL get a row lock; SQLite

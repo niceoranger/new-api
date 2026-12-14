@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 import { z } from 'zod'
 
+import { getCurrencyDisplay } from '@/lib/currency'
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 
 import type { SubscriptionPlan, PlanPayload } from '../types'
@@ -28,6 +29,7 @@ export function getPlanFormSchema(t: TFunction) {
     title: z.string().min(1, t('Please enter plan title')),
     subtitle: z.string().optional(),
     price_amount: z.coerce.number().min(0, t('Please enter amount')),
+    currency: z.enum(['CNY', 'USD']),
     duration_unit: z.enum(['year', 'month', 'day', 'hour', 'custom']),
     duration_value: z.coerce.number().min(1),
     custom_seconds: z.coerce.number().min(0).optional(),
@@ -59,6 +61,7 @@ export const PLAN_FORM_DEFAULTS: PlanFormValues = {
   title: '',
   subtitle: '',
   price_amount: 0,
+  currency: 'USD',
   duration_unit: 'month',
   duration_value: 1,
   custom_seconds: 0,
@@ -77,11 +80,19 @@ export const PLAN_FORM_DEFAULTS: PlanFormValues = {
   waffo_pancake_product_id: '',
 }
 
+export function getDefaultPlanCurrency(): 'CNY' | 'USD' {
+  const { meta } = getCurrencyDisplay()
+  return meta.kind === 'cny' ? 'CNY' : 'USD'
+}
+
 export function planToFormValues(plan: SubscriptionPlan): PlanFormValues {
+  const normalizedCurrency =
+    (plan.currency || '').toUpperCase() === 'CNY' ? 'CNY' : 'USD'
   return {
     title: plan.title || '',
     subtitle: plan.subtitle || '',
     price_amount: Number(plan.price_amount || 0),
+    currency: plan.currency ? normalizedCurrency : getDefaultPlanCurrency(),
     duration_unit: plan.duration_unit || 'month',
     duration_value: Number(plan.duration_value || 1),
     custom_seconds: Number(plan.custom_seconds || 0),
@@ -106,7 +117,7 @@ export function formValuesToPlanPayload(values: PlanFormValues): PlanPayload {
     plan: {
       ...values,
       price_amount: Number(values.price_amount || 0),
-      currency: 'USD',
+      currency: values.currency || getDefaultPlanCurrency(),
       duration_value: Number(values.duration_value || 0),
       custom_seconds: Number(values.custom_seconds || 0),
       quota_reset_period: values.quota_reset_period || 'never',
