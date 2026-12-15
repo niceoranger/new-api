@@ -27,7 +27,11 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { formatNumber, formatPercent } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
+
+import { PelicanPanel } from './components/PelicanPanel'
 
 interface ModelHealth {
   model_name: string
@@ -60,11 +64,14 @@ function formatModelLatency(row: ModelHealth): string {
 export function ModelMonitor() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const user = useAuthStore((state) => state.auth.user)
   const query = useQuery({
-    queryKey: ['model-monitor'],
+    queryKey: ['model-monitor', user?.id],
     queryFn: getModelHealth,
+    enabled: !!user,
     refetchInterval: 60_000,
   })
+  if (!user) return null
   const rows = query.data ?? []
 
   let body
@@ -140,21 +147,24 @@ export function ModelMonitor() {
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>{t('Model Monitor')}</SectionPageLayout.Title>
-      <SectionPageLayout.Actions>
-        <span className='text-muted-foreground flex items-center gap-1.5 text-xs'>
-          <Radar className='size-3.5' aria-hidden='true' />
-          {t('modelMonitor.windowHint')}
-        </span>
-      </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='space-y-3'>
+        <PelicanPanel
+          key={user.id}
+          userId={user.id}
+          isRoot={user.role === ROLE.SUPER_ADMIN}
+        />
+        <section className='mt-7 space-y-3'>
+          <h2 className='flex items-center gap-2 font-semibold'>
+            <Radar className='size-4' aria-hidden='true' />
+            {t('modelMonitor.windowHint')}
+          </h2>
           <p className='text-muted-foreground text-xs'>
             {t('modelMonitor.desc')}
           </p>
           <div className='bg-card border-border overflow-hidden rounded-xl border'>
             {body}
           </div>
-        </div>
+        </section>
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )

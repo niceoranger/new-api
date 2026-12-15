@@ -15,6 +15,10 @@ import (
 
 var expectedKeys = []string{"alibaba", "doubao", "google", "hailuo", "jimeng", "kling", "sora", "sunoapi", "vertex-ai", "vidu", "xai"}
 
+// The built-in provider plugins that relay requests and manage credentials
+// without a task part.
+var providerPluginKeys = []string{"codex"}
+
 // The built-in request processing plugins and the stage hooks each exports.
 var requestPluginHooks = map[string][]string{
 	"auto-reasoning":     {"request"},
@@ -161,9 +165,9 @@ func TestBuiltInTaskPluginResponsesAndUsageContracts(t *testing.T) {
 			actualKeys = append(actualKeys, entry.Name())
 		}
 	}
-	// Every other directory holds a request processing plugin, which has no
-	// task part.
-	allKeys := slices.Concat(expectedKeys, slices.Collect(maps.Keys(requestPluginHooks)))
+	// Every other directory holds a provider or request processing plugin,
+	// which has no task part.
+	allKeys := slices.Concat(expectedKeys, slices.Collect(maps.Keys(requestPluginHooks)), providerPluginKeys)
 	slices.Sort(allKeys)
 	assert.Equal(t, allKeys, actualKeys)
 

@@ -372,6 +372,16 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/channels/status", middleware.UserAuth(), controller.GetChannelStatus)
 		apiRouter.GET("/channels/model-status", middleware.UserAuth(), controller.GetModelStatus)
 
+		pelican := apiRouter.Group("/pelican", middleware.DisableCache())
+		pelican.GET("", middleware.UserAuth(), controller.GetPelicanChecks)
+		pelican.GET("/art/:id", middleware.UserAuth(), controller.GetPelicanArt)
+		pelican.GET("/admin", middleware.RootAuth(), controller.GetPelicanAdmin)
+		pelican.Use(middleware.RootAuth(), middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit())
+		pelican.PUT("/schedule", controller.SavePelicanSchedule)
+		pelican.POST("/run", controller.StartPelicanCheck)
+		pelican.POST("/retry", controller.RetryPelicanCheck)
+		pelican.POST("/stop", controller.StopPelicanCheck)
+
 		logRoute := apiRouter.Group("/log")
 		logRoute.GET("/", middleware.AdminAuth(), controller.GetAllLogs)
 		logRoute.GET("/stat", middleware.AdminAuth(), controller.GetLogsStat)

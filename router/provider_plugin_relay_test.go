@@ -27,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	builtinplugins "github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -351,6 +352,54 @@ func TestProviderChannelServesOnlyItsRoutes(t *testing.T) {
 	outcome = harness.post(t, "/v1/embeddings", `{"model":"`+relayTestModel+`","input":"x"}`)
 	assert.Equal(t, http.StatusServiceUnavailable, outcome.status, outcome.body)
 	assert.Empty(t, harness.upstream.captured())
+}
+
+// The built-in Codex plugin serves /v1/responses on a provider channel: the
+// credential's headers carry the account credential, the request is normalized
+// for the Codex backend and the Responses reply is relayed and billed.
+func TestCodexProviderPluginRelaysResponses(t *testing.T) {
+	harness := newRelayHarness(t)
+	source, err := builtinplugins.Source("codex")
+	require.NoError(t, err)
+	source = strings.Replace(source, `key: "codex"`, `key: "codex-relay"`, 1)
+	registerRelayPlugin(t, source)
+	line, err := jsplugin.Credential{
+		Plugin: "codex-relay",
+		Data:   json.RawMessage(`{"access_token":"access-1","refresh_token":"refresh-1","account_id":"acct-1"}`),
+		Headers: map[string]string{
+			"Authorization":      "Bearer access-1",
+			"chatgpt-account-id": "acct-1",
+		},
+		AccountID: "acct-1",
+		Label:     "dev@example.com",
+	}.Line()
+	require.NoError(t, err)
+	harness.install(t, harness.pluginChannel("codex-relay", line))
+	harness.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","created_at":1730000000,"status":"completed","model":"`+relayTestModel+`","output":[{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi","annotations":[]}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`)
+	}
+
+	outcome := harness.post(t, "/v1/responses", `{"model":"`+relayTestModel+`","input":"hello there","store":true,"max_output_tokens":128,"temperature":0.3}`)
+
+	require.Equal(t, http.StatusOK, outcome.status, outcome.body)
+	requests := harness.upstream.captured()
+	require.Len(t, requests, 1)
+	assert.Equal(t, "/backend-api/codex/responses", requests[0].URL)
+	assert.Equal(t, "Bearer access-1", requests[0].Header.Get("Authorization"))
+	assert.Equal(t, "acct-1", requests[0].Header.Get("chatgpt-account-id"))
+	assert.Equal(t, "codex_cli_rs", requests[0].Header.Get("Originator"))
+	assert.Equal(t, "responses=experimental", requests[0].Header.Get("OpenAI-Beta"))
+	body := gjson.Parse(requests[0].Body)
+	assert.False(t, body.Get("store").Bool(), requests[0].Body)
+	assert.False(t, body.Get("max_output_tokens").Exists(), requests[0].Body)
+	assert.False(t, body.Get("temperature").Exists(), requests[0].Body)
+	assert.True(t, body.Get("instructions").Exists(), requests[0].Body)
+	assert.Equal(t, "", body.Get("instructions").String())
+	assert.Equal(t, "hello there", body.Get("input").String())
+	assert.Contains(t, outcome.body, `"text":"hi"`)
+	assert.Positive(t, outcome.log.PromptTokens)
+	assert.Positive(t, outcome.log.CompletionTokens)
 }
 
 func TestTaskOnlyPluginChannelStaysOutOfTheRelay(t *testing.T) {

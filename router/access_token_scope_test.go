@@ -208,6 +208,46 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 	}
 }
 
+func TestPelicanRequiresLoginAndLimitsManagementToRootSessions(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.SystemTask{}))
+	engine := gin.New()
+	SetApiRouter(engine)
+	viewer := model.User{Username: "pelican", Group: "default", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(&viewer).Error)
+	suffix, err := common.GenerateRandomCharsKey(43)
+	require.NoError(t, err)
+	raw := model.AccessTokenPrefix + suffix
+	token := model.UserAccessToken{Name: "check reader", TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+	require.NoError(t, token.SetScopes([]string{"usage:read"}))
+	require.NoError(t, model.CreateUserAccessToken(viewer.Id, &token, service.AccessTokenMaxPerUser))
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "", http.StatusOK},
+		{http.MethodGet, "/art/nonexistent", http.StatusNotFound},
+		{http.MethodGet, "/admin", http.StatusForbidden},
+		{http.MethodPost, "/run", http.StatusForbidden},
+		{http.MethodPut, "/schedule", http.StatusForbidden},
+		{http.MethodPost, "/retry", http.StatusForbidden},
+		{http.MethodPost, "/stop", http.StatusForbidden},
+	} {
+		for _, signedIn := range []bool{false, true} {
+			req := httptest.NewRequest(tc.method, "/api/pelican"+tc.path, nil)
+			want := http.StatusUnauthorized
+			if signedIn {
+				req.Header.Set("Authorization", "Bearer "+raw)
+				want = tc.want
+			}
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+			assert.Equal(t, want, w.Code, "%s %s signed in=%v: %s", tc.method, tc.path, signedIn, w.Body.String())
+			assert.Contains(t, w.Header().Get("Cache-Control"), "no-store")
+		}
+	}
+}
+
 func TestAccessTokenCatalogCoversEveryPermission(t *testing.T) {
 	catalog := service.AccessTokenCatalog(1, common.RoleRootUser)
 	scopes := map[string]bool{}

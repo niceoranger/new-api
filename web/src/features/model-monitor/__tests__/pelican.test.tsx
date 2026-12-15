@@ -1,0 +1,312 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { createInstance } from 'i18next'
+import { I18nextProvider } from 'react-i18next'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
+
+import { ModelMonitor } from '..'
+import type { PelicanRow, Snapshot } from '../api'
+
+const auth = useAuthStore.getState().auth
+const checked = 1771776000
+const drawing =
+  '<svg xmlns="http://www.w3.org/2000/svg"><text>pelican #1</text></svg>'
+const row: PelicanRow = {
+  model: 'alpha',
+  group: 'main',
+  mode: 'chat',
+  status: 'complete',
+  verdict: 'watch',
+  score: 2,
+  baseline: 4.5,
+  checks: ['canvas', 'wheels'],
+  checked_at: checked,
+  latency_ms: 1234,
+  stale: false,
+  art_id: 'new',
+  art_at: checked,
+  history: [
+    { status: 'complete', score: 4, latency_ms: 155, checked_at: checked - 60 },
+  ],
+}
+let client: QueryClient
+let snapshot: Snapshot
+
+function signIn(id: number, role: number) {
+  useAuthStore.setState({
+    auth: { ...auth, user: { id, username: `user-${id}`, role } },
+  })
+}
+
+function page() {
+  return (
+    <QueryClientProvider client={client}>
+      <ModelMonitor />
+    </QueryClientProvider>
+  )
+}
+
+beforeEach(() => {
+  client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  })
+  snapshot = { running: false, rows: [row] }
+  signIn(1, ROLE.USER)
+  vi.spyOn(api, 'post').mockRejectedValue(new Error('Unexpected model call'))
+  vi.spyOn(api, 'put').mockRejectedValue(
+    new Error('Unexpected configuration change')
+  )
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/pelican') {
+      return { data: { success: true, data: snapshot } }
+    }
+    if (url.startsWith('/api/pelican/art/')) {
+      return { data: { success: true, data: { svg: drawing } } }
+    }
+    if (url === '/api/channels/model-status') {
+      const model_name = `traffic-${useAuthStore.getState().auth.user?.id}`
+      return {
+        data: {
+          success: true,
+          data: [
+            { model_name, requests: 2, successes: 1, avg_latency_ms: 1234 },
+          ],
+        },
+      }
+    }
+    throw new Error(url)
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  client.clear()
+  useAuthStore.setState({ auth })
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+it('keeps personal traffic below checks and isolates cached results when an ordinary admin takes over', async () => {
+  render(page())
+  const panel = await screen.findByRole('article', {
+    name: 'alpha · main · chat',
+  })
+  const table = await screen.findByRole('table')
+  expect(table).toHaveTextContent('traffic-1')
+  expect(table).toHaveTextContent('50%')
+  expect(table).toHaveTextContent('1.2 s')
+  expect(
+    panel.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  expect(panel).toHaveTextContent('One lower score')
+  expect(panel).toHaveTextContent('2 / 6')
+  expect(panel).toHaveTextContent('4.5')
+  snapshot = { running: false, rows: [] }
+  act(() => signIn(2, ROLE.ADMIN))
+  expect(screen.queryByText('traffic-1')).not.toBeInTheDocument()
+  expect(screen.queryByText('alpha')).not.toBeInTheDocument()
+  expect(await screen.findByText('No checks yet')).toBeVisible()
+  expect(await screen.findByText('traffic-2')).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Run now' })
+  ).not.toBeInTheDocument()
+  expect(vi.mocked(api.get).mock.calls.map(([url]) => url)).not.toContain(
+    '/api/pelican/admin'
+  )
+  expect(api.post).not.toHaveBeenCalled()
+  expect(api.put).not.toHaveBeenCalled()
+})
+
+it('shows the failed request and retries without hiding personal traffic', async () => {
+  vi.mocked(api.get).mockImplementationOnce(async () => ({
+    data: { success: false, message: 'Checks unavailable' },
+  }))
+  render(page())
+  expect(await screen.findByText('Checks unavailable')).toBeVisible()
+  expect(await screen.findByText('traffic-1')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('alpha')).toBeVisible()
+})
+
+it('polls after three seconds during a run and fifteen seconds once idle', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  snapshot = { running: true, rows: [] }
+  render(page())
+  await screen.findByText('traffic-1')
+  snapshot = { running: false, rows: [row] }
+  await act(() => vi.advanceTimersByTimeAsync(3000))
+  await screen.findByText('Idle')
+  snapshot = { running: false, rows: [] }
+  await act(() => vi.advanceTimersByTimeAsync(14999))
+  expect(screen.getByText('alpha')).toBeVisible()
+  await act(() => vi.advanceTimersByTimeAsync(1))
+  expect(await screen.findByText('No checks yet')).toBeVisible()
+})
+
+it('hides current scores for stale and failed results and retains a fresh score of zero', async () => {
+  snapshot.rows = [
+    { ...row, verdict: 'stable', stale: true },
+    { ...row, model: 'failed', verdict: 'stable', status: 'timeout' },
+    {
+      ...row,
+      model: 'very-long-model-name-which-must-wrap-at-narrow-widths',
+      verdict: 'suspect',
+      score: 0,
+      checks: undefined,
+    },
+  ]
+  render(page())
+  const [stale, failed, suspect] = await screen.findAllByRole('article')
+  expect(stale).toHaveTextContent('Stale')
+  expect(failed).toHaveTextContent('Task timed out')
+  expect(screen.queryByText('Stable')).not.toBeInTheDocument()
+  expect(screen.queryByText('2 / 6')).not.toBeInTheDocument()
+  expect(suspect).toHaveTextContent('Possible quality drop')
+  expect(suspect).toHaveTextContent('0 / 6')
+  expect(within(suspect).getByRole('heading')).toHaveClass('wrap-anywhere')
+  await userEvent.click(within(suspect).getByRole('button'))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getAllByText('Failed')).toHaveLength(6)
+})
+
+it('compares the last good drawings only on demand and identifies the older one by timestamp', async () => {
+  const user = userEvent.setup()
+  snapshot.rows = [
+    row,
+    {
+      ...row,
+      group: 'backup',
+      mode: 'responses',
+      status: 'failed',
+      art_id: 'old/1',
+      art_at: checked - 60,
+    },
+  ]
+  render(page())
+  const primary = await screen.findByRole('article', { name: /main/ })
+  within(primary).getByRole('button', { name: 'Compare checks' }).focus()
+  await user.keyboard('{Enter}')
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.selectOptions(
+    dialog.getByLabelText('Compare with'),
+    dialog.getByRole('option', { name: /backup/ })
+  )
+  expect(dialog.getAllByRole('table')).toHaveLength(2)
+  expect(dialog.getByRole('table', { name: /backup/ })).toHaveTextContent(
+    new Date((checked - 60) * 1000).toLocaleString('en')
+  )
+  expect(dialog.getByText('Wheels')).toHaveTextContent('Passed')
+  expect(dialog.getByText('Loop')).toHaveTextContent('Failed')
+  expect(
+    vi.mocked(api.get).mock.calls.some(([url]) => url.includes('/art/'))
+  ).toBe(false)
+  const toggle = dialog.getByRole('switch', { name: 'Show preview' })
+  expect(toggle).not.toBeChecked()
+  await user.click(toggle)
+  const older = await dialog.findByRole('img', { name: /Previous drawing/ })
+  expect(older).toHaveAttribute(
+    'src',
+    `data:image/svg+xml;charset=utf-8,${encodeURIComponent(drawing)}`
+  )
+  expect(
+    await dialog.findByRole('img', { name: /Last successful check/ })
+  ).toBeVisible()
+  expect(dialog.getByText(/Previous drawing/)).toHaveTextContent(
+    new Date((checked - 60) * 1000).toLocaleString('en')
+  )
+  expect(dialog.queryByText('pelican #1')).not.toBeInTheDocument()
+  expect(api.get).toHaveBeenCalledWith(
+    '/api/pelican/art/old%2F1',
+    expect.objectContaining({
+      params: { group: 'backup', model: 'alpha', mode: 'responses' },
+    })
+  )
+  await user.click(toggle)
+  expect(dialog.queryAllByRole('img')).toHaveLength(0)
+  expect(api.post).not.toHaveBeenCalled()
+  expect(api.put).not.toHaveBeenCalled()
+})
+
+it('retries a failed image fetch without running the model or losing the history', async () => {
+  const user = userEvent.setup()
+  render(page())
+  await user.click(
+    await screen.findByRole('button', { name: 'Compare checks' })
+  )
+  const dialog = within(await screen.findByRole('dialog'))
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: { success: false, message: 'Missing art' },
+  })
+  await user.click(dialog.getByRole('switch', { name: 'Show preview' }))
+  expect(await dialog.findByText('Failed to load image')).toBeVisible()
+  expect(dialog.getByRole('table')).toHaveTextContent('4 / 6')
+  await user.click(dialog.getByRole('button', { name: 'Retry' }))
+  expect(await dialog.findByRole('img')).toBeVisible()
+  expect(api.post).not.toHaveBeenCalled()
+})
+
+it('reformats the latency and check time when the interface language changes', async () => {
+  const i18n = createInstance()
+  const languages = [
+    'zhCN',
+    'zhTW',
+    'en',
+    'fr',
+    'ru',
+    'ja',
+    'vi',
+    'bad_locale!',
+  ]
+  await i18n.init({
+    lng: 'en',
+    fallbackLng: false,
+    resources: Object.fromEntries(
+      languages.map((lang) => [lang, { translation: { Score: 'Score' } }])
+    ),
+  })
+  render(<I18nextProvider i18n={i18n}>{page()}</I18nextProvider>)
+  const card = await screen.findByRole('article')
+  for (const [index, locale] of [
+    'zh-CN',
+    'zh-TW',
+    'en',
+    'fr',
+    'ru',
+    'ja',
+    'vi',
+    undefined,
+  ].entries()) {
+    await act(async () => {
+      await i18n.changeLanguage(languages[index])
+    })
+    expect(card.textContent).toContain(
+      `${new Intl.NumberFormat(locale).format(1234)} ms`
+    )
+    expect(card.textContent).toContain(
+      new Date(checked * 1000).toLocaleString(locale)
+    )
+  }
+})

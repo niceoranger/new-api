@@ -323,6 +323,60 @@ func TestOaiChatToResponsesStreamHandlerRestoresCodexCustomToolCall(t *testing.T
 	)
 }
 
+func TestConvertedStreamHandlersRecordUpstreamTerminal(t *testing.T) {
+	oldMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(oldMode) })
+
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	responsesComplete := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-test","created_at":1710000000}}`,
+		`data: {"type":"response.output_text.delta","delta":"hello"}`,
+		`data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}`,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	responsesTruncated := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-test","created_at":1710000000}}`,
+		`data: {"type":"response.output_text.delta","delta":"hello"}`,
+		``,
+	}, "\n")
+	chatComplete := strings.Join([]string{
+		`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","created":1710000000,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]}`,
+		`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","created":1710000000,"model":"gpt-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	chatTruncated := strings.Join([]string{
+		`data: {"id":"chatcmpl_1","object":"chat.completion.chunk","created":1710000000,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]}`,
+		``,
+	}, "\n")
+
+	for _, tc := range []struct {
+		name    string
+		body    string
+		handler func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		want    relaycommon.ResponseOutcome
+	}{
+		{"responses to chat complete", responsesComplete, OaiResponsesToChatStreamHandler, relaycommon.ResponseOutcomeCompleted},
+		{"responses to chat truncated", responsesTruncated, OaiResponsesToChatStreamHandler, relaycommon.ResponseOutcomeUnknown},
+		{"chat to responses complete", chatComplete, OaiChatToResponsesStreamHandler, relaycommon.ResponseOutcomeCompleted},
+		{"chat to responses truncated", chatTruncated, OaiChatToResponsesStreamHandler, relaycommon.ResponseOutcomeUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, resp, info := newResponsesChatTestContext(t, tc.body, true)
+			_, err := tc.handler(c, info, resp)
+			require.Nil(t, err)
+			outcome := info.StreamStatus.OutcomeSnapshot()
+			assert.True(t, outcome.ExpectsTerminal)
+			assert.Equal(t, tc.want, outcome.Response)
+		})
+	}
+}
+
 func requireOrderedSubstrings(t *testing.T, s string, parts ...string) {
 	t.Helper()
 

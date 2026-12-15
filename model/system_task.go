@@ -21,6 +21,7 @@ const (
 
 	SystemTaskTypeLogCleanup       = "log_cleanup"
 	SystemTaskTypeChannelTest      = "channel_test"
+	SystemTaskTypePelican          = "pelican_check"
 	SystemTaskTypeModelUpdate      = "model_update"
 	SystemTaskTypeMidjourneyPoll   = "midjourney_poll"
 	SystemTaskTypeAsyncTaskPoll    = "async_task_poll"

@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   Activity,
   Box,
+  Boxes,
   CreditCard,
   Dices,
   FileCheck2,
@@ -186,6 +187,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Channels'),
             url: '/channels',
             icon: Radio,
+          },
+          {
+            title: t('Codex pool'),
+            url: '/codex-pool',
+            icon: Boxes,
           },
           {
             title: t('Models'),

@@ -1,0 +1,363 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+
+import type { TaskPluginOption } from '@/features/channels/api'
+import type { PluginCredentialSummary } from '@/features/channels/lib/plugin-login'
+import {
+  channelSchema,
+  type Channel,
+  type KeyStatus,
+} from '@/features/channels/types'
+import { api } from '@/lib/api'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
+
+import { CodexPool } from '..'
+
+vi.mock('@/lib/lobe-icon', () => ({ getLobeIcon: () => null }))
+
+const codexOption: TaskPluginOption = {
+  key: 'codex',
+  name: 'Codex',
+  icon: 'OpenAI',
+  models: [],
+  provider: true,
+  login: true,
+}
+
+let channels: Channel[]
+let credentials: Record<number, PluginCredentialSummary[]>
+let keyStatuses: Record<number, KeyStatus[]>
+let client: QueryClient
+
+function findAccountRow(text: string): HTMLElement {
+  const row = screen
+    .getAllByRole('row')
+    .find((item) => item.textContent?.includes(text))
+  if (!row) throw new Error(`No account row for ${text}`)
+  return row
+}
+
+function poolChannel(overrides: Record<string, unknown>) {
+  return channelSchema.parse({
+    id: 7,
+    type: 61,
+    key: '',
+    name: 'Codex Pool',
+    status: 1,
+    created_time: 1,
+    test_time: 0,
+    response_time: 0,
+    balance_updated_time: 1767000000,
+    group: 'default',
+    models: 'gpt-5-codex',
+    setting: JSON.stringify({ task_plugin_key: 'codex' }),
+    ...overrides,
+  })
+}
+
+const multiKeyInfo = {
+  is_multi_key: true,
+  multi_key_size: 2,
+  multi_key_polling_index: 0,
+  multi_key_mode: 'random',
+}
+
+beforeEach(() => {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'root',
+    role: ROLE.SUPER_ADMIN,
+  })
+  channels = [
+    poolChannel({
+      id: 7,
+      name: 'Main Pool',
+      channel_info: multiKeyInfo,
+      balance_updated_time: 1767000000,
+      balance_detail: {
+        keys: {
+          '0': {
+            windows: [
+              {
+                name: { en: '5-hour window', zh: '5 小时窗口' },
+                used: 35.5,
+                limit: 100,
+                unit: '%',
+                resetAt: 1900000000,
+              },
+            ],
+          },
+          '1': {
+            windows: [{ name: { en: 'Weekly window' }, used: 100, limit: 100 }],
+          },
+        },
+      },
+    }),
+    poolChannel({
+      id: 8,
+      name: 'Other Pool',
+      channel_info: multiKeyInfo,
+      setting: JSON.stringify({ task_plugin_key: 'not-codex' }),
+    }),
+  ]
+  credentials = {
+    7: [
+      { index: 0, label: 'dev-a@example.com', account_id: 'acct-a' },
+      {
+        index: 1,
+        label: 'dev-b@example.com',
+        account_id: 'acct-b',
+        needs_login: true,
+      },
+    ],
+  }
+  keyStatuses = {
+    7: [
+      { index: 0, status: 1 },
+      {
+        index: 1,
+        status: 3,
+        reason: 'ChatGPT account quota is used up',
+      },
+    ],
+  }
+  client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/channel') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: channels,
+            total: channels.length,
+            page: 1,
+            page_size: 100,
+          },
+        },
+      }
+    }
+    if (url === '/api/task_plugin_options') {
+      return { data: { success: true, data: [codexOption] } }
+    }
+    const credentialsMatch = /^\/api\/channel\/(\d+)\/plugin_credentials$/.exec(
+      url
+    )
+    if (credentialsMatch) {
+      return {
+        data: {
+          success: true,
+          data: { items: credentials[Number(credentialsMatch[1])] ?? [] },
+        },
+      }
+    }
+    if (/^\/api\/channel\/update_balance\/\d+$/.test(url)) {
+      return { data: { success: true } }
+    }
+    throw new Error(`Unexpected GET ${url}`)
+  })
+  vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
+    if (url === '/api/channel/multi_key/manage') {
+      const params = body as { action: string; channel_id: number }
+      if (params.action === 'get_key_status') {
+        const keys = keyStatuses[params.channel_id] ?? []
+        return {
+          data: {
+            success: true,
+            data: {
+              keys,
+              total: keys.length,
+              page: 1,
+              page_size: 500,
+              total_pages: 1,
+              enabled_count: keys.filter((key) => key.status === 1).length,
+              manual_disabled_count: 0,
+              auto_disabled_count: keys.filter((key) => key.status === 3)
+                .length,
+            },
+          },
+        }
+      }
+      return { data: { success: true } }
+    }
+    if (url === '/api/channel') {
+      return { data: { success: true, data: { ids: [9] } } }
+    }
+    if (/^\/api\/channel\/\d+\/plugin_login$/.test(url)) {
+      return {
+        data: {
+          success: true,
+          data: {
+            flow: 'flow-1',
+            step: {
+              type: 'device',
+              user_code: 'ABCD-EFGH',
+              verification_uri: 'https://auth.openai.com/codex/device',
+              interval: 30,
+              expires_at: Math.floor(Date.now() / 1000) + 600,
+            },
+          },
+        },
+      }
+    }
+    throw new Error(`Unexpected POST ${url}`)
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  client.clear()
+  vi.restoreAllMocks()
+  useAuthStore.getState().auth.reset()
+})
+
+async function renderPool() {
+  const router = createRouter({
+    routeTree: createRootRoute({ component: CodexPool }),
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  await router.load()
+  return render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+}
+
+test('shows pool channels with each account status and quota window', async () => {
+  await renderPool()
+
+  await screen.findByText('dev-a@example.com')
+
+  expect(screen.getByRole('heading', { name: 'Codex pool' })).toBeVisible()
+  expect(screen.queryByText(/Other Pool/)).toBeNull()
+
+  const rowA = findAccountRow('dev-a@example.com')
+  const rowB = findAccountRow('dev-b@example.com')
+  expect(within(rowA).getByText('Enabled')).toBeVisible()
+  expect(within(rowA).getByText('5-hour window')).toBeVisible()
+  expect(within(rowA).getByText('36% used')).toBeVisible()
+  expect(within(rowA).getByText(/Resets at/)).toBeVisible()
+  expect(within(rowB).getByText('Needs login')).toBeVisible()
+  expect(
+    within(rowB).getByText('ChatGPT account quota is used up')
+  ).toBeVisible()
+  expect(within(rowB).getByText('100% used')).toBeVisible()
+})
+
+test('refreshing quota and disabling an account call the channel APIs', async () => {
+  const user = userEvent.setup()
+  await renderPool()
+  await screen.findByText('dev-a@example.com')
+
+  await user.click(screen.getByRole('button', { name: 'Refresh quota' }))
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/channel/update_balance/7',
+      expect.anything()
+    )
+  )
+
+  const rowA = findAccountRow('dev-a@example.com')
+  await user.click(within(rowA).getByRole('button', { name: 'Disable' }))
+
+  await waitFor(() =>
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      { channel_id: 7, action: 'disable_key', key_index: 0 },
+      expect.anything()
+    )
+  )
+})
+
+test('adding an account opens the login dialog with the device code', async () => {
+  const user = userEvent.setup()
+  await renderPool()
+  await screen.findByText('dev-a@example.com')
+
+  await user.click(screen.getByRole('button', { name: 'Add account' }))
+
+  const dialog = await screen.findByRole('dialog', { name: 'Log in to Codex' })
+  expect(await within(dialog).findByText('ABCD-EFGH')).toBeVisible()
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/channel/7/plugin_login',
+    { add: true },
+    expect.anything()
+  )
+})
+
+test('an empty pool offers creating a channel and validates its form', async () => {
+  channels = []
+  const user = userEvent.setup()
+  await renderPool()
+
+  expect(await screen.findByText('No Codex pool yet')).toBeVisible()
+  await user.click(screen.getAllByRole('button', { name: 'Create pool' })[0])
+
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Create Codex pool',
+  })
+  await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+
+  expect(await within(dialog).findByText('Name is required')).toBeVisible()
+  expect(within(dialog).getByText('Models are required')).toBeVisible()
+
+  await user.type(within(dialog).getByLabelText('Pool name'), 'Team Pool')
+  await user.type(
+    within(dialog).getByLabelText('Models'),
+    'gpt-5-codex,gpt-5.1-codex'
+  )
+  await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+
+  await waitFor(() =>
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/channel',
+      {
+        mode: 'single',
+        channel: {
+          type: 61,
+          name: 'Team Pool',
+          key: '',
+          group: 'default',
+          models: 'gpt-5-codex,gpt-5.1-codex',
+          setting: JSON.stringify({ task_plugin_key: 'codex' }),
+        },
+      },
+      expect.anything()
+    )
+  )
+})

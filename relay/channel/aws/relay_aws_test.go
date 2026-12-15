@@ -483,7 +483,8 @@ func TestAwsStreamHandlerUsesFinalUpstreamUsage(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c := newAwsTestContext(recorder, context.Background())
 
-	handlerErr, usage := awsStreamHandler(c, newAwsTestRelayInfo(), adaptor)
+	info := newAwsTestRelayInfo()
+	handlerErr, usage := awsStreamHandler(c, info, adaptor)
 
 	require.Nil(t, handlerErr)
 	require.NotNil(t, usage)
@@ -492,6 +493,46 @@ func TestAwsStreamHandlerUsesFinalUpstreamUsage(t *testing.T) {
 	assert.Equal(t, 100, usage.BillingUsage.ClaudeUsage.InputTokens)
 	assert.Equal(t, 423, usage.BillingUsage.ClaudeUsage.OutputTokens)
 	assert.Contains(t, recorder.Body.String(), "[DONE]")
+	outcome := info.StreamStatus.OutcomeSnapshot()
+	assert.True(t, outcome.ExpectsTerminal)
+	assert.Equal(t, relaycommon.ResponseOutcomeCompleted, outcome.Response)
+	assert.Equal(t, relaycommon.StreamEndReasonEOF, outcome.EndReason)
+}
+
+func TestAwsStreamHandlerRequiresMessageStop(t *testing.T) {
+	originalRelayTimeout := common.RelayTimeout
+	common.RelayTimeout = 0
+	t.Cleanup(func() {
+		common.RelayTimeout = originalRelayTimeout
+	})
+
+	events := []string{
+		`{"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":100,"output_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}`,
+	}
+	client := newAwsTestClient(awsHTTPClientFunc(func(request *http.Request) (*http.Response, error) {
+		var body bytes.Buffer
+		for _, event := range events {
+			if err := writeAwsStreamEvent(&body, event); err != nil {
+				return nil, err
+			}
+		}
+		return newAwsStreamResponse(request, io.NopCloser(bytes.NewReader(body.Bytes()))), nil
+	}))
+	adaptor := &Adaptor{AwsClient: client, AwsReq: newAwsStreamInput()}
+	recorder := httptest.NewRecorder()
+	c := newAwsTestContext(recorder, context.Background())
+	info := newAwsTestRelayInfo()
+
+	handlerErr, usage := awsStreamHandler(c, info, adaptor)
+
+	require.Nil(t, handlerErr)
+	require.NotNil(t, usage)
+	outcome := info.StreamStatus.OutcomeSnapshot()
+	assert.True(t, outcome.ExpectsTerminal)
+	assert.Equal(t, relaycommon.ResponseOutcomeUnknown, outcome.Response)
+	assert.Equal(t, relaycommon.StreamEndReasonEOF, outcome.EndReason)
 }
 
 func TestAwsStreamHandlerStopsAtClientCancellation(t *testing.T) {
