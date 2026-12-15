@@ -158,7 +158,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/channel') {
+    if (url === '/api/channel/') {
       return {
         data: {
           success: true,
