@@ -17,7 +17,7 @@ var expectedKeys = []string{"alibaba", "doubao", "google", "hailuo", "jimeng", "
 
 // The built-in provider plugins that relay requests and manage credentials
 // without a task part.
-var providerPluginKeys = []string{"claude", "codex", "copilot"}
+var providerPluginKeys = []string{"claude", "codex", "copilot", "ollama-cloud", "opencode-go", "workbuddy", "workbuddy-ai", "xai-api", "zhipu-glm"}
 
 // The built-in request processing plugins and the stage hooks each exports.
 var requestPluginHooks = map[string][]string{

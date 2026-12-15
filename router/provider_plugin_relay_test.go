@@ -469,6 +469,54 @@ func TestCopilotProviderPluginRelaysChatCompletions(t *testing.T) {
 	assert.Positive(t, outcome.log.CompletionTokens)
 }
 
+func TestAPIKeyProviderPluginsRelayChatCompletions(t *testing.T) {
+	cases := []struct {
+		key      string
+		upstream string
+		headers  map[string]string
+	}{
+		{"workbuddy", "/v2/chat/completions", map[string]string{"X-API-Key": "sk-workbuddy", "X-IDE-Type": "WorkBuddy"}},
+		{"workbuddy-ai", "/v2/chat/completions", map[string]string{"X-API-Key": "sk-workbuddy", "X-IDE-Type": "WorkBuddy"}},
+		{"opencode-go", "/inference/go/openai/v1/chat/completions", nil},
+		{"zhipu-glm", "/api/coding/paas/v4/chat/completions", nil},
+		{"ollama-cloud", "/v1/chat/completions", nil},
+		{"xai-api", "/v1/chat/completions", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.key, func(t *testing.T) {
+			harness := newRelayHarness(t)
+			source, err := builtinplugins.Source(tc.key)
+			require.NoError(t, err)
+			relayKey := tc.key + "-relay"
+			source = strings.Replace(source, `key: "`+tc.key+`"`, `key: "`+relayKey+`"`, 1)
+			registerRelayPlugin(t, source)
+			line, err := jsplugin.Credential{
+				Plugin:    relayKey,
+				Data:      json.RawMessage(`{"api_key":"sk-workbuddy"}`),
+				AccountID: "acct-1",
+				Label:     "API key",
+			}.Line()
+			require.NoError(t, err)
+			harness.install(t, harness.pluginChannel(relayKey, line))
+			harness.upstream.respond = func(w http.ResponseWriter, _ int, request capturedRequest) { writeChat(w, request) }
+
+			outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
+
+			require.Equal(t, http.StatusOK, outcome.status, outcome.body)
+			requests := harness.upstream.captured()
+			require.Len(t, requests, 1)
+			assert.Equal(t, tc.upstream, requests[0].URL)
+			assert.Equal(t, "Bearer sk-workbuddy", requests[0].Header.Get("Authorization"))
+			for name, value := range tc.headers {
+				assert.Equal(t, value, requests[0].Header.Get(name), name)
+			}
+			assert.Contains(t, outcome.body, `"content":"hi"`)
+			assert.Positive(t, outcome.log.PromptTokens)
+			assert.Positive(t, outcome.log.CompletionTokens)
+		})
+	}
+}
+
 func TestTaskOnlyPluginChannelStaysOutOfTheRelay(t *testing.T) {
 	harness := newRelayHarness(t)
 	registerRelayPlugin(t, `

@@ -631,3 +631,203 @@ func TestClaudeProviderPluginBalanceAndScheduled(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, kept.KeyStatus)
 }
+
+func TestAPIKeyProviderPluginsLoginAndSign(t *testing.T) {
+	cases := []struct {
+		key       string
+		baseURL   string
+		path      string
+		upstreams map[string]string
+		headers   map[string]string
+	}{
+		{
+			key:     "workbuddy",
+			baseURL: "https://copilot.tencent.com",
+			path:    "/v2/chat/completions",
+			upstreams: map[string]string{
+				"/v1/chat/completions":      "/v2/chat/completions",
+				"/v1/messages":              "/v1/messages",
+				"/v1/messages/count_tokens": "/v1/messages/count_tokens",
+			},
+			headers: map[string]string{
+				"X-API-Key":        "sk-key-12345678",
+				"X-User-Id":        "anonymous_12345678",
+				"X-Product":        "SaaS",
+				"X-IDE-Type":       "WorkBuddy",
+				"X-IDE-Name":       "WorkBuddy",
+				"X-IDE-Version":    "5.13.1",
+				"X-Agent-Intent":   "craft",
+				"X-Agent-Purpose":  "conversation",
+				"X-Requested-With": "XMLHttpRequest",
+			},
+		},
+		{
+			key:     "workbuddy-ai",
+			baseURL: "https://www.workbuddy.ai",
+			path:    "/v2/chat/completions",
+			upstreams: map[string]string{
+				"/v1/chat/completions": "/v2/chat/completions",
+			},
+			headers: map[string]string{
+				"X-API-Key":     "sk-key-12345678",
+				"X-User-Id":     "anonymous_12345678",
+				"X-Product":     "SaaS",
+				"X-IDE-Type":    "WorkBuddy",
+				"X-IDE-Version": "5.12.4",
+			},
+		},
+		{
+			key:     "opencode-go",
+			baseURL: "https://opencode.ai",
+			path:    "/inference/go/openai/v1/chat/completions",
+			upstreams: map[string]string{
+				"/v1/chat/completions": "/inference/go/openai/v1/chat/completions",
+				"/v1/responses":        "/inference/go/openai/v1/responses",
+				"/v1/messages":         "/inference/go/anthropic/v1/messages",
+			},
+		},
+		{
+			key:     "zhipu-glm",
+			baseURL: "https://open.bigmodel.cn",
+			path:    "/api/coding/paas/v4/chat/completions",
+			upstreams: map[string]string{
+				"/v1/chat/completions": "/api/coding/paas/v4/chat/completions",
+				"/v1/responses":        "/api/v1/responses",
+				"/v1/messages":         "/api/anthropic/v1/messages",
+			},
+		},
+		{
+			key:     "ollama-cloud",
+			baseURL: "https://ollama.com",
+			path:    "/v1/chat/completions",
+			upstreams: map[string]string{
+				"/v1/chat/completions": "/v1/chat/completions",
+				"/v1/responses":        "/v1/responses",
+				"/v1/messages":         "/v1/messages",
+				"/v1/models":           "/v1/models",
+			},
+		},
+		{
+			key:     "xai-api",
+			baseURL: "https://api.x.ai",
+			path:    "/v1/chat/completions",
+			upstreams: map[string]string{
+				"/v1/chat/completions": "/v1/chat/completions",
+				"/v1/responses":        "/v1/responses",
+				"/v1/models":           "/v1/models",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.key, func(t *testing.T) {
+			source, err := builtinplugins.Source(tc.key)
+			require.NoError(t, err)
+			plugin, err := jsplugin.CompilePlugin(source, jsplugin.Options{})
+			require.NoError(t, err)
+			assert.True(t, plugin.Meta.HasProviderPart())
+			assert.False(t, plugin.Meta.HasTaskPart())
+			assert.Equal(t, tc.baseURL, plugin.Meta.BaseURL)
+			upstreams := map[string]string{}
+			for _, route := range plugin.Meta.Relay {
+				upstreams[route.IncomingPath] = route.UpstreamPath
+			}
+			for path, upstream := range tc.upstreams {
+				assert.Equal(t, upstream, upstreams[path], path)
+			}
+			for _, hook := range []string{"login", "signRequest"} {
+				assert.True(t, plugin.HasProviderHook(hook), hook)
+			}
+
+			ctx := context.Background()
+			started, err := plugin.CallLogin(ctx, tc.baseURL, jsplugin.LoginContext{State: "state"}, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, jsplugin.LoginStepFields, started.Type)
+			require.Len(t, started.Fields, 1)
+			assert.Equal(t, "api_key", started.Fields[0].Name)
+			assert.True(t, started.Fields[0].Required)
+			assert.Equal(t, "password", started.Fields[0].Type)
+
+			_, err = plugin.CallLogin(ctx, tc.baseURL, jsplugin.LoginContext{State: "state"}, nil, map[string]any{"fields": map[string]any{"api_key": " "}})
+			require.Error(t, err)
+			done, err := plugin.CallLogin(ctx, tc.baseURL, jsplugin.LoginContext{State: "state"}, nil, map[string]any{"fields": map[string]any{"api_key": "sk-key-12345678"}})
+			require.NoError(t, err)
+			require.Equal(t, jsplugin.LoginStepDone, done.Type)
+			require.NotNil(t, done.Result)
+			assert.Contains(t, done.Result.AccountID, tc.key+"-")
+			assert.Equal(t, "API key ••••5678", done.Result.Label)
+			var credential map[string]any
+			require.NoError(t, common.Unmarshal(done.Result.Credential, &credential))
+			assert.Equal(t, "sk-key-12345678", credential["api_key"])
+
+			signed, err := plugin.CallSignRequest(ctx, jsplugin.CredentialContext{
+				BaseURL:    tc.baseURL,
+				Credential: done.Result.Credential,
+			}, "POST", tc.baseURL+tc.path, map[string]string{"Authorization": "Bearer client"}, "")
+			require.NoError(t, err)
+			assert.Equal(t, "Bearer sk-key-12345678", signed.Headers["Authorization"])
+			for name, value := range tc.headers {
+				assert.Equal(t, value, signed.Headers[name], name)
+			}
+			other, err := plugin.CallSignRequest(ctx, jsplugin.CredentialContext{BaseURL: tc.baseURL, Credential: done.Result.Credential}, "POST", "https://other.example/v1/chat/completions", map[string]string{}, "")
+			require.NoError(t, err)
+			assert.Empty(t, other.Headers)
+		})
+	}
+}
+
+func TestOllamaCloudBalanceAndScheduled(t *testing.T) {
+	source, err := builtinplugins.Source("ollama-cloud")
+	require.NoError(t, err)
+	plugin, err := jsplugin.CompilePlugin(source, jsplugin.Options{})
+	require.NoError(t, err)
+	ctx := context.Background()
+	credential, err := common.Marshal(map[string]any{"api_key": "sk-key-12345678"})
+	require.NoError(t, err)
+	hookCtx := jsplugin.CredentialContext{BaseURL: "https://ollama.com", Credential: credential}
+
+	request, err := plugin.CallBuildBalanceRequest(ctx, hookCtx)
+	require.NoError(t, err)
+	assert.Equal(t, "GET", request.Method)
+	assert.Equal(t, "/api/balance", request.Path)
+
+	body, err := common.Marshal(map[string]any{
+		"included": map[string]any{
+			"balance_usd":   72.5,
+			"allowance_usd": 100.0,
+			"period":        map[string]any{"from": "2026-12-01T00:00:00Z", "until": "2027-01-01T00:00:00Z"},
+			"session":       map[string]any{"remaining_percent": 75, "resets_at": "2026-12-15T22:00:00Z"},
+		},
+		"purchased": map[string]any{"balance_usd": 10.0},
+	})
+	require.NoError(t, err)
+	step, err := plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{
+		Status:  200,
+		Headers: map[string]string{"Content-Type": "application/json"},
+		Body:    body,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, step.Balance)
+	require.Len(t, step.Balance.Windows, 2)
+	assert.Equal(t, "Session limit", step.Balance.Windows[0].Name["en"])
+	assert.Equal(t, 25.0, step.Balance.Windows[0].Used)
+	assert.Equal(t, 27.5, step.Balance.Windows[1].Used)
+	assert.Equal(t, 100.0, step.Balance.Windows[1].Limit)
+	assert.Equal(t, "USD", step.Balance.Windows[1].Unit)
+
+	_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 500, Body: []byte("oops")})
+	require.ErrorContains(t, err, "status 500")
+	_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: []byte(`{}`)})
+	require.ErrorContains(t, err, "is empty")
+
+	exhaustedResp := jsplugin.UpstreamResponse{Status: 200, Body: []byte(`{"included":{"allowance_usd":100,"balance_usd":0,"period":{"until":"2000-01-01T00:00:00Z"}},"purchased":{"balance_usd":0}}`)}
+	step, err = plugin.CallParseBalance(ctx, hookCtx, nil, exhaustedResp)
+	require.NoError(t, err)
+	require.NotNil(t, step.Balance)
+	assert.Equal(t, 100.0, step.Balance.Windows[0].Used)
+
+	restoredResp := jsplugin.UpstreamResponse{Status: 200, Body: []byte(`{"included":{"allowance_usd":100,"balance_usd":100}}`)}
+	step, err = plugin.CallParseBalance(ctx, hookCtx, nil, restoredResp)
+	require.NoError(t, err)
+	require.NotNil(t, step.Balance)
+	assert.Equal(t, 0.0, step.Balance.Windows[0].Used)
+}

@@ -1,0 +1,88 @@
+export const meta = {
+  apiVersion: 1,
+  key: "xai-api",
+  name: "xAI",
+  icon: "XAI",
+  version: "1.0.0",
+  author: { name: "QuantumNous" },
+  description: {
+    en: "API key sign-in for xAI Grok",
+    zh: "xAI Grok API 密钥登录",
+  },
+  baseUrl: "https://api.x.ai",
+  relay: [
+    { incoming_path: "/v1/chat/completions", upstream_path: "/v1/chat/completions" },
+    { incoming_path: "/v1/responses", upstream_path: "/v1/responses" },
+    { incoming_path: "/v1/models", upstream_path: "/v1/models" },
+  ],
+};
+
+function requestHost(url) {
+  const match = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]+)/i.exec(String(url || ""));
+  if (!match) return "";
+  let authority = match[1];
+  const at = authority.lastIndexOf("@");
+  if (at >= 0) authority = authority.slice(at + 1);
+  if (authority.charAt(0) === "[") {
+    const end = authority.indexOf("]");
+    return end > 0 ? authority.slice(0, end + 1).toLowerCase() : "";
+  }
+  return authority.split(":")[0].toLowerCase();
+}
+
+function keyId(key) {
+  let hash = 2166136261;
+  for (let index = 0; index < key.length; index++) {
+    hash ^= key.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hex = (hash >>> 0).toString(16);
+  return "00000000".slice(hex.length) + hex;
+}
+
+function credentialKey(ctx) {
+  const data = ctx.credential || {};
+  return String(data.api_key || ctx.apiKey || "").trim();
+}
+
+export function login(ctx, input) {
+  if (input === null) {
+    return {
+      type: "fields",
+      fields: [
+        {
+          name: "api_key",
+          label: { en: "API Key", zh: "API 密钥" },
+          type: "password",
+          required: true,
+          placeholder: { en: "Paste the API key", zh: "粘贴 API 密钥" },
+          description: {
+            en: "Create an API key in the xAI console at console.x.ai",
+            zh: "在 xAI 控制台 console.x.ai 创建 API 密钥",
+          },
+        },
+      ],
+      session: { stage: "fields" },
+    };
+  }
+  if (input.fields) {
+    const key = String(input.fields.api_key || "").trim();
+    if (!key || /\s/.test(key)) throw new Error("Enter a valid xAI API key");
+    return {
+      type: "done",
+      credential: { api_key: key },
+      accountId: "xai-api-" + keyId(key),
+      label: "API key ••••" + key.slice(-4),
+    };
+  }
+  throw new Error("Unsupported sign-in input");
+}
+
+export function signRequest(ctx, request) {
+  const key = credentialKey(ctx);
+  if (!key) return {};
+  const host = requestHost(request.url);
+  const baseHost = requestHost(ctx.baseUrl);
+  if (!host || (host !== baseHost && host !== "api.x.ai")) return {};
+  return { headers: { Authorization: "Bearer " + key } };
+}
