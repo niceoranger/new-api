@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -105,6 +107,8 @@ func StartStreamKeepAlive(c *gin.Context, interval time.Duration) func() {
 	}
 	SetEventStreamHeaders(c)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 120*time.Minute)
+	// The keepalive goroutine writes on a copy. Share the byte count with retry decisions.
+	streamPingBytes(c)
 	pingContext := c.Copy()
 	// 心跳使用原 writer，业务写入才会触发交接。
 	pingContext.Writer = c.Writer
@@ -266,6 +270,15 @@ func StringData(c *gin.Context, str string) error {
 	return FlushWriter(c)
 }
 
+func streamPingBytes(c *gin.Context) *atomic.Int64 {
+	count, ok := common.GetContextKeyType[*atomic.Int64](c, constant.ContextKeyStreamPingBytes)
+	if !ok {
+		count = new(atomic.Int64)
+		common.SetContextKey(c, constant.ContextKeyStreamPingBytes, count)
+	}
+	return count
+}
+
 func PingData(c *gin.Context) error {
 	if c == nil || c.Writer == nil {
 		return errors.New("context or writer is nil")
@@ -275,7 +288,9 @@ func PingData(c *gin.Context) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	if _, err := c.Writer.Write([]byte(": PING\n\n")); err != nil {
+	n, err := c.Writer.Write([]byte(": PING\n\n"))
+	streamPingBytes(c).Add(int64(n))
+	if err != nil {
 		return fmt.Errorf("write ping data failed: %w", err)
 	}
 	return FlushWriter(c)
@@ -297,12 +312,19 @@ func Done(c *gin.Context) {
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {
+	return writeClientWebSocketMessage(c, ws, []byte(str))
+}
+
+func writeClientWebSocketMessage(c *gin.Context, ws *websocket.Conn, data []byte) error {
 	if ws == nil {
 		logger.LogError(c, common.LogText("websocket connection is nil"))
 		return errors.New("websocket connection is nil")
 	}
-	//common.LogInfo(c, fmt.Sprintf("sending message: %s", str))
-	return ws.WriteMessage(1, []byte(str))
+	if err := ws.WriteMessage(websocket.TextMessage, data); err != nil {
+		return err
+	}
+	common.SetContextKey(c, constant.ContextKeyWebSocketResponseWritten, true)
+	return nil
 }
 
 func WssObject(c *gin.Context, ws *websocket.Conn, object any) error {
@@ -310,12 +332,7 @@ func WssObject(c *gin.Context, ws *websocket.Conn, object any) error {
 	if err != nil {
 		return fmt.Errorf("error marshalling object: %w", err)
 	}
-	if ws == nil {
-		logger.LogError(c, common.LogText("websocket connection is nil"))
-		return errors.New("websocket connection is nil")
-	}
-	//common.LogInfo(c, fmt.Sprintf("sending message: %s", jsonData))
-	return ws.WriteMessage(1, jsonData)
+	return writeClientWebSocketMessage(c, ws, jsonData)
 }
 
 func WssError(c *gin.Context, ws *websocket.Conn, openaiError types.OpenAIError) {

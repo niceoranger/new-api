@@ -3,14 +3,6 @@ package controller
 import (
 	"errors"
 	"fmt"
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/i18n"
-	"github.com/QuantumNous/new-api/middleware"
-	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,10 +10,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -331,4 +333,42 @@ func TestRequestPolicyRoutingDatabaseMatrix(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRelayRetryAfterTransportSetup(t *testing.T) {
+	upstream := types.NewOpenAIError(errors.New("upstream"), types.ErrorCodeBadResponseStatusCode, http.StatusTooManyRequests)
+	t.Run("keepalive", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+		require.NoError(t, helper.PingData(c))
+		require.NoError(t, helper.PingData(c))
+		assert.True(t, service.ShouldRetryRelayError(c, upstream, 1))
+		require.NoError(t, helper.StringData(c, "model output"))
+		require.NoError(t, helper.PingData(c))
+		assert.Equal(t, "response_already_written", service.DecideRelayRetry(c, upstream, 1).Reason)
+	})
+	t.Run("websocket", func(t *testing.T) {
+		r := gin.New()
+		decisions := make(chan service.PolicyDecision, 2)
+		r.GET("/", func(c *gin.Context) {
+			defer close(decisions)
+			ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+			if !assert.NoError(t, err) {
+				return
+			}
+			defer ws.Close()
+			decisions <- service.DecideRelayRetry(c, upstream, 1)
+			if !assert.NoError(t, helper.WssString(c, ws, "model output")) {
+				return
+			}
+			decisions <- service.DecideRelayRetry(c, upstream, 1)
+		})
+		s := httptest.NewServer(r)
+		defer s.Close()
+		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+		require.NoError(t, err)
+		defer ws.Close()
+		assert.Equal(t, "retry", (<-decisions).Action)
+		assert.Equal(t, "response_already_written", (<-decisions).Reason)
+	})
 }

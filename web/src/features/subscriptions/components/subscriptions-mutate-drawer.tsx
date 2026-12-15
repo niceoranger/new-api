@@ -159,7 +159,9 @@ export function SubscriptionsMutateDrawer({
   // Gate "+ Create on Pancake" on the same checks the mint handler runs.
   const watchedTitle = form.watch('title')
   const watchedPrice = form.watch('price_amount')
+  const pancakeSupported = form.watch('currency') === 'USD'
   const pancakeCreateReady =
+    pancakeSupported &&
     typeof watchedTitle === 'string' &&
     watchedTitle.trim().length > 0 &&
     Number(watchedPrice ?? 0) > 0
@@ -213,6 +215,7 @@ export function SubscriptionsMutateDrawer({
       const res = await createWaffoPancakeSubscriptionProduct({
         name: title,
         amount: priceAmount.toFixed(2),
+        currency: form.getValues('currency'),
       })
       if (
         res.message === 'success' &&
@@ -840,7 +843,7 @@ export function SubscriptionsMutateDrawer({
                           options={items}
                           value={field.value || ''}
                           onValueChange={(v) => field.onChange(v)}
-                          disabled={items.length === 0}
+                          disabled={!pancakeSupported || items.length === 0}
                           className='w-full flex-1'
                           placeholder={t('Select a product')}
                         />
@@ -859,9 +862,11 @@ export function SubscriptionsMutateDrawer({
                         </Button>
                       </div>
                       <FormDescription>
-                        {t(
-                          'Creates a Pancake product in the saved store using this plan’s title and price. Requires Waffo Pancake to be fully configured in Payment settings first.'
-                        )}
+                        {pancakeSupported
+                          ? t(
+                              'Creates a Pancake product in the saved store using this plan’s title and price. Requires Waffo Pancake to be fully configured in Payment settings first.'
+                            )
+                          : t('Waffo Pancake only supports USD plans.')}
                       </FormDescription>
                       <FormMessage />
                     </FormItem>

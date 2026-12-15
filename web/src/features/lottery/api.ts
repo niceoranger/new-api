@@ -31,6 +31,7 @@ export interface LotteryRecord {
 export interface LotteryPrize {
   label: string
   quota: number
+  probability_percent?: number
 }
 
 export interface LotteryStatus {

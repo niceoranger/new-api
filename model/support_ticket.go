@@ -20,6 +20,7 @@ package model
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -110,6 +111,10 @@ func CreateSupportTicket(ticket *SupportTicket, firstMessage string) error {
 		ticket.Status = TicketStatusOpen
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
+		// Serialize the count and insert on the same row even when no tickets exist yet.
+		if err := lockForUpdate(tx).Select("id").First(&User{}, "id = ?", ticket.UserId).Error; err != nil {
+			return err
+		}
 		var openCount int64
 		if err := tx.Model(&SupportTicket{}).
 			Where("user_id = ? AND status IN ?", ticket.UserId, []string{TicketStatusOpen, TicketStatusProcessing}).
@@ -209,27 +214,17 @@ func ListAllSupportTickets(pageInfo *common.PageInfo, filter SupportTicketFilter
 	return tickets, total, nil
 }
 
-// MarkSupportTicketRead records that the viewer has seen the ticket's current
-// activity. Users may only mark their own tickets; administrators may mark any.
-func MarkSupportTicketRead(ticketId, userId int, isAdmin bool) error {
-	now := time.Now().Unix()
-	var res *gorm.DB
-	if isAdmin {
-		res = DB.Model(&SupportTicket{}).
-			Where("id = ?", ticketId).
-			Update("admin_last_read_at", now)
-	} else {
-		res = DB.Model(&SupportTicket{}).
-			Where("id = ? AND user_id = ?", ticketId, userId).
-			Update("user_last_read_at", now)
+// MarkSupportTicketRead advances only to a delivered message that is still
+// the newest reply. An older page or a concurrent reply must stay unread.
+func MarkSupportTicketRead(last *SupportTicketMessage, userID int, isAdmin bool) error {
+	newer := DB.Model(&SupportTicketMessage{}).Select("1").Where("ticket_id = ? AND id > ?", last.TicketId, last.Id)
+	query := DB.Model(&SupportTicket{}).Where("id = ? AND NOT EXISTS (?)", last.TicketId, newer)
+	column := "admin_last_read_at"
+	if !isAdmin {
+		query = query.Where("user_id = ?", userID)
+		column = "user_last_read_at"
 	}
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrTicketNotFound
-	}
-	return nil
+	return query.Where(column+" < ?", last.CreatedAt).UpdateColumn(column, last.CreatedAt).Error
 }
 
 func GetSupportTicket(id int) (*SupportTicket, error) {
@@ -247,19 +242,38 @@ func GetSupportTicket(id int) (*SupportTicket, error) {
 }
 
 func ListSupportTicketMessages(ticketId int) ([]*SupportTicketMessage, error) {
-	return ListSupportTicketMessagesPaginated(ticketId, 0, MaxMessagesPerTicket)
+	messages, _, err := ListSupportTicketMessagePage(ticketId, 0, nil, MaxMessagesPerTicket)
+	return messages, err
 }
 
-func ListSupportTicketMessagesPaginated(ticketId, offset, limit int) ([]*SupportTicketMessage, error) {
-	if offset < 0 {
-		offset = 0
-	}
+// ListSupportTicketMessagePage returns messages in reading order. Explicit
+// offsets retain the original oldest-first API. The default and before_id
+// cursor fetch the newest remaining messages without shifting on new replies.
+func ListSupportTicketMessagePage(ticketID, beforeID int, offset *int, limit int) ([]*SupportTicketMessage, bool, error) {
 	if limit <= 0 || limit > MaxMessagesPerTicket {
 		limit = MaxMessagesPerTicket
 	}
+	query := DB.Where("ticket_id = ?", ticketID)
+	if offset != nil {
+		query = query.Order("id asc").Offset(max(0, *offset))
+	} else {
+		query = query.Order("id desc")
+		if beforeID > 0 {
+			query = query.Where("id < ?", beforeID)
+		}
+	}
 	var messages []*SupportTicketMessage
-	err := DB.Where("ticket_id = ?", ticketId).Order("id asc").Offset(offset).Limit(limit).Find(&messages).Error
-	return messages, err
+	if err := query.Limit(limit + 1).Find(&messages).Error; err != nil {
+		return nil, false, err
+	}
+	hasMore := len(messages) > limit
+	if hasMore {
+		messages = messages[:limit]
+	}
+	if offset == nil {
+		slices.Reverse(messages)
+	}
+	return messages, hasMore, nil
 }
 
 func AddSupportTicketMessage(ticketId, userId int, isAdmin bool, content string) error {
@@ -299,6 +313,12 @@ func AddSupportTicketMessage(ticketId, userId int, isAdmin bool, content string)
 			"last_reply_at":       now,
 			"last_reply_by_admin": isAdmin,
 			"updated_at":          now,
+		}
+		// Reads and replies can share a Unix second. Keep the new reply unread.
+		if isAdmin && ticket.UserLastReadAt >= now {
+			updates["user_last_read_at"] = now - 1
+		} else if !isAdmin && ticket.AdminLastReadAt >= now {
+			updates["admin_last_read_at"] = now - 1
 		}
 		// An operator reply moves an untouched ticket into processing, while still
 		// updating timestamps for replies on already-processing tickets.

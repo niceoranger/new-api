@@ -33,11 +33,9 @@ import {
   savePendingDirectPayOrder,
 } from '@/features/wallet/hooks/use-direct-pay'
 import type { DirectPayOrder } from '@/features/wallet/types'
-import { useSystemConfig } from '@/hooks/use-system-config'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { DEFAULT_CURRENCY_CONFIG } from '@/stores/system-config-store'
 
 import {
   paySubscriptionStripe,
@@ -75,7 +73,6 @@ interface Props {
 export function SubscriptionPurchaseDialog(props: Props) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const { currency } = useSystemConfig()
   const [paying, setPaying] = useState(false)
   const [selectedEpayMethod, setSelectedEpayMethod] = useState('')
   const [selectedDirectPayMethod, setSelectedDirectPayMethod] = useState('')
@@ -108,7 +105,9 @@ export function SubscriptionPurchaseDialog(props: Props) {
   const hasStripe = props.enableStripe && !!plan.stripe_price_id
   const hasCreem = props.enableCreem && !!plan.creem_product_id
   const hasWaffoPancake =
-    props.enableWaffoPancake && !!plan.waffo_pancake_product_id
+    props.enableWaffoPancake &&
+    plan.currency === 'USD' &&
+    !!plan.waffo_pancake_product_id
   const hasEpay =
     props.enableOnlineTopUp && (props.epayMethods || []).length > 0
   const hasDirectPay =
@@ -121,23 +120,13 @@ export function SubscriptionPurchaseDialog(props: Props) {
     plan.currency,
     locale
   )
-  const quotaPerUnit =
-    currency?.quotaPerUnit && currency.quotaPerUnit > 0
-      ? currency.quotaPerUnit
-      : DEFAULT_CURRENCY_CONFIG.quotaPerUnit
-  const usdExchangeRate =
-    currency?.usdExchangeRate && currency.usdExchangeRate > 0
-      ? currency.usdExchangeRate
-      : DEFAULT_CURRENCY_CONFIG.usdExchangeRate
-  const rawPriceAmount = Number(plan.price_amount || 0)
-  const isCnyPlan = (plan.currency || '').trim().toUpperCase() === 'CNY'
-  const usdPriceAmount = isCnyPlan
-    ? rawPriceAmount / usdExchangeRate
-    : rawPriceAmount
-  const balanceCost = Math.max(0, Math.ceil(usdPriceAmount * quotaPerUnit))
+  const balanceCost = props.plan?.balance_cost ?? 0
+  const hasQuote =
+    Number.isSafeInteger(balanceCost) &&
+    (balanceCost > 0 || (balanceCost === 0 && plan.price_amount === 0))
   const userQuota = Math.max(0, Number(props.userQuota || 0))
   const allowBalancePay = plan.allow_balance_pay !== false
-  const insufficientBalance = userQuota < balanceCost
+  const insufficientBalance = hasQuote && userQuota < balanceCost
   const limitReached =
     (props.purchaseLimit || 0) > 0 &&
     (props.purchaseCount || 0) >= (props.purchaseLimit || 0)
@@ -374,7 +363,9 @@ export function SubscriptionPurchaseDialog(props: Props) {
           <div className='flex flex-col gap-2 rounded-md border p-3'>
             <div className='flex items-center justify-between gap-2 text-xs'>
               <span className='text-muted-foreground'>{t('Required')}</span>
-              <span>{formatQuota(balanceCost)}</span>
+              <span>
+                {hasQuote ? formatQuota(balanceCost) : t('Unavailable')}
+              </span>
             </div>
             <div className='flex items-center justify-between gap-2 text-xs'>
               <span className='text-muted-foreground'>{t('Available')}</span>
@@ -402,6 +393,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                 paying ||
                 limitReached ||
                 !allowBalancePay ||
+                !hasQuote ||
                 insufficientBalance
               }
             >

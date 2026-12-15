@@ -54,23 +54,6 @@ func SubscriptionRequestDirectPay(c *gin.Context) {
 	}
 
 	userId := c.GetInt("id")
-	if plan.MaxPurchasePerUser > 0 {
-		count, err := model.CountUserSubscriptionsByPlan(userId, plan.Id)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		pendingCount, err := model.CountPendingSubscriptionOrdersByPlan(userId, plan.Id)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		if count+pendingCount >= int64(plan.MaxPurchasePerUser) {
-			common.ApiErrorT(c, "Purchase limit for this plan has been reached")
-			return
-		}
-	}
-
 	gateway, ok := resolveDirectPayGateway(req.PaymentMethod)
 	if !ok {
 		common.ApiErrorT(c, "Payment method does not exist")
@@ -84,10 +67,7 @@ func SubscriptionRequestDirectPay(c *gin.Context) {
 
 	now := time.Now()
 	tradeNo := fmt.Sprintf("SUBUSR%dNO%s%d", userId, common.GetRandomString(6), now.Unix())
-	// Plan prices are stored and displayed in USD. Alipay and WeChat Pay charge
-	// CNY, so the plan price must be converted with the configured rate; charging
-	// the USD number as CNY would sell every plan at roughly one seventh of its
-	// price.
+	// Alipay and WeChat Pay always charge CNY, even for a USD plan.
 	money, err := subscriptionCnyMoney(plan)
 	if err != nil {
 		common.ApiError(c, err)
@@ -100,6 +80,7 @@ func SubscriptionRequestDirectPay(c *gin.Context) {
 		UserId:          userId,
 		PlanId:          plan.Id,
 		Money:           moneyFloat,
+		Currency:        "CNY",
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
 		PaymentProvider: provider,
@@ -107,6 +88,10 @@ func SubscriptionRequestDirectPay(c *gin.Context) {
 		Status:          common.TopUpStatusPending,
 	}
 	if err := order.Insert(); err != nil {
+		if err == model.ErrSubscriptionPurchaseLimit {
+			common.ApiError(c, err)
+			return
+		}
 		logger.LogError(c.Request.Context(), common.LogText("Subscription direct pay failed to persist order provider=%s user_id=%d trade_no=%s error=%q", provider, userId, tradeNo, err.Error()))
 		common.ApiErrorT(c, "Failed to create order")
 		return
@@ -229,14 +214,40 @@ func CancelSubscriptionDirectPayOrder(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	LockOrder(tradeNo)
-	err := model.CancelUserPendingSubscriptionOrder(tradeNo, c.GetInt("id"))
-	UnlockOrder(tradeNo)
-	if err != nil {
-		common.ApiError(c, err)
+	order := model.GetSubscriptionOrderByTradeNo(tradeNo)
+	if order == nil || order.UserId != c.GetInt("id") {
+		common.ApiErrorT(c, "Order not found")
 		return
 	}
-	common.ApiSuccess(c, gin.H{"trade_no": tradeNo, "status": common.TopUpStatusExpired})
+	gateway, ok := directPayGatewayByProvider(order.PaymentProvider)
+	if !ok {
+		common.ApiErrorT(c, "Order not found")
+		return
+	}
+	status := order.Status
+	if status == common.TopUpStatusPending && gateway.configured() {
+		ctx := c.Request.Context()
+		remote, err := gateway.queryOrder(ctx, tradeNo)
+		if err == nil && remote.Status == directPayRemotePending {
+			if closeErr := gateway.closeOrder(ctx, tradeNo); closeErr == nil {
+				remote.Status = directPayRemoteClosed
+			} else {
+				// The buyer may have paid between the query and the close.
+				// A not-yet-created trade can still be paid before expiry.
+				remote, err = gateway.queryOrder(ctx, tradeNo)
+			}
+		}
+		if err == nil && (remote.Status == directPayRemotePaid || remote.Status == directPayRemoteClosed) {
+			status = settleDirectPaySubscriptionOrder(ctx, gateway, order, remote, c.ClientIP())
+		} else {
+			status = directPayStoredSubscriptionStatus(order)
+		}
+	}
+	if status == common.TopUpStatusPending {
+		common.ApiErrorT(c, "Unable to confirm cancellation with the payment provider. Check the order status and try again.")
+		return
+	}
+	common.ApiSuccess(c, gin.H{"trade_no": tradeNo, "status": status})
 }
 
 // AdminListSubscriptionOrders lists subscription payment orders (including
@@ -273,20 +284,37 @@ func AdminCompleteSubscriptionOrder(c *gin.Context) {
 		common.ApiError(c, model.ErrSubscriptionOrderNotFound)
 		return
 	}
+	approveReview := c.Query("approve_review") == "true"
+	if order.Status != common.TopUpStatusSuccess && (order.Status == model.SubscriptionOrderPaidPendingReview) != approveReview {
+		common.ApiError(c, model.ErrSubscriptionPurchaseLimit)
+		return
+	}
 	LockOrder(tradeNo)
-	err := model.CompleteSubscriptionOrder(tradeNo, common.GetJsonString(map[string]any{
-		"manual_operator_id": c.GetInt("id"),
-		"manual_complete":    true,
-	}), order.PaymentProvider, order.PaymentMethod)
+	var err error
+	if approveReview {
+		err = model.ApprovePaidSubscriptionOrder(tradeNo)
+	} else {
+		err = model.CompleteSubscriptionOrder(tradeNo, common.GetJsonString(map[string]any{
+			"manual_operator_id": c.GetInt("id"),
+			"manual_complete":    true,
+		}), order.PaymentProvider, order.PaymentMethod)
+	}
 	UnlockOrder(tradeNo)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	updated := model.GetSubscriptionOrderByTradeNo(tradeNo)
+	if updated == nil || updated.Status != common.TopUpStatusSuccess {
+		common.ApiError(c, model.ErrSubscriptionPurchaseLimit)
+		return
+	}
 	recordManageAuditFor(c, order.UserId, "subscription.order_complete", map[string]any{
-		"trade_no": tradeNo,
-		"plan_id":  order.PlanId,
-		"money":    order.Money,
+		"trade_no":        tradeNo,
+		"plan_id":         order.PlanId,
+		"money":           order.Money,
+		"currency":        updated.Currency,
+		"previous_status": order.Status,
 	})
-	common.ApiSuccess(c, model.GetSubscriptionOrderByTradeNo(tradeNo))
+	common.ApiSuccess(c, updated)
 }

@@ -16,9 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { MessageSquarePlus, Send } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -32,10 +37,10 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { useDebounce } from '@/hooks/use-debounce'
 import { hasPermission } from '@/lib/admin-permissions'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { useDebounce } from '@/hooks/use-debounce'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -112,25 +117,35 @@ export function Tickets() {
         keyword: debouncedKeyword || undefined,
       }),
   })
-  const detailQuery = useQuery({
+  const detailQuery = useInfiniteQuery({
     queryKey: ['tickets', 'detail', openTicketId],
-    queryFn: () => getTicketDetail(openTicketId as number),
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      getTicketDetail(openTicketId as number, pageParam),
+    getNextPageParam: (page) =>
+      page?.has_more ? page.messages[0]?.id : undefined,
     enabled: openTicketId !== null,
   })
+  const detail = detailQuery.data?.pages[0]
+  const threadRef = useRef<HTMLDivElement>(null)
+  const newestMessageId = detail?.messages.at(-1)?.id
   useEffect(() => {
-    if (!detailQuery.data) return
+    const thread = threadRef.current
+    if (thread && newestMessageId) thread.scrollTop = thread.scrollHeight
+  }, [openTicketId, newestMessageId])
+  useEffect(() => {
+    if (!detail) return
     // Opening the detail marks the ticket read on the server, so refresh the
     // list (but not the detail query itself) to clear its unread marker.
     void queryClient.invalidateQueries({
       queryKey: ['tickets'],
       predicate: (query) => query.queryKey[1] !== 'detail',
     })
-  }, [detailQuery.data, queryClient])
+  }, [detail, queryClient])
 
   const rows = listQuery.data?.items ?? []
   const total = listQuery.data?.total ?? 0
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE))
-  const detail = detailQuery.data
   const isClosed = detail?.ticket.status === 'closed'
   const isOwner = detail?.ticket.user_id === user?.id
 
@@ -276,17 +291,20 @@ export function Tickets() {
   let threadContent: ReactNode
   if (detailQuery.isLoading) {
     threadContent = <Skeleton className='h-24 w-full' />
-  } else if (detailQuery.isError) {
+  } else if (detailQuery.isError && !detail) {
     threadContent = <ErrorState onRetry={() => void detailQuery.refetch()} />
   } else {
-    threadContent = detail?.messages.map((message) => {
+    const messages = [...(detailQuery.data?.pages ?? [])]
+      .reverse()
+      .flatMap((page) => page?.messages ?? [])
+    threadContent = messages.map((message) => {
       let authorLabel: string
       if (message.is_admin) {
         authorLabel = t('tickets.operator')
       } else if (message.user_id === user?.id) {
         authorLabel = t('tickets.you')
       } else {
-        authorLabel = detail.ticket.username || `#${message.user_id}`
+        authorLabel = detail?.ticket.username || `#${message.user_id}`
       }
       return (
         <div
@@ -423,131 +441,146 @@ export function Tickets() {
             </div>
           </div>
         </div>
-      </SectionPageLayout.Content>
-
-      <Dialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
-        title={t('tickets.new')}
-        contentHeight='auto'
-        footer={
-          <>
-            <Button variant='outline' onClick={() => setCreateOpen(false)}>
-              {t('Cancel')}
-            </Button>
-            <Button
-              disabled={
-                createMutation.isPending || !title.trim() || !content.trim()
-              }
-              onClick={() => createMutation.mutate()}
-            >
-              {t('Submit')}
-            </Button>
-          </>
-        }
-      >
-        <div className='space-y-3'>
-          <div className='grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]'>
-            <Input
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder={t('tickets.titlePlaceholder')}
-              aria-label={t('tickets.titleCol')}
-              maxLength={200}
-            />
-            <NativeSelect
-              value={category}
-              onChange={(event) => setCategory(event.target.value)}
-              aria-label={t('tickets.category')}
-            >
-              {TICKET_CATEGORIES.map((item) => (
-                <NativeSelectOption key={item.value} value={item.value}>
-                  {t(item.labelKey)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
-          <Textarea
-            value={content}
-            onChange={(event) => setContent(event.target.value)}
-            placeholder={t('tickets.contentPlaceholder')}
-            aria-label={t('tickets.contentPlaceholder')}
-            rows={6}
-            maxLength={10000}
-          />
-        </div>
-      </Dialog>
-
-      <Dialog
-        open={openTicketId !== null}
-        onOpenChange={(open) => {
-          if (!open) {
-            setOpenTicketId(null)
-            setReply('')
+        <Dialog
+          open={createOpen}
+          onOpenChange={setCreateOpen}
+          title={t('tickets.new')}
+          contentHeight='auto'
+          footer={
+            <>
+              <Button variant='outline' onClick={() => setCreateOpen(false)}>
+                {t('Cancel')}
+              </Button>
+              <Button
+                disabled={
+                  createMutation.isPending || !title.trim() || !content.trim()
+                }
+                onClick={() => createMutation.mutate()}
+              >
+                {t('Submit')}
+              </Button>
+            </>
           }
-        }}
-        title={detail?.ticket.title ?? t('tickets.detailTitle')}
-        description={
-          detail
-            ? `${t(ticketStatusKey(detail.ticket.status))} · #${detail.ticket.id}${detail.ticket.username && !isOwner ? ` · ${detail.ticket.username}` : ''}`
-            : undefined
-        }
-        contentHeight='auto'
-        contentClassName='sm:max-w-2xl'
-        footer={
-          <div className='flex w-full items-center justify-between gap-2'>
-            <div className='flex gap-2'>
-              {(canManageTickets || isOwner) && detail && !isClosed && (
-                <Button
-                  variant='outline'
-                  size='sm'
-                  disabled={statusMutation.isPending}
-                  onClick={() => statusMutation.mutate('closed')}
-                >
-                  {t('tickets.close')}
-                </Button>
-              )}
-              {canManageTickets && detail && isClosed && (
-                <Button
-                  variant='outline'
-                  size='sm'
-                  disabled={statusMutation.isPending}
-                  onClick={() => statusMutation.mutate('processing')}
-                >
-                  {t('tickets.reopen')}
-                </Button>
-              )}
+        >
+          <div className='space-y-3'>
+            <div className='grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]'>
+              <Input
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+                placeholder={t('tickets.titlePlaceholder')}
+                aria-label={t('tickets.titleCol')}
+                maxLength={200}
+              />
+              <NativeSelect
+                value={category}
+                onChange={(event) => setCategory(event.target.value)}
+                aria-label={t('tickets.category')}
+              >
+                {TICKET_CATEGORIES.map((item) => (
+                  <NativeSelectOption key={item.value} value={item.value}>
+                    {t(item.labelKey)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
             </div>
-            <Button
-              disabled={isClosed || replyMutation.isPending || !reply.trim()}
-              onClick={() => replyMutation.mutate()}
-            >
-              <Send className='size-4' aria-hidden='true' />
-              {t('tickets.send')}
-            </Button>
-          </div>
-        }
-      >
-        <div className='space-y-3'>
-          <div className='max-h-72 space-y-3 overflow-y-auto pr-1'>
-            {threadContent}
-          </div>
-          {isClosed ? (
-            <p className='text-muted-foreground bg-muted/40 rounded-lg px-3 py-2 text-xs'>
-              {t('Ticket is closed')}
-            </p>
-          ) : (
             <Textarea
-              value={reply}
-              onChange={(event) => setReply(event.target.value)}
-              placeholder={t('tickets.replyPlaceholder')}
-              aria-label={t('tickets.replyPlaceholder')}
-              rows={3}
+              value={content}
+              onChange={(event) => setContent(event.target.value)}
+              placeholder={t('tickets.contentPlaceholder')}
+              aria-label={t('tickets.contentPlaceholder')}
+              rows={6}
               maxLength={10000}
             />
-          )}
-        </div>
-      </Dialog>
+          </div>
+        </Dialog>
+
+        <Dialog
+          open={openTicketId !== null}
+          onOpenChange={(open) => {
+            if (!open) {
+              setOpenTicketId(null)
+              setReply('')
+            }
+          }}
+          title={detail?.ticket.title ?? t('tickets.detailTitle')}
+          description={
+            detail
+              ? `${t(ticketStatusKey(detail.ticket.status))} · #${detail.ticket.id}${detail.ticket.username && !isOwner ? ` · ${detail.ticket.username}` : ''}`
+              : undefined
+          }
+          contentHeight='auto'
+          contentClassName='sm:max-w-2xl'
+          footer={
+            <div className='flex w-full items-center justify-between gap-2'>
+              <div className='flex gap-2'>
+                {(canManageTickets || isOwner) && detail && !isClosed && (
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    disabled={statusMutation.isPending}
+                    onClick={() => statusMutation.mutate('closed')}
+                  >
+                    {t('tickets.close')}
+                  </Button>
+                )}
+                {canManageTickets && detail && isClosed && (
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    disabled={statusMutation.isPending}
+                    onClick={() => statusMutation.mutate('processing')}
+                  >
+                    {t('tickets.reopen')}
+                  </Button>
+                )}
+              </div>
+              <Button
+                disabled={isClosed || replyMutation.isPending || !reply.trim()}
+                onClick={() => replyMutation.mutate()}
+              >
+                <Send className='size-4' aria-hidden='true' />
+                {t('tickets.send')}
+              </Button>
+            </div>
+          }
+        >
+          <div className='space-y-3'>
+            <div
+              ref={threadRef}
+              className='max-h-72 space-y-3 overflow-y-auto pr-1'
+            >
+              {detailQuery.hasNextPage && (
+                <Button
+                  variant='outline'
+                  size='sm'
+                  className='w-full'
+                  disabled={detailQuery.isFetching}
+                  onClick={() => void detailQuery.fetchNextPage()}
+                >
+                  {detailQuery.isFetchingNextPage
+                    ? t('Loading...')
+                    : t('Load older messages')}
+                </Button>
+              )}
+              {threadContent}
+            </div>
+            {isClosed ? (
+              <p className='text-muted-foreground bg-muted/40 rounded-lg px-3 py-2 text-xs'>
+                {t('Ticket is closed')}
+              </p>
+            ) : (
+              <Textarea
+                value={reply}
+                onChange={(event) => setReply(event.target.value)}
+                placeholder={t('tickets.replyPlaceholder')}
+                aria-label={t('tickets.replyPlaceholder')}
+                rows={3}
+                maxLength={10000}
+              />
+            )}
+          </div>
+        </Dialog>
+      </SectionPageLayout.Content>
     </SectionPageLayout>
   )
 }

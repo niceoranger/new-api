@@ -95,6 +95,14 @@ func UserCheckin(userId int) (*Checkin, error) {
 		CreatedAt:    time.Now().Unix(),
 	}
 
+	// A zero reward still consumes today's check-in, with no balance or cache write.
+	if quotaAwarded == 0 {
+		if err := DB.Create(checkin).Error; err != nil {
+			return nil, common.NewMessage("Check-in failed, please try again later")
+		}
+		return checkin, nil
+	}
+
 	// 根据数据库类型选择不同的策略
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		// SQLite 不支持嵌套事务，使用顺序操作 + 手动回滚

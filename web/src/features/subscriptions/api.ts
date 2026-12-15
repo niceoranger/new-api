@@ -20,6 +20,7 @@ import { api } from '@/lib/api'
 
 import type {
   ApiResponse,
+  SubscriptionOrder,
   PlanRecord,
   PlanPayload,
   UserSubscriptionRecord,
@@ -31,6 +32,28 @@ import type {
   SubscriptionPayRequest,
   SelfSubscriptionData,
 } from './types'
+
+export async function getSubscriptionOrders(
+  page: number,
+  pageSize: number,
+  status: string
+): Promise<ApiResponse<{ items: SubscriptionOrder[]; total: number }>> {
+  const res = await api.get('/api/subscription/admin/orders', {
+    params: { p: page, page_size: pageSize, status },
+  })
+  return res.data
+}
+
+export async function completeSubscriptionOrder(
+  order: SubscriptionOrder
+): Promise<ApiResponse<SubscriptionOrder>> {
+  const approval =
+    order.status === 'paid_pending_review' ? '?approve_review=true' : ''
+  const res = await api.post(
+    `/api/subscription/admin/orders/${encodeURIComponent(order.trade_no)}/complete${approval}`
+  )
+  return res.data
+}
 
 // ============================================================================
 // Admin Plan Management
@@ -167,6 +190,7 @@ export async function paySubscriptionBalance(
 export async function createWaffoPancakeSubscriptionProduct(data: {
   name: string
   amount: string
+  currency: string
 }): Promise<
   ApiResponse<{ product_id: string; product_name: string; store_id: string }>
 > {

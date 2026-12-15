@@ -46,8 +46,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		common.ApiErrorT(c, "Plan amount is too low")
 		return
 	}
-	// The plan price is in USD; Epay charges CNY and must not treat the USD
-	// number as the CNY amount.
+	// Epay always charges CNY. Convert only plans quoted in USD.
 	money, err := subscriptionCnyMoney(plan)
 	if err != nil {
 		common.ApiError(c, err)
@@ -60,18 +59,6 @@ func SubscriptionRequestEpay(c *gin.Context) {
 	}
 
 	userId := c.GetInt("id")
-	if plan.MaxPurchasePerUser > 0 {
-		count, err := model.CountUserSubscriptionsByPlan(userId, plan.Id)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		if count >= int64(plan.MaxPurchasePerUser) {
-			common.ApiErrorT(c, "Purchase limit for this plan has been reached")
-			return
-		}
-	}
-
 	callBackAddress := service.GetCallbackAddress()
 	returnUrl, err := url.Parse(callBackAddress + "/api/subscription/epay/return")
 	if err != nil {
@@ -97,6 +84,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		UserId:          userId,
 		PlanId:          plan.Id,
 		Money:           moneyFloat,
+		Currency:        "CNY",
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
 		PaymentProvider: model.PaymentProviderEpay,
@@ -104,6 +92,10 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		Status:          common.TopUpStatusPending,
 	}
 	if err := order.Insert(); err != nil {
+		if err == model.ErrSubscriptionPurchaseLimit {
+			common.ApiError(c, err)
+			return
+		}
 		common.ApiErrorT(c, "Failed to create order")
 		return
 	}

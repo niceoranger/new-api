@@ -27,24 +27,39 @@ const (
 	modelRateLimitTimeFormat              = "2006-01-02T15:04:05.000Z"
 )
 
-// redisSuccessReserveScript atomically prunes expired entries, checks capacity,
-// and reserves one in-flight slot in a sliding window ZSET so concurrent bursts
-// cannot bypass successMaxCount via check-then-push TOCTOU races.
-var redisSuccessReserveScript = redis.NewScript(`
-local key = KEYS[1]
-local nowMs = tonumber(ARGV[1])
-local windowMs = tonumber(ARGV[2])
-local maxCount = tonumber(ARGV[3])
-local member = ARGV[4]
+// Keep in-flight leases separate from successes. A long stream renews its
+// lease until completion, and a crashed worker cannot strand a reservation.
+const successReservationLease = 2 * time.Minute
 
-redis.call('ZREMRANGEBYSCORE', key, '-inf', nowMs - windowMs)
-local count = redis.call('ZCARD', key)
-if count >= maxCount then
-	return 0
+var redisSuccessReserveScript = redis.NewScript(`
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local lease = tonumber(ARGV[5])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
+local count = redis.call('ZCARD', KEYS[1])
+if KEYS[2] then
+	redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now - lease)
+	count = count + redis.call('ZCARD', KEYS[2])
 end
-redis.call('ZADD', key, nowMs, member)
-redis.call('PEXPIRE', key, windowMs)
+if count >= tonumber(ARGV[3]) then return 0 end
+local key = KEYS[2] or KEYS[1]
+redis.call('ZADD', key, now, ARGV[4])
+redis.call('PEXPIRE', key, KEYS[2] and lease or window)
 return 1
+`)
+
+var redisSuccessRenewScript = redis.NewScript(`
+if redis.call('ZSCORE', KEYS[1], ARGV[1]) then
+	redis.call('ZADD', KEYS[1], ARGV[2], ARGV[1])
+	redis.call('PEXPIRE', KEYS[1], ARGV[3])
+end
+return 1
+`)
+
+var redisSuccessCompleteScript = redis.NewScript(`
+redis.call('ZREM', KEYS[2], ARGV[1])
+redis.call('ZADD', KEYS[1], ARGV[2], ARGV[1])
+return redis.call('PEXPIRE', KEYS[1], ARGV[3])
 `)
 
 func newRateLimitMember(nowMs int64) string {
@@ -53,14 +68,14 @@ func newRateLimitMember(nowMs int64) string {
 	return strconv.FormatInt(nowMs, 10) + ":" + hex.EncodeToString(buf[:])
 }
 
-func reserveRedisSuccessLimit(ctx context.Context, rdb *redis.Client, key string, maxCount int, duration int64) (string, bool, error) {
+func reserveRedisSuccessLimit(ctx context.Context, rdb *redis.Client, keys []string, maxCount int, duration int64) (string, bool, error) {
 	if maxCount <= 0 || duration <= 0 {
 		return "", true, nil
 	}
 	nowMs := time.Now().UTC().UnixMilli()
-	windowMs := duration * 1000
+	windowMs := min(duration, math.MaxInt64/1000) * 1000
 	member := newRateLimitMember(nowMs)
-	res, err := redisSuccessReserveScript.Run(ctx, rdb, []string{key}, nowMs, windowMs, maxCount, member).Int()
+	res, err := redisSuccessReserveScript.Run(ctx, rdb, keys, nowMs, windowMs, maxCount, member, successReservationLease.Milliseconds()).Int()
 	if err != nil {
 		return "", false, err
 	}
@@ -70,11 +85,19 @@ func reserveRedisSuccessLimit(ctx context.Context, rdb *redis.Client, key string
 	return member, true, nil
 }
 
-func releaseRedisSuccessLimit(ctx context.Context, rdb *redis.Client, key, member string) {
-	if member == "" {
-		return
+func renewSuccessReservation(rdb *redis.Client, key, member string, done <-chan struct{}) {
+	ticker := time.NewTicker(successReservationLease / 3)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			if err := redisSuccessRenewScript.Run(context.Background(), rdb, []string{key}, member, time.Now().UnixMilli(), successReservationLease.Milliseconds()).Err(); err != nil {
+				common.SysError(common.LogText("failed to renew successful request reservation: %s", err.Error()))
+			}
+		}
 	}
-	_ = rdb.ZRem(ctx, key, member).Err()
 }
 
 // 检查Redis中的请求限制
@@ -138,7 +161,9 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 
 		// 1. 原子预占成功请求额度，避免高并发瞬间同时通过 LLEN 检查
 		successKey := fmt.Sprintf("rateLimit:%s:z:%s", ModelRequestRateLimitSuccessCountMark, subject)
-		member, allowed, err := reserveRedisSuccessLimit(ctx, rdb, successKey, successMaxCount, duration)
+		pendingKey := fmt.Sprintf("rateLimit:%s:pending:%s", ModelRequestRateLimitSuccessCountMark, subject)
+		keys := []string{successKey, pendingKey}
+		member, allowed, err := reserveRedisSuccessLimit(ctx, rdb, keys, successMaxCount, duration)
 		if err != nil {
 			fmt.Println(common.LogText("failed to check the successful request limit: %s", err.Error()))
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "rate_limit_check_failed")
@@ -149,11 +174,22 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 			return
 		}
 		completed := false
-		defer func() {
-			if !completed {
-				releaseRedisSuccessLimit(ctx, rdb, successKey, member)
-			}
-		}()
+		if member != "" {
+			done := make(chan struct{})
+			go renewSuccessReservation(rdb, pendingKey, member, done)
+			defer func() {
+				close(done)
+				var err error
+				if completed {
+					err = redisSuccessCompleteScript.Run(ctx, rdb, keys, member, time.Now().UnixMilli(), min(duration, math.MaxInt64/1000)*1000).Err()
+				} else {
+					err = rdb.ZRem(ctx, pendingKey, member).Err()
+				}
+				if err != nil {
+					common.SysError(common.LogText("failed to finalize successful request reservation: %s", err.Error()))
+				}
+			}()
+		}
 
 		// 2. 检查总请求数限制并记录总请求（当 totalMaxCount 为 0 时自动跳过）
 		if totalMaxCount > 0 {
@@ -182,10 +218,8 @@ func redisRateLimitHandler(subject string, duration int64, totalMaxCount, succes
 		// 3. 处理请求
 		c.Next()
 
-		// 4. 仅在请求成功时保留已预占名额；失败时由 defer 释放
-		if modelRequestSucceeded(c) {
-			completed = true
-		}
+		// 4. 成功时从完成时间计入窗口，失败时释放预占名额。
+		completed = modelRequestSucceeded(c)
 	}
 }
 
@@ -283,13 +317,12 @@ func PlaygroundRateLimit() gin.HandlerFunc {
 		}
 		if common.RedisEnabled && common.RDB != nil {
 			redisKey := "rateLimit:" + key
-			member, allowed, err := reserveRedisSuccessLimit(context.Background(), common.RDB, redisKey, maxRequests, duration)
+			_, allowed, err := reserveRedisSuccessLimit(context.Background(), common.RDB, []string{redisKey}, maxRequests, duration)
 			if err == nil {
 				if !allowed {
 					abortWithOpenAiMessage(c, http.StatusTooManyRequests, i18n.T(c, i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": max(int(duration/60), 1), "Max": maxRequests}))
 					return
 				}
-				_ = member
 				c.Next()
 				return
 			}

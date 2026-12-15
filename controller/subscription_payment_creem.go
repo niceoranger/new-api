@@ -2,6 +2,7 @@ package controller
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -48,7 +49,16 @@ func SubscriptionRequestCreemPay(c *gin.Context) {
 	}
 	// A plan buys one period; a recurring product would keep charging the
 	// customer for periods nothing here delivers.
-	if !requireOneTimeCreemProduct(c, plan.CreemProductId) {
+	remote := requireOneTimeCreemProduct(c, plan.CreemProductId)
+	if remote == nil {
+		return
+	}
+	// The product ID determines the charge at Creem. Verify its price before
+	// reserving a purchase slot or giving the customer a link.
+	currency := creemOrderCurrency(plan.Currency)
+	if !strings.EqualFold(strings.TrimSpace(remote.Currency), currency) ||
+		!creemPaidAmountMatches(plan.PriceAmount, currency, remote.Price, remote.Price) {
+		paymentError(c, common.NewMessage("Failed to verify the Creem product"))
 		return
 	}
 
@@ -63,18 +73,6 @@ func SubscriptionRequestCreemPay(c *gin.Context) {
 		return
 	}
 
-	if plan.MaxPurchasePerUser > 0 {
-		count, err := model.CountUserSubscriptionsByPlan(userId, plan.Id)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		if count >= int64(plan.MaxPurchasePerUser) {
-			common.ApiErrorT(c, "Purchase limit for this plan has been reached")
-			return
-		}
-	}
-
 	reference := "sub-creem-ref-" + randstr.String(6)
 	referenceId := "sub_ref_" + common.Sha1([]byte(reference+time.Now().String()+user.Username))
 
@@ -83,6 +81,7 @@ func SubscriptionRequestCreemPay(c *gin.Context) {
 		UserId:          userId,
 		PlanId:          plan.Id,
 		Money:           plan.PriceAmount,
+		Currency:        currency,
 		TradeNo:         referenceId,
 		PaymentMethod:   model.PaymentMethodCreem,
 		PaymentProvider: model.PaymentProviderCreem,
@@ -90,6 +89,10 @@ func SubscriptionRequestCreemPay(c *gin.Context) {
 		Status:          common.TopUpStatusPending,
 	}
 	if err := order.Insert(); err != nil {
+		if err == model.ErrSubscriptionPurchaseLimit {
+			common.ApiError(c, err)
+			return
+		}
 		paymentError(c, common.NewMessage("Failed to create order"))
 		return
 	}

@@ -283,10 +283,16 @@ func main() {
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+	// Stop claiming jobs immediately, letting HTTP and active jobs drain together.
+	runnerDone := make(chan struct{})
+	go func() {
+		defer close(runnerDone)
+		service.StopSystemTaskRunner(ctx)
+	}()
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 	}
-	service.StopSystemTaskRunner(ctx)
+	<-runnerDone
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {
 		model.SaveQuotaDataCache()

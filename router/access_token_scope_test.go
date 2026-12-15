@@ -67,6 +67,8 @@ var accessTokenExemptRoutes = []string{
 	"POST /api/waffo-pancake/webhook/:env",
 	"GET /api/user/epay/notify",
 	"POST /api/user/epay/notify",
+	"GET /api/user/direct-pay/alipay-wap/:token",
+	"GET /api/user/direct-pay/return",
 	"POST /api/user/direct-pay/notify/alipay",
 	"POST /api/user/direct-pay/notify/wechat",
 	"GET /api/subscription/epay/notify",
@@ -142,6 +144,19 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	for key := range declared {
 		assert.True(t, panel[key], "declared route %s is not a registered panel route", key)
 	}
+
+	for key, scope := range map[string]string{
+		"POST /api/subscription/direct-pay/order/:trade_no/cancel": "wallet:write",
+		"GET /api/subscription/admin/orders":                       "billing:read",
+	} {
+		rule, ok := middleware.AccessTokenRouteRule(key)
+		require.True(t, ok, key)
+		assert.Equal(t, "scope", rule.Kind(), key)
+		assert.Equal(t, scope, rule.Scope(), key)
+	}
+	completion, ok := middleware.AccessTokenRouteRule("POST /api/subscription/admin/orders/:trade_no/complete")
+	require.True(t, ok)
+	assert.Equal(t, "session", completion.Kind())
 
 	permissionRoutes := map[string]authz.Permission{}
 	for _, route := range channelPermissionRoutes {

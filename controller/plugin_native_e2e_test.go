@@ -71,11 +71,14 @@ func (b *nativeRouteBilling) GetPreConsumedQuota() int {
 }
 
 func (b *nativeRouteBilling) Reserve(quota int) error {
+	if quota <= b.preConsumed {
+		return nil
+	}
 	b.events = append(b.events, "reserve")
 	if b.reserveErr != nil {
 		return b.reserveErr
 	}
-	if err := model.DecreaseUserQuota(b.userID, quota, true); err != nil {
+	if err := model.DecreaseUserQuota(b.userID, quota-b.preConsumed, true); err != nil {
 		return err
 	}
 	b.preConsumed = quota
@@ -188,7 +191,7 @@ func TestKlingNativeRouteSubmitPollSettleAndQuery(t *testing.T) {
 	require.Equal(t, "text_to_video", submitContext.GetString("task_action"))
 	require.Nil(t, middleware.SetupContextForSelectedChannel(submitContext, &channel, "kling-v3"))
 
-	billing := &nativeRouteBilling{userID: 7}
+	billing := &reservingBilling{nativeRouteBilling{userID: 7}}
 	relayInfo := &relaycommon.RelayInfo{
 		UserId:          7,
 		UserGroup:       "default",

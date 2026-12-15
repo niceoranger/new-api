@@ -48,8 +48,14 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 	taskM := make(map[string]*model.Midjourney)
 	nullTaskIds := make([]int, 0)
 	for _, task := range tasks {
+		if task.Progress == "100%" && task.Status == "FAILURE" {
+			service.RefundMidjourneyQuota(ctx, task, task.FailReason)
+			continue
+		}
 		if task.MjId == "" {
-			// 统计失败的未完成任务
+			if !service.RefundMidjourneyQuota(ctx, task, "Composition failed") {
+				continue
+			}
 			nullTaskIds = append(nullTaskIds, task.Id)
 			continue
 		}
@@ -209,8 +215,9 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 			}
 
 			shouldReturnQuota := false
-			if (task.Progress != "100%" && responseItem.FailReason != "") || (task.Progress == "100%" && task.Status == "FAILURE") {
+			if task.Status == "FAILURE" || (task.Progress != "100%" && responseItem.FailReason != "") {
 				logger.LogInfo(ctx, common.LogText("%s failed: %s", task.MjId, task.FailReason))
+				task.Status = "FAILURE"
 				task.Progress = "100%"
 				if task.Quota != 0 {
 					shouldReturnQuota = true

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -231,4 +232,111 @@ func TestEnqueueSystemTaskReportsCreatedAndExistingActive(t *testing.T) {
 	require.True(t, created)
 	require.NotNil(t, second)
 	assert.NotEqual(t, first.TaskID, second.TaskID)
+}
+
+func TestSystemTaskRunnerDrainsBeforeInterrupting(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		name := "drain"
+		if interrupted {
+			name = "cancel"
+		}
+		t.Run(name, func(t *testing.T) {
+			truncate(t)
+			dispatch, stop := context.WithCancel(t.Context())
+			work, interrupt := context.WithCancel(t.Context())
+			defer stop()
+			defer interrupt()
+			done := make(chan struct{})
+			systemTaskRunnerMu.Lock()
+			oldStop, oldInterrupt, oldDone := systemTaskStopCancel, systemTaskInterrupt, systemTaskRunnerDone
+			systemTaskStopCancel, systemTaskInterrupt, systemTaskRunnerDone = stop, interrupt, done
+			systemTaskRunnerMu.Unlock()
+			t.Cleanup(func() {
+				systemTaskRunnerMu.Lock()
+				systemTaskStopCancel, systemTaskInterrupt, systemTaskRunnerDone = oldStop, oldInterrupt, oldDone
+				systemTaskRunnerMu.Unlock()
+			})
+			started, release := make(chan struct{}), make(chan struct{})
+			result := make(chan error, 1)
+			handler := &stubScheduledHandler{taskType: "test_shutdown", onRun: func(ctx context.Context, task *model.SystemTask, runnerID string) {
+				close(started)
+				select {
+				case <-ctx.Done():
+				case <-release:
+				}
+				result <- ctx.Err()
+			}}
+			withSystemTaskRegistry(t, handler)
+			_, err := model.CreateSystemTask(handler.Type(), nil, nil)
+			require.NoError(t, err)
+			runSystemTaskClaimPassWithContext(dispatch, work, "shutdown")
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("handler not started")
+			}
+			go func() {
+				<-dispatch.Done()
+				systemTaskActiveWG.Wait()
+				close(done)
+			}()
+			grace, expire := context.WithCancel(t.Context())
+			defer expire()
+			stopped := make(chan struct{})
+			go func() { StopSystemTaskRunner(grace); close(stopped) }()
+			<-dispatch.Done()
+			assert.NoError(t, work.Err())
+			select {
+			case <-stopped:
+				t.Error("runner returned before handler finished")
+			default:
+			}
+			if interrupted {
+				expire()
+			} else {
+				close(release)
+			}
+			select {
+			case <-stopped:
+			case <-time.After(2 * time.Second):
+				t.Fatal("runner did not stop")
+			}
+			<-done
+			if interrupted {
+				assert.ErrorIs(t, <-result, context.Canceled)
+			} else {
+				assert.NoError(t, <-result)
+			}
+		})
+	}
+}
+
+func TestSystemTaskShutdownAllowsFinalWriteBeforeDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		work, interrupt := context.WithCancel(t.Context())
+		defer interrupt()
+		done := make(chan struct{})
+		systemTaskRunnerMu.Lock()
+		oldStop, oldInterrupt, oldDone := systemTaskStopCancel, systemTaskInterrupt, systemTaskRunnerDone
+		systemTaskStopCancel, systemTaskInterrupt, systemTaskRunnerDone = func() {}, interrupt, done
+		systemTaskRunnerMu.Unlock()
+		defer func() {
+			systemTaskRunnerMu.Lock()
+			systemTaskStopCancel, systemTaskInterrupt, systemTaskRunnerDone = oldStop, oldInterrupt, oldDone
+			systemTaskRunnerMu.Unlock()
+		}()
+		go func() {
+			<-work.Done()
+			close(done)
+		}()
+		StopSystemTaskRunner(ctx)
+		assert.NoError(t, ctx.Err(), "time remains to close the database")
+		select {
+		case <-done:
+		default:
+			t.Fatal("returned before interrupted handler finished")
+		}
+	})
 }

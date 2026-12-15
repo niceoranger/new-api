@@ -242,3 +242,23 @@ func TestUpdateModelRequestRateLimitGroupConcurrentReadWrite(t *testing.T) {
 	}
 	<-done
 }
+
+func TestRedisSuccessWindowStartsAtCompletion(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	server, _ := useRateLimitMiniRedis(t)
+	router := gin.New()
+	request := func(path string) int {
+		return performRateLimitRequest(router, path, "127.0.0.1:1000").Code
+	}
+	router.GET("/:mode", redisRateLimitHandler("long-stream", 60, 0, 1), func(c *gin.Context) {
+		if c.Param("mode") == "slow" {
+			server.FastForward(70 * time.Second)
+			assert.Equal(t, http.StatusTooManyRequests, request("/concurrent"))
+		}
+		c.Status(http.StatusOK)
+	})
+	require.Equal(t, http.StatusOK, request("/slow"))
+	assert.Equal(t, http.StatusTooManyRequests, request("/next"))
+	server.FastForward(61 * time.Second)
+	assert.Equal(t, http.StatusOK, request("/later"))
+}

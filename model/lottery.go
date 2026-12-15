@@ -38,7 +38,7 @@ type LotteryPrize struct {
 	Label              string  `json:"label"`
 	Quota              int     `json:"quota"`
 	Weight             int     `json:"-"`
-	ProbabilityPercent float64 `json:"probability_percent,omitempty"`
+	ProbabilityPercent float64 `json:"probability_percent"`
 }
 
 // DefaultLotteryPrizes is the fixed prize table (total weight = 10000:
@@ -87,7 +87,7 @@ func GetLotteryPrizes() []LotteryPrize {
 	if totalWeight > 0 {
 		for i := range prizes {
 			if prizes[i].Weight > 0 {
-				prizes[i].ProbabilityPercent = float64(int(float64(prizes[i].Weight)*10000/float64(totalWeight)+0.5)) / 100
+				prizes[i].ProbabilityPercent = float64(prizes[i].Weight) * 100 / float64(totalWeight)
 			}
 		}
 	}

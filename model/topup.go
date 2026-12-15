@@ -778,7 +778,7 @@ func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string)
 			}
 		}
 
-		if topUp.Amount == 0 && topUp.PaymentProvider != PaymentProviderCreem {
+		if topUp.Amount == 0 {
 			var subOrder SubscriptionOrder
 			if err := lockForUpdate(tx).Where(refCol+" = ?", topUp.TradeNo).First(&subOrder).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -787,15 +787,18 @@ func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string)
 				return err
 			}
 			isSubscriptionOrder = true
+			awaitingReview := subOrder.Status == SubscriptionOrderPaidPendingReview
 			subOrder.Status = common.TopUpStatusRefunded
 			if err := tx.Save(&subOrder).Error; err != nil {
 				return err
 			}
-			_, changed, err := revokeSubscriptionByOrderTx(tx, &subOrder)
-			if err != nil {
-				return err
+			if !awaitingReview {
+				_, changed, err := revokeSubscriptionByOrderTx(tx, &subOrder)
+				if err != nil {
+					return err
+				}
+				groupChanged = changed
 			}
-			groupChanged = changed
 		} else {
 			creditedQuota, quotaErr := topUpCreditedQuota(topUp)
 			if quotaErr != nil || creditedQuota <= 0 {

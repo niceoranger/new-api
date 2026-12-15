@@ -356,11 +356,11 @@ func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, c
 
 	subscriptionOrder := model.GetSubscriptionOrderByTradeNo(referenceId)
 	if subscriptionOrder != nil && subscriptionOrder.PaymentProvider == model.PaymentProviderStripe {
-		// A plan is charged in its own currency, which the session carries.
-		expectedCurrency := "USD"
-		if plan, planErr := model.GetSubscriptionPlanById(subscriptionOrder.PlanId); planErr == nil && strings.TrimSpace(plan.Currency) != "" {
-			expectedCurrency = strings.ToUpper(strings.TrimSpace(plan.Currency))
+		var legacyPlan *model.SubscriptionPlan
+		if subscriptionOrder.Currency == "" {
+			legacyPlan, _ = model.GetSubscriptionPlanById(subscriptionOrder.PlanId)
 		}
+		expectedCurrency := subscriptionOrder.PaymentCurrency(legacyPlan)
 		if subscriptionOrder.Status != common.TopUpStatusSuccess && !stripeSubscriptionPaidAmountMatches(subscriptionOrder.Money, expectedCurrency, subtotal, total, currency) {
 			logger.LogError(ctx, common.LogText("Stripe subscription order amount mismatch trade_no=%s expected=%.2f %s amount_subtotal=%s amount_total=%s currency=%s client_ip=%s", referenceId, subscriptionOrder.Money, expectedCurrency, subtotal, total, currency, callerIp))
 			return false

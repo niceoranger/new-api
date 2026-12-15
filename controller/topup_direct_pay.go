@@ -51,6 +51,7 @@ const (
 )
 
 var errDirectPayGatewayUnavailable = errors.New("payment gateway credentials are not configured")
+var errDirectPayOrderNotCreated = errors.New("gateway order has not been created")
 
 var (
 	directPayHTTPTransport http.RoundTripper
@@ -579,7 +580,7 @@ func settleDirectPayTopUp(ctx context.Context, gateway directPayGateway, topUp *
 	}
 	// The order can no longer be paid. Release it at the gateway first so an
 	// order paid in its last seconds is found by the next poll, not discarded.
-	if err := gateway.closeOrder(ctx, topUp.TradeNo); err != nil {
+	if err := gateway.closeOrder(ctx, topUp.TradeNo); err != nil && !errors.Is(err, errDirectPayOrderNotCreated) {
 		logger.LogWarn(ctx, common.LogText("Direct pay failed to close expired order provider=%s trade_no=%s error=%q", gateway.provider(), topUp.TradeNo, err.Error()))
 		return topUp.Status
 	}
@@ -612,13 +613,13 @@ func settleDirectPaySubscriptionOrder(ctx context.Context, gateway directPayGate
 			logger.LogError(ctx, common.LogText("Direct pay subscription fulfillment failed provider=%s trade_no=%s user_id=%d error=%q", gateway.provider(), order.TradeNo, order.UserId, err.Error()))
 			return directPayStoredSubscriptionStatus(order)
 		}
-		logger.LogInfo(ctx, common.LogText("Direct pay subscription fulfilled via polling provider=%s trade_no=%s user_id=%d", gateway.provider(), order.TradeNo, order.UserId))
-		return common.TopUpStatusSuccess
+		return directPayStoredSubscriptionStatus(order)
 	case directPayRemoteClosed:
+		// A callback may have settled the order while the query was in flight.
 		if err := expireDirectPaySubscriptionOrder(order.TradeNo, gateway.provider()); err != nil {
-			return directPayStoredSubscriptionStatus(order)
+			logger.LogWarn(ctx, common.LogText("Direct pay failed to expire closed subscription trade_no=%s error=%q", order.TradeNo, err.Error()))
 		}
-		return common.TopUpStatusExpired
+		return directPayStoredSubscriptionStatus(order)
 	case directPayRemoteRefunded:
 		if time.Now().After(time.Unix(order.CreateTime, 0).Add(directPayOrderTimeout + directPayCloseGracePeriod)) {
 			if err := expireDirectPaySubscriptionOrder(order.TradeNo, gateway.provider()); err != nil {
@@ -631,7 +632,7 @@ func settleDirectPaySubscriptionOrder(ctx context.Context, gateway directPayGate
 	if !time.Now().After(time.Unix(order.CreateTime, 0).Add(directPayOrderTimeout + directPayCloseGracePeriod)) {
 		return order.Status
 	}
-	if err := gateway.closeOrder(ctx, order.TradeNo); err != nil {
+	if err := gateway.closeOrder(ctx, order.TradeNo); err != nil && !errors.Is(err, errDirectPayOrderNotCreated) {
 		logger.LogWarn(ctx, common.LogText("Direct pay failed to close expired subscription provider=%s trade_no=%s error=%q", gateway.provider(), order.TradeNo, err.Error()))
 		return order.Status
 	}
@@ -693,7 +694,7 @@ func applyGatewayRefundNotification(ctx context.Context, provider, tradeNo, refu
 	}
 	if result.Applied && result.UserId > 0 {
 		notifyTopUpRefunded(ctx, result.UserId, result.Deducted, result.Shortfall, reason)
-		alertUncoveredInvoicesAfterRefund(result.UserId, tradeNo, "CNY")
+		alertUncoveredInvoicesAfterRefund(result.UserId, tradeNo, result.Currency)
 	} else if result.AlreadyRefunded {
 		logger.LogInfo(ctx, common.LogText("Gateway duplicate refund notification ignored provider=%s trade_no=%s refund_no=%s", provider, tradeNo, refundNo))
 	}
@@ -724,7 +725,7 @@ func applyGatewaySubscriptionRefundNotification(ctx context.Context, provider, t
 		if result.SubscriptionRevoked {
 			notifySubscriptionRefunded(result.UserId, tradeNo, reason)
 		}
-		alertUncoveredInvoicesAfterRefund(result.UserId, tradeNo, "CNY")
+		alertUncoveredInvoicesAfterRefund(result.UserId, tradeNo, result.Currency)
 	} else if result.AlreadyRefunded {
 		logger.LogInfo(ctx, common.LogText("Gateway duplicate subscription refund notification ignored provider=%s trade_no=%s refund_no=%s", provider, tradeNo, refundNo))
 	}

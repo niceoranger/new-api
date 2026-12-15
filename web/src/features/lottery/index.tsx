@@ -30,6 +30,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import { getUserProfile } from '@/features/profile/api'
+import { toIntlLocale } from '@/i18n/languages'
 import { formatQuota, formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
@@ -37,7 +38,13 @@ import { useAuthStore } from '@/stores/auth-store'
 import { drawLottery, getLotteryStatus } from './api'
 
 export function Lottery() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  // Keep nonzero odds visible even when the chance is below 0.01%.
+  const probability = new Intl.NumberFormat(locale, {
+    style: 'percent',
+    maximumSignificantDigits: 6,
+  })
   const queryClient = useQueryClient()
   const setUser = useAuthStore((state) => state.auth.setUser)
   const [turnstileWidgetKey, setTurnstileWidgetKey] = useState(0)
@@ -197,8 +204,13 @@ export function Lottery() {
                   key={prize.label}
                   className='border-border flex items-center justify-between rounded-lg border px-3 py-2 text-sm'
                 >
-                  <span className='text-muted-foreground'>
+                  <span className='text-muted-foreground flex flex-col gap-0.5'>
                     {t(prize.label)}
+                    {prize.probability_percent != null && (
+                      <span className='text-xs tabular-nums'>
+                        {probability.format(prize.probability_percent / 100)}
+                      </span>
+                    )}
                   </span>
                   <span className='text-foreground font-medium tabular-nums'>
                     {prize.quota > 0 ? formatQuota(prize.quota) : '—'}

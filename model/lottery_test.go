@@ -61,6 +61,8 @@ func TestLotteryProbabilityInvoicesAndSupportTicketLimits(t *testing.T) {
 	require.Len(t, prizes, 2)
 	assert.Equal(t, 75.0, prizes[0].ProbabilityPercent)
 	assert.Equal(t, 25.0, prizes[1].ProbabilityPercent)
+	setting.Prizes[0].Weight = 99999
+	assert.InDelta(t, 0.001, GetLotteryPrizes()[1].ProbabilityPercent, 1e-9)
 
 	// 2. Invoice VAT special validation + pending cap + HasUncoveredIssuedInvoices.
 	user := &User{Username: "inv_tkt_" + common.GetRandomString(8), AffCode: "it_" + common.GetRandomString(6), Status: common.UserStatusEnabled}

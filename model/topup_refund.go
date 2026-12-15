@@ -20,6 +20,7 @@ package model
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -56,6 +57,7 @@ type GatewayRefundResult struct {
 	Applied             bool
 	AlreadyRefunded     bool
 	UserId              int
+	Currency            string
 	Deducted            int
 	Shortfall           int
 	FullRefund          bool
@@ -137,6 +139,7 @@ func applyGatewayRefund(tradeNo, expectedProvider, refundNo string, refundMoney 
 			return ErrTopUpNotFound
 		}
 		result.UserId = topUp.UserId
+		result.Currency = topUp.Currency
 		if expectedProvider != "" && topUp.PaymentProvider != expectedProvider {
 			return ErrPaymentMethodMismatch
 		}
@@ -364,6 +367,11 @@ func ApplyGatewaySubscriptionRefund(tradeNo, expectedProvider, refundNo string, 
 		if expectedProvider != "" && order.PaymentProvider != expectedProvider {
 			return ErrPaymentMethodMismatch
 		}
+		missingCurrency := strings.TrimSpace(order.Currency) == ""
+		if err := resolveLegacySubscriptionCurrencies(tx, &order); err != nil {
+			return err
+		}
+		result.Currency = order.PaymentCurrency(nil)
 
 		var existing int64
 		if err := tx.Model(&TopUpRefund{}).Where("refund_no = ?", refundNo).Count(&existing).Error; err != nil {
@@ -374,7 +382,8 @@ func ApplyGatewaySubscriptionRefund(tradeNo, expectedProvider, refundNo string, 
 			return nil
 		}
 		isPending := order.Status == common.TopUpStatusPending || order.Status == common.TopUpStatusExpired
-		if !isPending && order.Status != common.TopUpStatusSuccess {
+		awaitingReview := order.Status == SubscriptionOrderPaidPendingReview
+		if !isPending && !awaitingReview && order.Status != common.TopUpStatusSuccess {
 			return ErrSubscriptionOrderStatusInvalid
 		}
 
@@ -467,13 +476,20 @@ func ApplyGatewaySubscriptionRefund(tradeNo, expectedProvider, refundNo string, 
 			if err := tx.Save(&order).Error; err != nil {
 				return err
 			}
-			revoked, changed, err := revokeSubscriptionByOrderTx(tx, &order)
-			if err != nil {
+			if !awaitingReview {
+				revoked, changed, err := revokeSubscriptionByOrderTx(tx, &order)
+				if err != nil {
+					return err
+				}
+				result.SubscriptionRevoked = revoked
+				groupChanged = changed
+			}
+			result.FullRefund = true
+		} else if missingCurrency && (mirror.Amount != 0 || strings.TrimSpace(mirror.Currency) == "") {
+			// Without a ledger currency, pin the fallback before a plan edit can change it.
+			if err := tx.Model(&order).Update("currency", result.Currency).Error; err != nil {
 				return err
 			}
-			result.SubscriptionRevoked = revoked
-			groupChanged = changed
-			result.FullRefund = true
 		}
 		result.Applied = true
 		return nil

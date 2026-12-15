@@ -81,8 +81,8 @@ export const PLAN_FORM_DEFAULTS: PlanFormValues = {
 }
 
 export function getDefaultPlanCurrency(): 'CNY' | 'USD' {
-  const { meta } = getCurrencyDisplay()
-  return meta.kind === 'cny' ? 'CNY' : 'USD'
+  const { config } = getCurrencyDisplay()
+  return config.quotaDisplayType === 'CNY' ? 'CNY' : 'USD'
 }
 
 export function planToFormValues(plan: SubscriptionPlan): PlanFormValues {

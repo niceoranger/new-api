@@ -739,3 +739,39 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
 	return f(request)
 }
+
+func TestSubscriptionCheckoutRejectsMismatchedProducts(t *testing.T) {
+	user := setupCnyEpayTopUpTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SubscriptionPlan{}, &model.SubscriptionOrder{}))
+	plan := model.SubscriptionPlan{Id: 38961, Title: "CNY", Enabled: true, Currency: "CNY", PriceAmount: 99, CreemProductId: "prod_plan"}
+	require.NoError(t, model.DB.Create(&plan).Error)
+	t.Cleanup(func() { require.NoError(t, model.PurgeSubscriptionPlanCache()) })
+	prevKey, prevSecret, prevTransport := setting.CreemApiKey, setting.CreemWebhookSecret, creemHTTPTransport
+	t.Cleanup(func() {
+		setting.CreemApiKey, setting.CreemWebhookSecret, creemHTTPTransport = prevKey, prevSecret, prevTransport
+	})
+	setting.CreemApiKey, setting.CreemWebhookSecret = "test", "test"
+	for _, product := range []string{
+		`{"billing_type":"onetime","price":9900,"currency":"USD"}`,
+		`{"billing_type":"onetime","price":10000,"currency":"CNY"}`,
+	} {
+		calls := 0
+		creemHTTPTransport = roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+			calls++
+			assert.Equal(t, "/v1/products/prod_plan", request.URL.Path)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(product)), Header: make(http.Header)}, nil
+		})
+		w := doJSONRequest(t, SubscriptionRequestCreemPay, http.MethodPost, "/", user, nil, map[string]any{"plan_id": plan.Id})
+		success, message := apiErrorMessage(t, w.Body.Bytes())
+		assert.False(t, success)
+		assert.Equal(t, "Failed to verify the Creem product", message)
+		assert.Equal(t, 1, calls)
+	}
+	var count int64
+	require.NoError(t, model.DB.Model(&model.SubscriptionOrder{}).Count(&count).Error)
+	assert.Zero(t, count)
+	w := doJSONRequest(t, CreateWaffoPancakeSubscriptionProduct, http.MethodPost, "/", user, nil, map[string]any{"currency": "CNY", "amount": "99.00", "name": "CNY"})
+	success, message := apiErrorMessage(t, w.Body.Bytes())
+	assert.False(t, success)
+	assert.Equal(t, "Unsupported subscription currency", message)
+}

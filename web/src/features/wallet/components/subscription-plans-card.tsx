@@ -82,6 +82,7 @@ function getEpayMethods(payMethods: PaymentMethod[] = []): PaymentMethod[] {
       m?.type &&
       m.type !== 'stripe' &&
       m.type !== 'creem' &&
+      m.type !== 'waffo_pancake' &&
       m.type !== 'alipay_direct' &&
       m.type !== 'wxpay_direct'
   )

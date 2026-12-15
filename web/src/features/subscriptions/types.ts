@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import type { TopupStatus } from '@/features/wallet/types'
+
 // ============================================================================
 // Subscription Plan Schema & Types
 // ============================================================================
@@ -50,6 +52,20 @@ export type SubscriptionPlan = z.infer<typeof subscriptionPlanSchema>
 
 export interface PlanRecord {
   plan: SubscriptionPlan
+  /** Wallet quota units quoted by the public plans endpoint. */
+  balance_cost?: number
+}
+
+export interface SubscriptionOrder {
+  trade_no: string
+  user_id: number
+  plan_id: number
+  money: number
+  currency: string
+  payment_method: string
+  payment_provider: string
+  create_time: number
+  status: TopupStatus | 'paid_pending_review'
 }
 
 // ============================================================================

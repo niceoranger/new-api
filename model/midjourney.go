@@ -1,5 +1,12 @@
 package model
 
+import (
+	"errors"
+
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+)
+
 type Midjourney struct {
 	Id          int    `json:"id"`
 	Code        int    `json:"code"`
@@ -24,8 +31,10 @@ type Midjourney struct {
 	Buttons     string `json:"buttons"`
 	Properties  string `json:"properties"`
 
-	TokenId          int `json:"-" gorm:"default:0"`
-	BillingChannelId int `json:"-" gorm:"default:0"`
+	TokenId          int    `json:"-" gorm:"default:0"`
+	BillingChannelId int    `json:"-" gorm:"default:0"`
+	BillingSource    string `json:"-" gorm:"type:varchar(20)"`
+	SubscriptionId   int    `json:"-" gorm:"default:0"`
 }
 
 // TaskQueryParams 用于包含所有搜索条件的结构体，可以根据需求添加更多字段
@@ -93,12 +102,15 @@ func GetAllTasks(startIdx int, num int, queryParams TaskQueryParams) []*Midjourn
 	return tasks
 }
 
+// Failed tasks remain pending until the refund commits. Only retry terminal
+// rows with a funding source, since legacy refunds used a separate marker write.
+func pendingMidjourneyTasks() *gorm.DB {
+	return DB.Model(&Midjourney{}).Where("progress != ? OR (status = ? AND quota > 0 AND billing_source <> '')", "100%", "FAILURE")
+}
+
 func GetAllUnFinishTasks() []*Midjourney {
 	var tasks []*Midjourney
-	var err error
-	// get all tasks progress is not 100%
-	err = DB.Where("progress != ?", "100%").Find(&tasks).Error
-	if err != nil {
+	if err := pendingMidjourneyTasks().Find(&tasks).Error; err != nil {
 		return nil
 	}
 	return tasks
@@ -110,8 +122,7 @@ func GetAllUnFinishTasks() []*Midjourney {
 // the scheduler skips creating a row entirely.
 func HasUnfinishedMidjourneyTasks() bool {
 	var id int
-	err := DB.Model(&Midjourney{}).
-		Where("progress != ?", "100%").
+	err := pendingMidjourneyTasks().
 		Limit(1).
 		Pluck("id", &id).Error
 	return err == nil && id != 0
@@ -168,9 +179,9 @@ func (midjourney *Midjourney) Insert() error {
 }
 
 func (midjourney *Midjourney) Update() error {
-	var err error
-	err = DB.Save(midjourney).Error
-	return err
+	return DB.Model(midjourney).Select("*").
+		Omit("quota", "token_id", "billing_channel_id", "billing_source", "subscription_id").
+		Updates(midjourney).Error
 }
 
 func (midjourney *Midjourney) UpdateBillingState() error {
@@ -186,13 +197,77 @@ func (midjourney *Midjourney) GetBillingChannelId() int {
 	return midjourney.ChannelId
 }
 
+// RefundMidjourneyBilling clears the charge and reverses its accounting in
+// one transaction. Only the caller that claims the charge gets a log entry.
+func RefundMidjourneyBilling(id int) (*Midjourney, error) {
+	var task Midjourney
+	var tokenKey string
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).First(&task, id).Error; err != nil {
+			return err
+		}
+		if task.Quota <= 0 {
+			return nil
+		}
+		claim := tx.Model(&Midjourney{}).Where("id = ? AND quota = ?", id, task.Quota).Update("quota", 0)
+		if claim.Error != nil {
+			return claim.Error
+		}
+		if claim.RowsAffected == 0 {
+			task.Quota = 0
+			return nil
+		}
+		used := gorm.Expr("used_quota - ?", task.Quota)
+		switch task.BillingSource {
+		case "subscription":
+			if task.SubscriptionId <= 0 {
+				return errors.New("subscription id is missing")
+			}
+			if err := postConsumeUserSubscriptionDeltaTx(tx, task.SubscriptionId, -int64(task.Quota)); err != nil {
+				return err
+			}
+			if err := tx.Model(&User{}).Where("id = ?", task.UserId).Update("used_quota", used).Error; err != nil {
+				return err
+			}
+		case "", "wallet": // Older wallet tasks have no funding metadata.
+			if err := creditTopUpQuota(tx, task.UserId, task.Quota, map[string]any{"used_quota": used}); err != nil {
+				return err
+			}
+		default:
+			return errors.New("unknown Midjourney billing source")
+		}
+		if task.TokenId > 0 {
+			if err := increaseTokenQuotaTx(tx, task.TokenId, task.Quota); err != nil {
+				return err
+			}
+			if common.RedisEnabled {
+				if err := tx.Model(&Token{}).Where("id = ?", task.TokenId).Pluck("key", &tokenKey).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return tx.Model(&Channel{}).Where("id = ?", task.GetBillingChannelId()).Update("used_quota", used).Error
+	})
+	if err != nil || task.Quota <= 0 {
+		return nil, err
+	}
+	if task.BillingSource != "subscription" {
+		syncCreditUserQuotaCache(task.UserId, task.Quota, "Midjourney refund")
+	}
+	if tokenKey != "" {
+		if _, err := cacheApplyTokenQuotaDelta(task.TokenId, tokenKey, int64(task.Quota)); err != nil {
+			common.SysLog(common.LogText("failed to increase token quota: %s", err.Error()))
+		}
+	}
+	return &task, nil
+}
+
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
-// Returns (true, nil) if this caller won the update, (false, nil) if
-// another process already moved the task out of fromStatus.
-// UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
-// Uses Model().Select("*").Updates() to avoid GORM Save()'s INSERT fallback.
+// A stale poll must not overwrite the refund marker.
 func (midjourney *Midjourney) UpdateWithStatus(fromStatus string) (bool, error) {
-	result := DB.Model(midjourney).Where("status = ?", fromStatus).Select("*").Updates(midjourney)
+	result := DB.Model(midjourney).Where("status = ?", fromStatus).Select("*").
+		Omit("quota", "token_id", "billing_channel_id", "billing_source", "subscription_id").
+		Updates(midjourney)
 	if result.Error != nil {
 		return false, result.Error
 	}

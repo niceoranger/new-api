@@ -74,23 +74,23 @@ type CreemProduct struct {
 type CreemAdaptor struct {
 }
 
-// requireOneTimeCreemProduct answers the request itself and reports false when
+// requireOneTimeCreemProduct answers the request itself and returns nil when
 // the product is not a one-time product or Creem cannot tell. A recurring
 // product keeps charging the customer every period while nothing here renews
 // the purchase, so it must be refused before the customer reaches checkout.
-func requireOneTimeCreemProduct(c *gin.Context, productID string) bool {
+func requireOneTimeCreemProduct(c *gin.Context, productID string) *creemProduct {
 	product, err := lookupCreemProduct(c.Request.Context(), productID)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Creem product lookup failed product_id=%s error=%q", productID, err.Error()))
 		paymentError(c, common.NewMessage("Failed to verify the Creem product"))
-		return false
+		return nil
 	}
 	if !strings.EqualFold(strings.TrimSpace(product.BillingType), creemBillingTypeOnetime) {
 		logger.LogError(c.Request.Context(), common.LogText("Creem recurring product rejected product_id=%s billing_type=%q", productID, product.BillingType))
 		paymentError(c, common.NewMessage("The Creem product must be a one-time payment product"))
-		return false
+		return nil
 	}
-	return true
+	return product
 }
 
 func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
@@ -134,7 +134,7 @@ func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 		paymentError(c, common.NewMessage("Product does not exist"))
 		return
 	}
-	if !requireOneTimeCreemProduct(c, selectedProduct.ProductId) {
+	if requireOneTimeCreemProduct(c, selectedProduct.ProductId) == nil {
 		return
 	}
 
@@ -366,10 +366,14 @@ func handleCheckoutCompleted(c *gin.Context, event *CreemWebhookEvent) {
 	subscriptionOrder := model.GetSubscriptionOrderByTradeNo(referenceId)
 	if subscriptionOrder != nil && subscriptionOrder.PaymentProvider == model.PaymentProviderCreem {
 		if subscriptionOrder.Status != common.TopUpStatusSuccess {
-			// Plans are recorded in USD. Another currency is left to the operator
-			// to reconcile, but a different amount is never delivered silently.
-			if !strings.EqualFold(strings.TrimSpace(order.Currency), "USD") {
+			var legacyPlan *model.SubscriptionPlan
+			if subscriptionOrder.Currency == "" {
+				legacyPlan, _ = model.GetSubscriptionPlanById(subscriptionOrder.PlanId)
+			}
+			if !strings.EqualFold(strings.TrimSpace(order.Currency), subscriptionOrder.PaymentCurrency(legacyPlan)) {
 				logger.LogWarn(c.Request.Context(), common.LogText("Creem subscription order currency differs from the plan trade_no=%s creem_order_id=%s order_currency=%s", referenceId, order.Id, order.Currency))
+				c.AbortWithStatus(http.StatusInternalServerError)
+				return
 			}
 			if !creemPaidAmountMatches(subscriptionOrder.Money, order.Currency, order.Amount, order.SubTotal) {
 				logger.LogError(c.Request.Context(), common.LogText("Creem subscription order amount mismatch trade_no=%s creem_order_id=%s expected=%.2f amount=%d sub_total=%d order_currency=%s client_ip=%s", referenceId, order.Id, subscriptionOrder.Money, order.Amount, order.SubTotal, order.Currency, c.ClientIP()))

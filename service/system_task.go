@@ -111,6 +111,7 @@ var (
 	systemTaskWakeup     = make(chan struct{}, 1)
 	systemTaskRunnerMu   sync.Mutex
 	systemTaskStopCancel context.CancelFunc
+	systemTaskInterrupt  context.CancelFunc
 	systemTaskRunnerDone chan struct{}
 	systemTaskActiveWG   sync.WaitGroup
 )
@@ -119,26 +120,29 @@ var (
 // claiming new work and waits for in-flight tasks up to ctx's deadline.
 func StopSystemTaskRunner(ctx context.Context) {
 	systemTaskRunnerMu.Lock()
-	cancel := systemTaskStopCancel
-	done := systemTaskRunnerDone
+	stop, interrupt, done := systemTaskStopCancel, systemTaskInterrupt, systemTaskRunnerDone
 	systemTaskRunnerMu.Unlock()
-	if cancel != nil {
-		cancel()
+	if stop == nil {
+		return
 	}
-	if done != nil {
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return
-		}
+	stop()
+	// Reserve part of the shutdown budget for handlers to record an
+	// interruption before the main process closes Redis and the database.
+	drain := ctx
+	if deadline, ok := ctx.Deadline(); ok {
+		reserve := min(5*time.Second, time.Until(deadline)/10)
+		var cancel context.CancelFunc
+		drain, cancel = context.WithDeadline(ctx, deadline.Add(-reserve))
+		defer cancel()
 	}
-	activeDone := make(chan struct{})
-	go func() {
-		systemTaskActiveWG.Wait()
-		close(activeDone)
-	}()
 	select {
-	case <-activeDone:
+	case <-done:
+		return
+	case <-drain.Done():
+		interrupt()
+	}
+	select {
+	case <-done:
 	case <-ctx.Done():
 	}
 }
@@ -159,15 +163,21 @@ func StartSystemTaskRunner() {
 		}
 
 		runCtx, runCancel := context.WithCancel(context.Background())
+		workCtx, interrupt := context.WithCancel(context.Background())
 		doneCh := make(chan struct{})
 		systemTaskRunnerMu.Lock()
 		systemTaskStopCancel = runCancel
+		systemTaskInterrupt = interrupt
 		systemTaskRunnerDone = doneCh
 		systemTaskRunnerMu.Unlock()
 
 		runnerID := fmt.Sprintf("%s-%s", common.NodeName, common.GetRandomString(8))
 		gopool.Go(func() {
 			defer close(doneCh)
+			defer interrupt()
+			// No new Add is possible once the dispatch loop has exited. Keep
+			// active handlers and their lease heartbeats alive while draining.
+			defer systemTaskActiveWG.Wait()
 			logger.LogInfo(context.Background(), common.LogText("system task runner started: runner=%s idle_interval=%s", runnerID, systemTaskRunnerIdleInterval))
 
 			ticker := time.NewTicker(systemTaskRunnerIdleInterval)
@@ -193,7 +203,7 @@ func StartSystemTaskRunner() {
 					lastScheduler = now
 					runSystemTaskScheduler()
 				}
-				runSystemTaskClaimPassWithContext(runCtx, runnerID)
+				runSystemTaskClaimPassWithContext(runCtx, workCtx, runnerID)
 				finishAppliedSyncTasks()
 			}
 
@@ -269,11 +279,11 @@ func EnqueueSystemTask(taskType string, payload any) (*model.SystemTask, bool, e
 // and dispatches each claimed task in its own goroutine so a long-running
 // handler (e.g. channel test) never blocks another type (e.g. log cleanup).
 func runSystemTaskClaimPass(runnerID string) {
-	runSystemTaskClaimPassWithContext(context.Background(), runnerID)
+	runSystemTaskClaimPassWithContext(context.Background(), context.Background(), runnerID)
 }
 
-func runSystemTaskClaimPassWithContext(parentCtx context.Context, runnerID string) {
-	if parentCtx.Err() != nil {
+func runSystemTaskClaimPassWithContext(dispatchCtx, workCtx context.Context, runnerID string) {
+	if dispatchCtx.Err() != nil {
 		return
 	}
 	handlers := registeredSystemTaskHandlers()
@@ -287,7 +297,7 @@ func runSystemTaskClaimPassWithContext(parentCtx context.Context, runnerID strin
 		return
 	}
 	for _, handler := range handlers {
-		if parentCtx.Err() != nil {
+		if dispatchCtx.Err() != nil {
 			return
 		}
 		task := pendingTasks[handler.Type()]
@@ -307,7 +317,7 @@ func runSystemTaskClaimPassWithContext(parentCtx context.Context, runnerID strin
 		systemTaskActiveWG.Add(1)
 		gopool.Go(func() {
 			defer systemTaskActiveWG.Done()
-			runWithLeaseHeartbeat(parentCtx, dispatchTask, runnerID, func(ctx context.Context) {
+			runWithLeaseHeartbeat(workCtx, dispatchTask, runnerID, func(ctx context.Context) {
 				dispatchHandler.Run(ctx, dispatchTask, runnerID)
 			})
 		})
@@ -389,8 +399,8 @@ func runWithLeaseHeartbeat(parentCtx context.Context, task *model.SystemTask, ru
 		}
 	}()
 
+	defer close(done)
 	fn(ctx)
-	close(done)
 }
 
 func runLogCleanupTask(ctx context.Context, task *model.SystemTask, runnerID string) {
@@ -467,6 +477,10 @@ func runLogCleanupTask(ctx context.Context, task *model.SystemTask, runnerID str
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		failSystemTask(task, runnerID, err)
+		return
+	}
 	state.Remaining = 0
 	state.Progress = 100
 	if state.Total < state.Processed {

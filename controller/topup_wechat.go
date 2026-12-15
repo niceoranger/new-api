@@ -379,8 +379,11 @@ func closeWechatPayDirectOrder(ctx context.Context, ps *operation_setting.Paymen
 		Message string `json:"message"`
 	}
 	_ = common.Unmarshal(respBody, &errRsp)
-	if errRsp.Code == wechatBizOrderClosed || errRsp.Code == wechatBizOrderNotExist {
+	if errRsp.Code == wechatBizOrderClosed {
 		return nil
+	}
+	if errRsp.Code == wechatBizOrderNotExist {
+		return errDirectPayOrderNotCreated
 	}
 	return wechatPayError(resp.StatusCode, errRsp.Code, errRsp.Message)
 }

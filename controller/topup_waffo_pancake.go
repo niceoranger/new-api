@@ -281,8 +281,9 @@ func ListWaffoPancakeCatalog(c *gin.Context) {
 }
 
 type createWaffoPancakeSubscriptionProductRequest struct {
-	Name   string `json:"name"`
-	Amount string `json:"amount"`
+	Currency string `json:"currency"`
+	Name     string `json:"name"`
+	Amount   string `json:"amount"`
 }
 
 // CreateWaffoPancakeSubscriptionProduct mints an OnetimeProduct (not
@@ -297,6 +298,11 @@ func CreateWaffoPancakeSubscriptionProduct(c *gin.Context) {
 			paymentError(c, common.NewMessage("Invalid parameters"))
 			return
 		}
+	}
+	// Legacy forms omitted the currency when all plans were USD.
+	if currency := strings.TrimSpace(req.Currency); currency != "" && !strings.EqualFold(currency, "USD") {
+		paymentError(c, common.NewMessage("Unsupported subscription currency"))
+		return
 	}
 	if strings.TrimSpace(req.Name) == "" {
 		paymentError(c, common.NewMessage("Plan name cannot be empty"))

@@ -326,7 +326,9 @@ export function Invoices() {
                         {row.invoice_no || t('invoices.viewFile')}
                       </a>
                     ) : (
-                      <span>{row.invoice_no || (!row.reject_reason ? '-' : '')}</span>
+                      <span>
+                        {row.invoice_no || (!row.reject_reason ? '-' : '')}
+                      </span>
                     )}
                     {row.reject_reason ? (
                       <p className='text-destructive mt-0.5 text-xs'>
@@ -714,90 +716,101 @@ export function Invoices() {
             </div>
           </div>
         </div>
-      </SectionPageLayout.Content>
-
-      <Dialog
-        open={!!reviewRow}
-        onOpenChange={(open) => !open && setReviewRow(null)}
-        title={reviewDialogTitle}
-        contentHeight='auto'
-      >
-        <div className='space-y-3'>
-          <p className='text-muted-foreground text-xs'>
-            {reviewRow
-              ? `${reviewRow.title} · ${formatAmount(reviewRow.amount, reviewRow.currency)}`
-              : ''}
-          </p>
-          {reviewStatus === 'issued' ? (
-            <>
-              <Input
-                value={invoiceNo}
-                onChange={(event) => setInvoiceNo(event.target.value)}
-                placeholder={t('invoices.invoiceNo')}
-                maxLength={128}
+        <Dialog
+          open={!!reviewRow}
+          onOpenChange={(open) => !open && setReviewRow(null)}
+          title={reviewDialogTitle}
+          contentHeight='auto'
+        >
+          <div className='space-y-3'>
+            <p className='text-muted-foreground text-xs'>
+              {reviewRow
+                ? `${reviewRow.title} · ${formatAmount(reviewRow.amount, reviewRow.currency)}`
+                : ''}
+            </p>
+            {reviewRow?.invoice_type === 'company_special' && (
+              <dl className='grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm wrap-anywhere'>
+                <dt>{t('invoices.companyAddress')}</dt>
+                <dd>{reviewRow.company_address || '—'}</dd>
+                <dt>{t('invoices.companyPhone')}</dt>
+                <dd>{reviewRow.company_phone || '—'}</dd>
+                <dt>{t('invoices.bankName')}</dt>
+                <dd>{reviewRow.bank_name || '—'}</dd>
+                <dt>{t('invoices.bankAccount')}</dt>
+                <dd>{reviewRow.bank_account || '—'}</dd>
+              </dl>
+            )}
+            {reviewStatus === 'issued' ? (
+              <>
+                <Input
+                  value={invoiceNo}
+                  onChange={(event) => setInvoiceNo(event.target.value)}
+                  placeholder={t('invoices.invoiceNo')}
+                  maxLength={128}
+                />
+                <Input
+                  value={fileUrl}
+                  onChange={(event) => setFileUrl(event.target.value)}
+                  placeholder={t('invoices.fileUrl')}
+                  maxLength={512}
+                />
+                <p className='text-muted-foreground text-xs'>
+                  {t('invoices.issuedDetailsHint')}
+                </p>
+              </>
+            ) : (
+              <Textarea
+                value={rejectReason}
+                onChange={(event) => setRejectReason(event.target.value)}
+                placeholder={
+                  reviewStatus === 'voided'
+                    ? t('invoices.voidReason')
+                    : t('invoices.rejectReason')
+                }
+                rows={3}
+                maxLength={500}
               />
-              <Input
-                value={fileUrl}
-                onChange={(event) => setFileUrl(event.target.value)}
-                placeholder={t('invoices.fileUrl')}
-                maxLength={512}
-              />
-              <p className='text-muted-foreground text-xs'>
-                {t('invoices.issuedDetailsHint')}
-              </p>
-            </>
-          ) : (
-            <Textarea
-              value={rejectReason}
-              onChange={(event) => setRejectReason(event.target.value)}
-              placeholder={
-                reviewStatus === 'voided'
-                  ? t('invoices.voidReason')
-                  : t('invoices.rejectReason')
-              }
-              rows={3}
-              maxLength={500}
-            />
-          )}
-          <div className='flex justify-end gap-2'>
-            <Button
-              variant='ghost'
-              onClick={() => setReviewRow(null)}
-              disabled={statusMutation.isPending}
-            >
-              {t('Cancel')}
-            </Button>
-            <Button
-              onClick={submitReview}
-              disabled={
-                statusMutation.isPending ||
-                (reviewStatus === 'issued'
-                  ? !invoiceNo.trim() && !fileUrl.trim()
-                  : !rejectReason.trim())
-              }
-            >
-              {t('Confirm')}
-            </Button>
+            )}
+            <div className='flex justify-end gap-2'>
+              <Button
+                variant='ghost'
+                onClick={() => setReviewRow(null)}
+                disabled={statusMutation.isPending}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                onClick={submitReview}
+                disabled={
+                  statusMutation.isPending ||
+                  (reviewStatus === 'issued'
+                    ? !invoiceNo.trim() && !fileUrl.trim()
+                    : !rejectReason.trim())
+                }
+              >
+                {t('Confirm')}
+              </Button>
+            </div>
           </div>
-        </div>
-      </Dialog>
+        </Dialog>
 
-      <ConfirmDialog
-        open={cancelTargetId !== null}
-        onOpenChange={(open) => {
-          if (!open) setCancelTargetId(null)
-        }}
-        title={t('invoices.cancelConfirmTitle')}
-        desc={t('invoices.cancelConfirmDesc')}
-        confirmText={t('Confirm')}
-        destructive
-        isLoading={cancelMutation.isPending}
-        handleConfirm={() => {
-          if (cancelTargetId !== null) {
-            cancelMutation.mutate(cancelTargetId)
-          }
-        }}
-      />
+        <ConfirmDialog
+          open={cancelTargetId !== null}
+          onOpenChange={(open) => {
+            if (!open) setCancelTargetId(null)
+          }}
+          title={t('invoices.cancelConfirmTitle')}
+          desc={t('invoices.cancelConfirmDesc')}
+          confirmText={t('Confirm')}
+          destructive
+          isLoading={cancelMutation.isPending}
+          handleConfirm={() => {
+            if (cancelTargetId !== null) {
+              cancelMutation.mutate(cancelTargetId)
+            }
+          }}
+        />
+      </SectionPageLayout.Content>
     </SectionPageLayout>
   )
 }

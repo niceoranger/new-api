@@ -1147,7 +1147,7 @@ func (user *User) delete(identity *AuthSessionIdentity) (int64, error) {
 			}
 			if tx.Migrator().HasTable(&SubscriptionOrder{}) {
 				var pendingSubs int64
-				if err := tx.Model(&SubscriptionOrder{}).Where("user_id = ? AND status = ?", user.Id, common.TopUpStatusPending).Count(&pendingSubs).Error; err != nil {
+				if err := tx.Model(&SubscriptionOrder{}).Where("user_id = ? AND status IN ?", user.Id, []string{common.TopUpStatusPending, SubscriptionOrderPaidPendingReview}).Count(&pendingSubs).Error; err != nil {
 					return err
 				}
 				if pendingSubs > 0 {

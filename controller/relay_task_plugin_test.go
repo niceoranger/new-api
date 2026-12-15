@@ -18,7 +18,10 @@ import (
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -165,8 +168,7 @@ func TestPresentTaskSubmissionUsesHostOpenAIVideoCreateReceipt(t *testing.T) {
 
 func TestExecuteTaskSubmissionRefundsWhenInsertFails(t *testing.T) {
 	events := make([]string, 0, 3)
-	database := setupTaskSubmissionDatabase(t, false, &events)
-	_ = database
+	setupTaskSubmissionDatabase(t, false, &events)
 	billing := &taskSubmissionTestBilling{events: &events}
 	c := taskSubmissionTestContext()
 	info := taskSubmissionRelayInfo(billing)
@@ -214,9 +216,6 @@ func TestExecuteTaskSubmissionSettlementFailureStaysDurableAndWritesNothing(t *t
 func TestExecuteTaskSubmissionPersistsPinnedPluginProvenance(t *testing.T) {
 	events := make([]string, 0, 3)
 	database := setupTaskSubmissionDatabase(t, true, &events)
-	previousLogConsumeEnabled := common.LogConsumeEnabled
-	common.LogConsumeEnabled = false
-	t.Cleanup(func() { common.LogConsumeEnabled = previousLogConsumeEnabled })
 
 	c := taskSubmissionTestContext()
 	c.Set(common.RequestIdKey, "request-public")
@@ -334,9 +333,9 @@ func TestExecuteTaskSubmissionHonorsRouteRetainResult(t *testing.T) {
 	}
 }
 
-func TestExecuteTaskSubmissionRefundsCancellationBeforeDurableBarrier(t *testing.T) {
-	events := make([]string, 0, 2)
-	setupTaskSubmissionDatabase(t, true, &events)
+func TestExecuteTaskSubmissionPersistsAfterAcceptedClientDisconnect(t *testing.T) {
+	events := make([]string, 0, 3)
+	db := setupTaskSubmissionDatabase(t, true, &events)
 	billing := &taskSubmissionTestBilling{events: &events}
 	c := taskSubmissionTestContext()
 	requestContext, cancel := context.WithCancel(c.Request.Context())
@@ -348,14 +347,18 @@ func TestExecuteTaskSubmissionRefundsCancellationBeforeDurableBarrier(t *testing
 		return &relay.TaskSubmitResult{
 			UpstreamTaskID: "upstream_private",
 			Platform:       constant.TaskPlatform("plugin"),
+			Quota:          600,
 		}, nil
 	})
 
-	assert.Nil(t, outcome)
-	require.NotNil(t, taskErr)
-	assert.Equal(t, "request_cancelled", taskErr.Code)
-	assert.Equal(t, []string{"refund"}, events)
-	assert.Equal(t, 1, billing.refunds)
+	require.Nil(t, taskErr)
+	require.NotNil(t, outcome)
+	assert.Equal(t, []string{"reserve", "insert", "settle"}, events)
+	assert.Zero(t, billing.refunds)
+	var stored model.Task
+	require.NoError(t, db.Where("task_id = ?", info.PublicTaskID).First(&stored).Error)
+	assert.Equal(t, "upstream_private", stored.PrivateData.UpstreamTaskID)
+	assert.Equal(t, 600, stored.Quota)
 	assert.False(t, c.Writer.Written())
 }
 
@@ -428,9 +431,6 @@ func TestExecuteTaskSubmissionCallerCancellationDuringSubmitRefundsBeforeDurable
 func TestExecuteTaskSubmissionDisconnectAfterDurableInsertDoesNotRefund(t *testing.T) {
 	events := make([]string, 0, 3)
 	database := setupTaskSubmissionDatabase(t, true, &events)
-	previousLogConsumeEnabled := common.LogConsumeEnabled
-	common.LogConsumeEnabled = false
-	t.Cleanup(func() { common.LogConsumeEnabled = previousLogConsumeEnabled })
 	c := taskSubmissionTestContext()
 	requestContext, cancel := context.WithCancel(c.Request.Context())
 	c.Request = c.Request.WithContext(requestContext)
@@ -464,17 +464,15 @@ func TestExecuteTaskSubmissionDisconnectAfterDurableInsertDoesNotRefund(t *testi
 // Without migrate the task table does not exist and inserts fail.
 func setupTaskSubmissionDatabase(t *testing.T, migrate bool, events *[]string) *gorm.DB {
 	t.Helper()
-	previousDB := model.DB
 	var models []any
 	if migrate {
 		models = append(models, &model.Task{})
 	}
-	database, _ := openTaskDialectDatabase(t, models...)
+	database := setupTaskBillingDatabase(t, models...)
+	common.LogConsumeEnabled = false
 	require.NoError(t, database.Callback().Create().Before("gorm:create").Register("test:task-submit-order", func(*gorm.DB) {
 		*events = append(*events, "insert")
 	}))
-	model.DB = database
-	t.Cleanup(func() { model.DB = previousDB })
 	return database
 }
 
@@ -543,8 +541,9 @@ func openTaskDialectDatabase(t *testing.T, models ...any) (*gorm.DB, common.Data
 	return db, dialect
 }
 
-func TestImmediateTaskSettlementDatabase(t *testing.T) {
-	db, dialect := openTaskDialectDatabase(t, &model.User{}, &model.Channel{}, &model.Task{}, &model.Log{})
+func setupTaskBillingDatabase(t *testing.T, models ...any) *gorm.DB {
+	t.Helper()
+	db, dialect := openTaskDialectDatabase(t, append(models, &model.User{}, &model.UserSubscription{}, &model.Channel{}, &model.Log{})...)
 	oldDB, oldLogDB := model.DB, model.LOG_DB
 	oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
 	oldRedis, oldMemory, oldBatch, oldConsume, oldExport := common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled
@@ -556,6 +555,157 @@ func TestImmediateTaskSettlementDatabase(t *testing.T) {
 		common.SetDatabaseTypes(oldMain, oldLog)
 		common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled = oldRedis, oldMemory, oldBatch, oldConsume, oldExport
 	})
+	return db
+}
+
+func TestMidjourneySubscriptionRefundDatabase(t *testing.T) {
+	db := setupTaskBillingDatabase(t, &model.Midjourney{}, &model.Token{}, &model.SubscriptionPlan{}, &model.SubscriptionPreConsumeRecord{})
+	require.NoError(t, model.PurgeSubscriptionPlanCache())
+	t.Cleanup(func() { require.NoError(t, model.PurgeSubscriptionPlanCache()) })
+	service.InitHttpClient()
+	prices := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(prices)) })
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"mj_imagine":0.10}`))
+	user := model.User{Username: "mj", Group: "default"}
+	channel := model.Channel{Name: "mj"}
+	plan := model.SubscriptionPlan{Title: "mj", TotalAmount: 1_000_000, Enabled: true}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, db.Create(&plan).Error)
+	token := model.Token{UserId: user.Id, Key: "mj-test", UnlimitedQuota: true}
+	now := time.Now()
+	sub := model.UserSubscription{
+		UserId: user.Id, PlanId: plan.Id, Status: "active", AmountTotal: plan.TotalAmount,
+		AmountUsed: 100, StartTime: now.Unix(), EndTime: now.Add(24 * time.Hour).Unix(),
+	}
+	require.NoError(t, db.Create(&token).Error)
+	require.NoError(t, db.Create(&sub).Error)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/mj/task/list-by-condition" {
+			_, _ = w.Write([]byte(`[{"id":"mj-job","status":"FAILURE","progress":"100%","failReason":"Composition failed"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":1,"result":"mj-job"}`))
+	}))
+	defer server.Close()
+	require.NoError(t, db.Model(&channel).Update("base_url", server.URL).Error)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", strings.NewReader(`{"prompt":"test"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("id", user.Id)
+	c.Set("channel_id", channel.Id)
+	c.Set("base_url", server.URL)
+	info := &relaycommon.RelayInfo{
+		UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, TokenUnlimited: true,
+		OriginModelName: "mj_imagine", UsingGroup: "default", UserGroup: "default",
+		RelayMode: relayconstant.RelayModeMidjourneyImagine, RequestId: "mj-request", StartTime: now,
+	}
+	info.UserSetting.BillingPreference = "subscription_only"
+	require.Nil(t, relay.RelayMidjourneySubmit(c, info))
+	task := model.GetByMJId(user.Id, "mj-job")
+	require.NotNil(t, task)
+	require.Positive(t, task.Quota)
+	require.NoError(t, db.First(&sub, sub.Id).Error)
+	require.NoError(t, db.First(&token, token.Id).Error)
+	require.Equal(t, 100+int64(task.Quota), sub.AmountUsed)
+	require.Equal(t, task.Quota, token.UsedQuota)
+	failTokenRefund := true
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:fail_token_refund", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Model.(*model.Token); ok && failTokenRefund {
+			_ = tx.AddError(errors.New("token update failed"))
+		}
+	}))
+	runMidjourneyTaskUpdateOnce(t.Context(), nil)
+	failed := model.GetByMJId(user.Id, task.MjId)
+	require.NotNil(t, failed)
+	require.Equal(t, "FAILURE", failed.Status)
+	require.Equal(t, task.Quota, failed.Quota)
+	require.NoError(t, db.First(&sub, sub.Id).Error)
+	require.Equal(t, 100+int64(task.Quota), sub.AmountUsed)
+	require.True(t, model.HasUnfinishedMidjourneyTasks(), "a failed refund must be retried")
+	failTokenRefund = false
+	server.Close()
+	runMidjourneyTaskUpdateOnce(t.Context(), nil)
+	require.False(t, model.HasUnfinishedMidjourneyTasks())
+	require.NoError(t, failed.Update())
+	require.True(t, service.RefundMidjourneyQuota(t.Context(), failed, "duplicate poll"))
+	require.NoError(t, db.First(&user, user.Id).Error)
+	require.NoError(t, db.First(&sub, sub.Id).Error)
+	require.NoError(t, db.First(&token, token.Id).Error)
+	assert.Zero(t, user.Quota)
+	assert.Zero(t, user.UsedQuota)
+	assert.Equal(t, int64(100), sub.AmountUsed)
+	assert.Zero(t, token.UsedQuota)
+	assert.Zero(t, token.RemainQuota)
+	var refunds []model.Log
+	require.NoError(t, db.Where("type = ?", model.LogTypeRefund).Find(&refunds).Error)
+	require.Len(t, refunds, 1)
+	assert.Equal(t, token.Id, refunds[0].TokenId)
+}
+
+func TestUndeliveredTaskRefundDatabase(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		wallet, token, status int
+		code                  string
+		ping                  bool
+	}{
+		{"insert failed after reserve", 1000, 1000, http.StatusInternalServerError, "task_insert_failed", false},
+		{"insert failed after heartbeat", 1000, 1000, http.StatusInternalServerError, "task_insert_failed", true},
+		{"insufficient wallet", 700, 1000, http.StatusForbidden, "insufficient_user_quota", false},
+		{"insufficient token after heartbeat", 1000, 700, http.StatusForbidden, "pre_consume_token_quota_failed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTaskBillingDatabase(t, &model.Task{}, &model.Token{})
+			user := model.User{Username: "client", Quota: tc.wallet, Group: "default"}
+			require.NoError(t, db.Create(&user).Error)
+			token := model.Token{UserId: user.Id, Key: "task-test", RemainQuota: tc.token}
+			require.NoError(t, db.Create(&token).Error)
+			require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:fail_task_insert", func(tx *gorm.DB) {
+				if _, ok := tx.Statement.Dest.(*model.Task); ok {
+					_ = tx.AddError(errors.New("task write failed"))
+				}
+			}))
+			c := taskSubmissionTestContext()
+			info := taskSubmissionRelayInfo(nil)
+			info.UserId, info.TokenId, info.TokenKey = user.Id, token.Id, token.Key
+			info.UserSetting.BillingPreference = "wallet_only"
+			info.ForcePreConsume = true
+			info.PriceData.Quota = 800
+			require.Nil(t, service.PreConsumeBilling(c, 600, info))
+			out, taskErr := executeTaskSubmissionWith(c, info, func(c *gin.Context, _ *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
+				if tc.ping {
+					require.NoError(t, helper.PingData(c))
+				}
+				return &relay.TaskSubmitResult{Platform: "plugin", UpstreamTaskID: "accepted", Quota: 800}, nil
+			})
+			require.Nil(t, out)
+			require.NotNil(t, taskErr)
+			assert.Equal(t, tc.status, taskErr.StatusCode)
+			assert.Equal(t, tc.code, taskErr.Code)
+			var count int64
+			require.NoError(t, db.Model(&model.Task{}).Count(&count).Error)
+			assert.Zero(t, count)
+			require.NoError(t, db.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&count).Error)
+			assert.Zero(t, count)
+			// BillingSession refunds asynchronously, reversing the token last.
+			require.EventuallyWithT(t, func(check *assert.CollectT) {
+				var restored model.Token
+				require.NoError(check, db.First(&restored, token.Id).Error)
+				assert.Equal(check, tc.token, restored.RemainQuota)
+				assert.Zero(check, restored.UsedQuota)
+			}, 3*time.Second, 10*time.Millisecond)
+			require.NoError(t, db.First(&user, user.Id).Error)
+			assert.Equal(t, tc.wallet, user.Quota)
+			assert.Zero(t, user.UsedQuota)
+		})
+	}
+}
+
+func TestImmediateTaskSettlementDatabase(t *testing.T) {
+	db := setupTaskBillingDatabase(t, &model.Task{})
 
 	const expression = `u("units") == 7 ? tier("missing", u("missing") * 1.0) : u("units") == 8 ? tier("invalid", -1.0) : u("units") > 3 ? tier("bulk", u("units") * 0.01) : tier("small", u("units") * 0.01)`
 	withTieredBillingConfig(t, map[string]string{"document-model": "tiered_expr"}, map[string]string{"document-model": expression})

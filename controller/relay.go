@@ -615,7 +615,7 @@ func executeTaskSubmissionWith(
 	defer func() {
 		// The client of a relayed event stream already holds the vendor's
 		// work, so the submission is billed instead of refunded.
-		if !durable && relayInfo.Billing != nil && !c.Writer.Written() {
+		if !durable && relayInfo.Billing != nil && !service.RelayResponseStarted(c) {
 			diagnostics.refund(stage)
 			relayInfo.Billing.Refund(c)
 		}
@@ -762,13 +762,22 @@ func executeTaskSubmissionWith(
 		return nil, taskErr
 	}
 
-	// Once upstream accepted the task (result != nil), do NOT abort and refund
-	// merely because the client disconnected; the vendor already billed the job,
-	// so persist and bill it using a detached context.
+	// A disconnect after acceptance does not cancel persistence. Until the
+	// client receives a result, an increased price must be covered in full.
+	delivered := service.RelayResponseStarted(c)
 	if relayInfo.Billing != nil {
 		stage = "reserve"
 		diagnostics.reserve("reserve_start", result.Quota)
-		if reserveErr := relayInfo.Billing.Reserve(result.Quota); reserveErr != nil {
+		var reserveErr error
+		if delivered {
+			reserveErr = relayInfo.Billing.Reserve(result.Quota)
+		} else if apiErr := service.PreConsumeBilling(c, result.Quota, relayInfo); apiErr != nil {
+			taskErr = service.TaskErrorFromAPIError(apiErr)
+			taskErr.LocalError = true
+			diagnostics.failed("reserve", "billing_error", taskErr, false)
+			return nil, taskErr
+		}
+		if reserveErr != nil {
 			common.SysError(common.LogText("reserve adjusted task billing error: %s", reserveErr.Error()))
 		} else {
 			diagnostics.reserve("reserve_complete", result.Quota)
@@ -835,9 +844,11 @@ func executeTaskSubmissionWith(
 		common.SysError(common.LogText("insert task error: %s", insertErr.Error()))
 		taskErr = service.TaskErrorWrapperLocal(errors.New("failed to persist task"), "task_insert_failed", http.StatusInternalServerError)
 		diagnostics.failed("insert", "database_error", taskErr, false)
-		// Upstream already accepted and billed the task; settle the charge
-		// rather than refunding 100% when persistence hits a transient error.
-		durable = true
+		// Without a stored task the client can only use a result already
+		// delivered by a relayed stream. Otherwise unwind the reservation.
+		if !delivered {
+			return nil, taskErr
+		}
 		if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
 			common.SysError(common.LogText("settle task billing error: %s", settleErr.Error()))
 		} else {

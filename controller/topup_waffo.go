@@ -476,12 +476,10 @@ func handleWaffoRefund(c *gin.Context, wh *core.WebhookHandler, refund *core.Ref
 		return
 	}
 
-	LockOrder(tradeNo)
-	defer UnlockOrder(tradeNo)
-
 	// Waffo also reports what is still refundable. Deriving the refunded total
 	// from it makes the deduction independent of whether refundAmount is this
-	// refund or the running total.
+	// refund or the running total. Only the original order price is needed here.
+	// applyGatewayRefundNotification locks the order for the actual deduction.
 	cumulative := false
 	if topUp := model.GetTopUpByTradeNo(tradeNo); topUp != nil && topUp.PaymentProvider == model.PaymentProviderWaffo {
 		if remaining, remainingErr := decimal.NewFromString(strings.TrimSpace(refund.RemainingRefundAmount)); remainingErr == nil && !remaining.IsNegative() {

@@ -37,6 +37,9 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/stripe/stripe-go/v81"
+	"github.com/waffo-com/waffo-go/config"
+	"github.com/waffo-com/waffo-go/core"
 )
 
 const (
@@ -412,6 +415,8 @@ func setupDirectPayTest(t *testing.T) *directPayTestEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
+	require.NoError(t, model.PurgeSubscriptionPlanCache())
+	t.Cleanup(func() { require.NoError(t, model.PurgeSubscriptionPlanCache()) })
 	originalDB, originalLogDB := model.DB, model.LOG_DB
 	originalSQLitePath, originalRedisEnabled := common.SQLitePath, common.RedisEnabled
 	originalQuotaPerUnit, originalPrice := common.QuotaPerUnit, operation_setting.Price
@@ -934,6 +939,40 @@ func TestWechatDirectNotifyAppliesRefund(t *testing.T) {
 	assert.Zero(t, env.userQuota(t))
 }
 
+func TestWaffoRefundNotification(t *testing.T) {
+	env := setupDirectPayTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.TopUpRefund{}, &model.InvoiceRequest{}))
+	key, err := x509.MarshalPKCS8PrivateKey(env.app.privateKey)
+	require.NoError(t, err)
+	wh := core.NewWebhookHandler(&config.WaffoConfig{PrivateKey: base64.StdEncoding.EncodeToString(key)})
+	order := &model.TopUp{
+		UserId: env.user.Id, TradeNo: "waffo-refund", Money: 50, Currency: "USD",
+		ExactQuota: common.GetPointer(500), PaymentProvider: model.PaymentProviderWaffo, Status: common.TopUpStatusSuccess,
+	}
+	require.NoError(t, model.DB.Create(order).Error)
+	require.NoError(t, model.DB.Model(env.user).Update("quota", 500).Error)
+
+	refund := &core.RefundNotificationResult{
+		OrigPaymentRequestID: order.TradeNo, RefundRequestID: "first", RefundStatus: core.RefundStatusPartiallyRefunded,
+		RefundAmount: "20", RemainingRefundAmount: "30",
+	}
+	for _, expectedQuota := range []int{300, 0} {
+		for range 2 {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			handleWaffoRefund(c, wh, refund)
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.JSONEq(t, `{"message":"success"}`, rec.Body.String())
+			assert.NotEmpty(t, rec.Header().Get("X-SIGNATURE"))
+			assert.Equal(t, expectedQuota, env.userQuota(t))
+		}
+		refund.RefundRequestID, refund.RefundStatus = "last", core.RefundStatusFullyRefunded
+		refund.RefundAmount, refund.RemainingRefundAmount = "50", "0"
+	}
+	assert.Equal(t, common.TopUpStatusRefunded, env.storedOrder(t, order.TradeNo).Status)
+}
+
 func TestDirectPayPollingSettlesClosedAndExpiredOrders(t *testing.T) {
 	const wechatOrder = `{"amount":10,"payment_method":"wxpay_direct"}`
 	const alipayOrder = `{"amount":10,"payment_method":"alipay_direct"}`
@@ -1423,6 +1462,125 @@ func TestUpdateOptionValidatesDirectPaySettings(t *testing.T) {
 	assert.Contains(t, recorder.Body.String(), `"success":false`)
 }
 
+func TestWaffoPancakeRejectsCnySubscription(t *testing.T) {
+	env := setupDirectPayTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SubscriptionPlan{}, &model.SubscriptionOrder{}))
+	plan := &model.SubscriptionPlan{Id: 351, Title: "CNY", PriceAmount: 99, Currency: "CNY", Enabled: true, WaffoPancakeProductId: "product"}
+	require.NoError(t, model.DB.Create(plan).Error)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"plan_id":351}`))
+	c.Set("id", env.user.Id)
+	SubscriptionRequestWaffoPancakePay(c)
+	assert.Contains(t, rec.Body.String(), "Unsupported subscription currency")
+	var count int64
+	require.NoError(t, model.DB.Model(&model.SubscriptionOrder{}).Count(&count).Error)
+	assert.Zero(t, count)
+}
+
+func TestStripeSubscriptionUsesCheckoutCurrencyAfterPlanEdit(t *testing.T) {
+	env := setupDirectPayTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.UserSubscription{}, &model.TopUpRefund{}, &model.InvoiceRequest{}))
+	plan := &model.SubscriptionPlan{Id: 352, Title: "CNY", PriceAmount: 99, Currency: "CNY", Enabled: true}
+	require.NoError(t, model.DB.Create(plan).Error)
+	order := &model.SubscriptionOrder{
+		UserId: env.user.Id, PlanId: plan.Id, Money: plan.PriceAmount, Currency: plan.Currency, TradeNo: "stripe-cny",
+		PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending,
+	}
+	require.NoError(t, order.Insert())
+	require.NoError(t, model.DB.Model(plan).Update("currency", "USD").Error)
+	require.NoError(t, model.PurgeSubscriptionPlanCache())
+	event := stripe.Event{Data: &stripe.EventData{Object: map[string]any{"currency": "usd", "amount_total": 9900}}}
+	assert.False(t, fulfillOrder(t.Context(), event, order.TradeNo, "", "127.0.0.1"))
+	assert.Equal(t, common.TopUpStatusPending, model.GetSubscriptionOrderByTradeNo(order.TradeNo).Status)
+	event.Data.Object["currency"] = "cny"
+	require.True(t, fulfillOrder(t.Context(), event, order.TradeNo, "", "127.0.0.1"))
+	require.Equal(t, "CNY", env.storedOrder(t, order.TradeNo).Currency)
+	result, err := model.ApplyGatewaySubscriptionRefund(order.TradeNo, model.PaymentProviderStripe, "stripe-partial", decimal.NewFromInt(9), false, "refund")
+	require.NoError(t, err)
+	assert.Equal(t, "CNY", result.Currency)
+	summaries, err := model.GetUserInvoiceSummaries(env.user.Id)
+	require.NoError(t, err)
+	require.Len(t, summaries, 1)
+	assert.Equal(t, "CNY", summaries[0].Currency)
+	assert.Equal(t, 90.0, summaries[0].AvailableAmount)
+}
+
+func TestSubscriptionDirectPayCancellationAndLatePayment(t *testing.T) {
+	env := setupDirectPayTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.UserSubscription{}, &model.TopUpRefund{}, &model.InvoiceRequest{}))
+	plan := &model.SubscriptionPlan{Id: 353, Title: "Limited", PriceAmount: 99, Currency: "CNY", Enabled: true, MaxPurchasePerUser: 1}
+	require.NoError(t, model.DB.Create(plan).Error)
+	order := &model.SubscriptionOrder{
+		UserId: env.user.Id, PlanId: plan.Id, Money: 99, TradeNo: "SUBUSR-one",
+		PaymentProvider: model.PaymentProviderAlipay, PaymentMethod: model.PaymentMethodAlipayDirect, Status: common.TopUpStatusPending,
+	}
+	require.NoError(t, order.Insert())
+	cancel := func(userId int, tradeNo string, expectedStatus string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+		c.Params = gin.Params{{Key: "trade_no", Value: tradeNo}}
+		c.Set("id", userId)
+		CancelSubscriptionDirectPayOrder(c)
+		var response struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Status string `json:"status"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+		assert.Equal(t, expectedStatus != common.TopUpStatusPending, response.Success, rec.Body.String())
+		if response.Success {
+			assert.Equal(t, expectedStatus, response.Data.Status)
+		}
+		assert.Equal(t, expectedStatus, model.GetSubscriptionOrderByTradeNo(tradeNo).Status)
+	}
+	cancel(env.user.Id+1, order.TradeNo, common.TopUpStatusPending)
+	assert.Zero(t, env.fake.alipayQueries)
+	env.fake.alipayCloseCode = "ACQ.TRADE_NOT_EXIST"
+	cancel(env.user.Id, order.TradeNo, common.TopUpStatusPending)
+	second := &model.SubscriptionOrder{
+		UserId: env.user.Id, PlanId: plan.Id, Money: 99, TradeNo: "SUBUSR-two",
+		PaymentProvider: model.PaymentProviderWechatPay, PaymentMethod: model.PaymentMethodWxpayDirect, Status: common.TopUpStatusPending,
+	}
+	require.ErrorIs(t, second.Insert(), model.ErrSubscriptionPurchaseLimit)
+	env.fake.alipayTradeState, env.fake.alipayCloseCode = "WAIT_BUYER_PAY", ""
+	cancel(env.user.Id, order.TradeNo, common.TopUpStatusExpired)
+	assert.Equal(t, 2, env.fake.alipayCloses)
+	require.NoError(t, second.Insert())
+	require.ErrorIs(t, model.ApprovePaidSubscriptionOrder(second.TradeNo), model.ErrSubscriptionOrderStatusInvalid)
+	env.fake.wechatTradeState, env.fake.wechatTotalCents = "SUCCESS", 9900
+	cancel(env.user.Id, second.TradeNo, common.TopUpStatusSuccess)
+	assert.Zero(t, env.fake.wechatCloses)
+
+	// A delayed payment on the expired order remains available for a refund
+	// or explicit approval. Retries can never trigger the approval themselves.
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	for range 2 {
+		require.True(t, creditDirectPayOrder(c, order.PaymentProvider, order.TradeNo, decimal.NewFromInt(99), "late"))
+	}
+	review := model.GetSubscriptionOrderByTradeNo(order.TradeNo)
+	require.Equal(t, model.SubscriptionOrderPaidPendingReview, review.Status)
+	assert.Contains(t, review.ProviderPayload, "late")
+	// A stale confirmation for a pending order cannot override the limit.
+	c.Params = gin.Params{{Key: "trade_no", Value: order.TradeNo}}
+	AdminCompleteSubscriptionOrder(c)
+	require.Equal(t, model.SubscriptionOrderPaidPendingReview, model.GetSubscriptionOrderByTradeNo(order.TradeNo).Status)
+	subs, err := model.GetAllActiveUserSubscriptions(env.user.Id)
+	require.NoError(t, err)
+	require.Len(t, subs, 1)
+	_, _, _, err = model.RefundTopUp(order.TradeNo, "duplicate purchase", 1, "127.0.0.1")
+	require.NoError(t, err)
+	require.ErrorIs(t, model.ApprovePaidSubscriptionOrder(order.TradeNo), model.ErrSubscriptionOrderStatusInvalid)
+	subs, err = model.GetAllActiveUserSubscriptions(env.user.Id)
+	require.NoError(t, err)
+	require.Len(t, subs, 1)
+	assert.Equal(t, second.TradeNo, subs[0].Subscription.OrderTradeNo)
+}
+
 func TestDirectPaySubscriptionOrderWebhookIsIdempotent(t *testing.T) {
 	env := setupDirectPayTest(t)
 	require.NoError(t, model.DB.AutoMigrate(
@@ -1464,6 +1622,7 @@ func TestDirectPaySubscriptionOrderWebhookIsIdempotent(t *testing.T) {
 	order := model.GetSubscriptionOrderByTradeNo(response.Data.TradeNo)
 	require.NotNil(t, order)
 	require.Equal(t, model.PaymentProviderAlipay, order.PaymentProvider)
+	require.Equal(t, "CNY", order.Currency)
 	require.Equal(t, common.TopUpStatusPending, order.Status)
 
 	notifyContext, _ := gin.CreateTestContext(httptest.NewRecorder())

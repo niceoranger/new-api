@@ -41,11 +41,7 @@ func (systemTaskCleanupHandler) NewPayload() any { return nil }
 func (systemTaskCleanupHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	days := max(operation_setting.GetSystemTaskSetting().RetentionDays, 1)
 	deleted, err := model.DeleteFinishedSystemTasks(ctx, common.GetTimestamp()-int64(days)*24*60*60)
-	status := model.SystemTaskStatusSucceeded
-	if err != nil {
-		status = model.SystemTaskStatusFailed
-	}
-	finishSystemTaskHandler(task, runnerID, status, map[string]int64{"deleted_count": deleted}, err)
+	finishSystemTaskHandler(ctx, task, runnerID, map[string]int64{"deleted_count": deleted}, err)
 }
 
 // channelTestHandler runs the scheduled "test all channels" job. Enablement and
@@ -82,15 +78,11 @@ type channelTestTaskPayload struct {
 func (channelTestHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	payload := channelTestTaskPayload{}
 	if err := task.DecodePayload(&payload); err != nil {
-		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
+		finishSystemTaskHandler(ctx, task, runnerID, nil, err)
 		return
 	}
 	summary, err := runChannelTestTask(ctx, payload.Mode, payload.Notify, service.NewSystemTaskProgressReporter(task, runnerID))
-	if err != nil {
-		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
-		return
-	}
-	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
+	finishSystemTaskHandler(ctx, task, runnerID, summary, err)
 }
 
 // channelBalanceHandler runs an update of all balances, queued by an
@@ -112,11 +104,7 @@ func (channelBalanceHandler) NewPayload() any { return nil }
 
 func (channelBalanceHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	summary, err := updateAllChannelsBalance(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
-	if err != nil {
-		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, summary, err)
-		return
-	}
-	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
+	finishSystemTaskHandler(ctx, task, runnerID, summary, err)
 }
 
 // modelUpdateHandler runs the scheduled upstream model update detection job.
@@ -154,11 +142,11 @@ type modelUpdateTaskPayload struct {
 func (modelUpdateHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	payload := modelUpdateTaskPayload{}
 	if err := task.DecodePayload(&payload); err != nil {
-		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
+		finishSystemTaskHandler(ctx, task, runnerID, nil, err)
 		return
 	}
 	summary := runChannelUpstreamModelUpdateTaskOnce(ctx, payload.Manual, !payload.Manual, service.NewSystemTaskProgressReporter(task, runnerID))
-	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
+	finishSystemTaskHandler(ctx, task, runnerID, summary, nil)
 }
 
 // midjourneyPollHandler runs one Midjourney polling pass per scheduled run.
@@ -179,7 +167,7 @@ func (midjourneyPollHandler) NewPayload() any { return nil }
 
 func (midjourneyPollHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	summary := runMidjourneyTaskUpdateOnce(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
-	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
+	finishSystemTaskHandler(ctx, task, runnerID, summary, nil)
 }
 
 // asyncTaskPollHandler runs one async-task (Suno/video) polling pass per
@@ -199,12 +187,17 @@ func (asyncTaskPollHandler) NewPayload() any { return nil }
 
 func (asyncTaskPollHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	summary := service.RunTaskPollingOnce(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
-	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
+	finishSystemTaskHandler(ctx, task, runnerID, summary, nil)
 }
 
-func finishSystemTaskHandler(task *model.SystemTask, runnerID string, status model.SystemTaskStatus, result any, runErr error) {
+func finishSystemTaskHandler(ctx context.Context, task *model.SystemTask, runnerID string, result any, runErr error) {
+	if runErr == nil {
+		runErr = ctx.Err()
+	}
+	status := model.SystemTaskStatusSucceeded
 	errorMessage := ""
 	if runErr != nil {
+		status = model.SystemTaskStatusFailed
 		errorMessage = runErr.Error()
 	}
 	if err := model.FinishSystemTask(task.TaskID, runnerID, status, result, errorMessage); err != nil {
@@ -225,7 +218,7 @@ type paymentReconcileHandler struct{}
 func (paymentReconcileHandler) Type() string { return model.SystemTaskTypePaymentReconcile }
 
 func (paymentReconcileHandler) Enabled() bool {
-	return isPaymentComplianceConfirmed() && (isAlipayDirectConfigured() || isWechatPayDirectConfigured())
+	return isPaymentComplianceConfirmed()
 }
 
 func (paymentReconcileHandler) Interval() time.Duration { return 5 * time.Minute }
@@ -234,11 +227,7 @@ func (paymentReconcileHandler) NewPayload() any { return nil }
 
 func (paymentReconcileHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	summary, err := runPaymentReconcile(ctx)
-	status := model.SystemTaskStatusSucceeded
-	if err != nil {
-		status = model.SystemTaskStatusFailed
-	}
-	finishSystemTaskHandler(task, runnerID, status, summary, err)
+	finishSystemTaskHandler(ctx, task, runnerID, summary, err)
 }
 
 func runPaymentReconcile(ctx context.Context) (map[string]int64, error) {
@@ -252,6 +241,19 @@ func runPaymentReconcile(ctx context.Context) (map[string]int64, error) {
 		"query_failed":          0,
 	}
 	if !isPaymentComplianceConfirmed() {
+		return summary, nil
+	}
+	// Hosted checkout orders also time out on sites without a direct gateway.
+	if err := ctx.Err(); err != nil {
+		return summary, err
+	}
+	staleBefore := common.GetTimestamp() - int64((directPayOrderTimeout + directPayCloseGracePeriod).Seconds())
+	expired, err := model.ExpireStaleNonDirectPaySubscriptionOrders(staleBefore)
+	if err != nil {
+		return summary, err
+	}
+	summary["subscriptions_expired"] = expired
+	if !isAlipayDirectConfigured() && !isWechatPayDirectConfigured() {
 		return summary, nil
 	}
 	createdBefore := common.GetTimestamp() - paymentReconcileMinAgeSeconds
@@ -333,13 +335,5 @@ func runPaymentReconcile(ctx context.Context) (map[string]int64, error) {
 		}
 	}
 
-	// Expire abandoned non-direct-pay pending subscription orders past the
-	// checkout timeout so they never permanently lock MaxPurchasePerUser.
-	staleBefore := common.GetTimestamp() - int64((directPayOrderTimeout + directPayCloseGracePeriod).Seconds())
-	if staleExpired, err := model.ExpireStaleNonDirectPaySubscriptionOrders(staleBefore); err != nil {
-		common.SysLog(common.LogText("failed to expire stale non-direct-pay subscription orders: %s", err.Error()))
-	} else {
-		summary["subscriptions_expired"] += staleExpired
-	}
 	return summary, nil
 }

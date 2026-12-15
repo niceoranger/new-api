@@ -1,6 +1,7 @@
 package service
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -13,7 +14,24 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 )
+
+// RelayResponseStarted excludes the WebSocket handshake and SSE comments sent
+// while waiting for an upstream. Neither delivers the result of an attempt.
+func RelayResponseStarted(c *gin.Context) bool {
+	if c == nil || c.Writer == nil || !c.Writer.Written() {
+		return false
+	}
+	size := c.Writer.Size()
+	if size == 0 && c.Request != nil && websocket.IsWebSocketUpgrade(c.Request) {
+		return common.GetContextKeyBool(c, constant.ContextKeyWebSocketResponseWritten)
+	}
+	if count, ok := common.GetContextKeyType[*atomic.Int64](c, constant.ContextKeyStreamPingBytes); ok && size > 0 {
+		return int64(size) > count.Load()
+	}
+	return true
+}
 
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
 // is recorded in the request policy decision events of the log details.
@@ -21,7 +39,7 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	if err == nil {
 		return PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}
 	}
-	if c != nil && c.Writer != nil && c.Writer.Written() {
+	if RelayResponseStarted(c) {
 		return PolicyDecision{Action: "stop", Reason: "response_already_written", Source: "system"}
 	}
 	if c != nil && c.Request != nil && c.Request.Context().Err() != nil {

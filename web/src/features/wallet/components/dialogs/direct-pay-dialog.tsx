@@ -28,15 +28,21 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
+import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { getSafeHttpUrl } from '@/lib/url'
 
-import { getDirectPayOrderStatus } from '../../api'
+import {
+  cancelSubscriptionDirectPayOrder,
+  getDirectPayOrderStatus,
+} from '../../api'
 import { PAYMENT_TYPES } from '../../constants'
 import { formatPayMoney, getPaymentIcon } from '../../lib'
-import type { DirectPayOrder } from '../../types'
+import type { DirectPayOrder, DirectPayOrderStatusResponse } from '../../types'
 
 interface DirectPayDialogProps {
   order: DirectPayOrder | null
@@ -48,14 +54,15 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [status, setStatus] = useState<
-    'pending' | 'success' | 'failed' | 'expired'
+    'pending' | 'success' | 'failed' | 'expired' | 'paid_pending_review'
   >('pending')
   const [checking, setChecking] = useState(false)
+  const [confirmCancel, setConfirmCancel] = useState(false)
 
   const onPaidRef = useRef(props.onPaid)
   onPaidRef.current = props.onPaid
   const mountedRef = useRef(true)
-  const inFlightRef = useRef(false)
+  const inFlightRef = useRef<Promise<DirectPayOrderStatusResponse> | null>(null)
   const settledRef = useRef(false)
 
   useEffect(() => {
@@ -93,14 +100,21 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
     return Number.isNaN(parsed) ? 0 : parsed
   })()
 
-  const pollStatus = useCallback(
-    async (manual: boolean) => {
-      if (!tradeNo || settledRef.current || inFlightRef.current) return
-      inFlightRef.current = true
+  const checkOrder = useCallback(
+    async (action: 'poll' | 'manual' | 'cancel') => {
+      const cancel = action === 'cancel'
+      if (!tradeNo || settledRef.current || (inFlightRef.current && !cancel)) {
+        return
+      }
+      // A cancellation supersedes a background poll for the same order.
+      const request = cancel
+        ? cancelSubscriptionDirectPayOrder(tradeNo)
+        : getDirectPayOrderStatus(tradeNo)
+      inFlightRef.current = request
       try {
-        if (manual && mountedRef.current) setChecking(true)
-        const res = await getDirectPayOrderStatus(tradeNo)
-        if (!mountedRef.current) return
+        if (action !== 'poll') setChecking(true)
+        const res = requireServerSuccess(await request)
+        if (!mountedRef.current || inFlightRef.current !== request) return
         const nextStatus = res.data?.status
         if (nextStatus === 'success') {
           if (!settledRef.current) {
@@ -109,24 +123,34 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
             toast.success(successMessage)
             onPaidRef.current()
           }
-        } else if (nextStatus === 'expired') {
+        } else if (
+          nextStatus === 'expired' ||
+          nextStatus === 'paid_pending_review'
+        ) {
           settledRef.current = true
-          setStatus('expired')
+          setStatus(nextStatus)
         } else if (nextStatus === 'failed' || nextStatus === 'refunded') {
           // The gateway rejected or closed the payment. Stop polling and tell
           // the user, instead of leaving the dialog on the QR code forever.
           settledRef.current = true
           setStatus('failed')
-        } else if (manual) {
+        } else if (action !== 'poll') {
           toast.info(t('payment.direct.stillPending'))
         }
-      } catch {
-        if (manual && mountedRef.current) {
-          toast.error(t('payment.direct.queryFailed'))
+      } catch (error) {
+        if (
+          action !== 'poll' &&
+          mountedRef.current &&
+          inFlightRef.current === request
+        ) {
+          handleServerError(error, t('payment.direct.queryFailed'))
         }
       } finally {
-        inFlightRef.current = false
-        if (manual && mountedRef.current) setChecking(false)
+        if (mountedRef.current && inFlightRef.current === request) {
+          inFlightRef.current = null
+          if (action !== 'poll') setChecking(false)
+          if (cancel || settledRef.current) setConfirmCancel(false)
+        }
       }
     },
     [tradeNo, successMessage, t]
@@ -134,28 +158,32 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
 
   useEffect(() => {
     settledRef.current = false
-    inFlightRef.current = false
+    inFlightRef.current = null
+    setConfirmCancel(false)
+    setChecking(false)
     setStatus('pending')
   }, [tradeNo])
 
   useEffect(() => {
     if (!tradeNo || status !== 'pending') return
     if (isResuming) {
-      void pollStatus(false)
+      void checkOrder('poll')
     }
     const timer = window.setInterval(() => {
+      // Payment may have completed before the local expiry timer fired.
+      if (inFlightRef.current) return
       if (expiresAtMs > 0 && Date.now() > expiresAtMs + 120_000) {
         settledRef.current = true
         setStatus('expired')
         return
       }
-      void pollStatus(false)
+      void checkOrder('poll')
     }, 3000)
     // The H5 cashier opens in a new tab. Re-check as soon as the user comes
     // back instead of waiting for the next interval.
     const resume = () => {
       if (document.visibilityState === 'visible') {
-        void pollStatus(false)
+        void checkOrder('poll')
       }
     }
     document.addEventListener('visibilitychange', resume)
@@ -165,7 +193,7 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener('focus', resume)
     }
-  }, [tradeNo, status, isResuming, expiresAtMs, pollStatus])
+  }, [tradeNo, status, isResuming, expiresAtMs, checkOrder])
 
   let formattedExpiry: string | null = null
   if (order?.expires_at) {
@@ -198,6 +226,13 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
           <CheckCircle2 className='h-12 w-12 text-emerald-500' />
           <p className='text-base font-medium'>{successMessage}</p>
         </div>
+      )
+    }
+    if (status === 'paid_pending_review') {
+      return (
+        <p className='py-6 text-center text-base font-medium'>
+          {t('Payment received, awaiting review')}
+        </p>
       )
     }
     if (status === 'expired') {
@@ -293,18 +328,28 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
           ? t('payment.direct.alipayPayTitle')
           : t('payment.direct.wxpayPayTitle')
       }
-      description={dialogDescription}
+      description={status === 'pending' ? dialogDescription : undefined}
       contentClassName='max-sm:w-[calc(100vw-1.5rem)] sm:max-w-md'
       titleClassName='text-lg font-semibold'
       contentHeight='auto'
       bodyClassName='space-y-4'
       footer={
         <div className='flex w-full flex-wrap items-center justify-end gap-2'>
+          {isSubscription && status === 'pending' && (
+            <Button
+              type='button'
+              variant='destructive'
+              disabled={checking}
+              onClick={() => setConfirmCancel(true)}
+            >
+              {t('Cancel Order')}
+            </Button>
+          )}
           {status === 'pending' && (
             <Button
               type='button'
               variant='outline'
-              onClick={() => void pollStatus(true)}
+              onClick={() => void checkOrder('manual')}
               disabled={checking}
             >
               {checking ? (
@@ -346,6 +391,20 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
           </div>
         </div>
       ) : null}
+      {isSubscription && status === 'pending' && (
+        <ConfirmDialog
+          open={confirmCancel}
+          onOpenChange={(open) => !checking && setConfirmCancel(open)}
+          title={t('Cancel Order')}
+          desc={t('Cancel unpaid subscription order {{order}}?', {
+            order: tradeNo,
+          })}
+          confirmText={t('Confirm')}
+          destructive
+          isLoading={checking}
+          handleConfirm={() => void checkOrder('cancel')}
+        />
+      )}
     </Dialog>
   )
 }

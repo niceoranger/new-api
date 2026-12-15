@@ -15,7 +15,25 @@ import (
 // ---- Shared types ----
 
 type SubscriptionPlanDTO struct {
-	Plan model.SubscriptionPlan `json:"plan"`
+	Plan        model.SubscriptionPlan `json:"plan"`
+	BalanceCost int                    `json:"balance_cost"`
+}
+
+func subscriptionPlanDTOs(plans []model.SubscriptionPlan) []SubscriptionPlanDTO {
+	result := make([]SubscriptionPlanDTO, 0, len(plans))
+	for _, p := range plans {
+		p.NormalizeDefaults()
+		// A zero quote on a paid plan leaves gateway payments available
+		// when balance conversion is disabled or misconfigured.
+		item := SubscriptionPlanDTO{Plan: p}
+		if *p.AllowBalancePay {
+			if cost, err := p.BalanceCost(); err == nil {
+				item.BalanceCost = cost
+			}
+		}
+		result = append(result, item)
+	}
+	return result
 }
 
 type BillingPreferenceRequest struct {
@@ -39,14 +57,7 @@ func GetSubscriptionPlans(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	result := make([]SubscriptionPlanDTO, 0, len(plans))
-	for _, p := range plans {
-		p.NormalizeDefaults()
-		result = append(result, SubscriptionPlanDTO{
-			Plan: p,
-		})
-	}
-	common.ApiSuccess(c, result)
+	common.ApiSuccess(c, subscriptionPlanDTOs(plans))
 }
 
 func GetSubscriptionSelf(c *gin.Context) {
@@ -123,14 +134,7 @@ func AdminListSubscriptionPlans(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	result := make([]SubscriptionPlanDTO, 0, len(plans))
-	for _, p := range plans {
-		p.NormalizeDefaults()
-		result = append(result, SubscriptionPlanDTO{
-			Plan: p,
-		})
-	}
-	common.ApiSuccess(c, result)
+	common.ApiSuccess(c, subscriptionPlanDTOs(plans))
 }
 
 type AdminUpsertSubscriptionPlanRequest struct {

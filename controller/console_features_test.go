@@ -737,3 +737,52 @@ func TestSecurityBatch2Hardening(t *testing.T) {
 	assert.Contains(t, wSec.Header().Get("Content-Security-Policy"), "default-src 'self'")
 	assert.Contains(t, wSec.Header().Get("Content-Security-Policy"), "object-src 'none'")
 }
+
+func TestLegacySupportTicketPaginationAndReadProgress(t *testing.T) {
+	user, _, admin, cleanup := setupConsoleFeaturesTestEnv(t)
+	defer cleanup()
+	ticket := &model.SupportTicket{UserId: user.Id, Title: "History"}
+	require.NoError(t, model.CreateSupportTicket(ticket, "first"))
+	last := time.Now().Unix() - 30
+	replies := make([]model.SupportTicketMessage, model.MaxMessagesPerTicket)
+	for i := range replies {
+		replies[i] = model.SupportTicketMessage{TicketId: ticket.Id, UserId: admin.Id, IsAdmin: true, Content: strconv.Itoa(i + 2), CreatedAt: last}
+	}
+	require.NoError(t, model.DB.CreateInBatches(&replies, 50).Error)
+	require.NoError(t, model.DB.Model(ticket).Updates(map[string]any{"last_reply_by_admin": true, "last_reply_at": last}).Error)
+	id := strconv.Itoa(ticket.Id)
+	read := func(query string) ([]model.SupportTicketMessage, bool) {
+		w := doJSONRequest(t, GetSupportTicket, http.MethodGet, "/api/user/ticket/"+id+query, user, gin.Params{{Key: "id", Value: id}}, nil)
+		var resp struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Messages []model.SupportTicketMessage `json:"messages"`
+				HasMore  bool                         `json:"has_more"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &resp))
+		require.True(t, resp.Success)
+		return resp.Data.Messages, resp.Data.HasMore
+	}
+	older, more := read("?offset=0&limit=1")
+	require.Len(t, older, 1)
+	assert.Equal(t, "first", older[0].Content)
+	assert.True(t, more)
+	stored, err := model.GetSupportTicket(ticket.Id)
+	require.NoError(t, err)
+	assert.Zero(t, stored.UserLastReadAt)
+	latest, more := read("")
+	require.Len(t, latest, model.MaxMessagesPerTicket)
+	assert.True(t, more)
+	assert.Equal(t, "2", latest[0].Content)
+	assert.Equal(t, "201", latest[len(latest)-1].Content)
+	stored, err = model.GetSupportTicket(ticket.Id)
+	require.NoError(t, err)
+	assert.Equal(t, last, stored.UserLastReadAt)
+	history, more := read("?before_id=" + strconv.Itoa(latest[0].Id))
+	assert.False(t, more)
+	assert.Equal(t, older, history)
+	stored, err = model.GetSupportTicket(ticket.Id)
+	require.NoError(t, err)
+	assert.Equal(t, last, stored.UserLastReadAt)
+}

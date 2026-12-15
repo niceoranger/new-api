@@ -225,21 +225,63 @@ func TestSubscriptionStackedGroupDowngradeAndOrderLifecycle(t *testing.T) {
 	require.NoError(t, DB.First(&reloaded, user.Id).Error)
 	assert.Equal(t, "vip", reloaded.Group, "expiring SVIP while VIP stays active must downgrade group to vip, not keep svip")
 
-	// User can cancel their own pending direct-pay subscription order.
+	// A direct-pay order remains reserved until its gateway confirms closure.
 	pendingOrder := &SubscriptionOrder{UserId: user.Id, PlanId: vipPlan.Id, Money: 20, TradeNo: "SUBCANCEL1", PaymentMethod: "alipay_direct", PaymentProvider: PaymentProviderAlipay, Status: common.TopUpStatusPending, CreateTime: now}
 	require.NoError(t, DB.Create(pendingOrder).Error)
-	require.NoError(t, CancelUserPendingSubscriptionOrder("SUBCANCEL1", user.Id))
-	var cancelledReloaded SubscriptionOrder
-	require.NoError(t, DB.Where("trade_no = ?", "SUBCANCEL1").First(&cancelledReloaded).Error)
-	assert.Equal(t, common.TopUpStatusExpired, cancelledReloaded.Status)
 
 	// Stale non-direct-pay pending subscription orders are expired by sweeper.
 	staleOrder := &SubscriptionOrder{UserId: user.Id, PlanId: vipPlan.Id, Money: 20, TradeNo: "SUBSTALE1", PaymentMethod: "stripe", PaymentProvider: PaymentProviderStripe, Status: common.TopUpStatusPending, CreateTime: now - 7200}
 	require.NoError(t, DB.Create(staleOrder).Error)
-	staleCount, err := ExpireStaleNonDirectPaySubscriptionOrders(now - 3600)
+	staleCount, err := ExpireStaleNonDirectPaySubscriptionOrders(now)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), staleCount)
+	assert.Equal(t, common.TopUpStatusPending, GetSubscriptionOrderByTradeNo(pendingOrder.TradeNo).Status)
 	var staleReloaded SubscriptionOrder
 	require.NoError(t, DB.Where("trade_no = ?", "SUBSTALE1").First(&staleReloaded).Error)
 	assert.Equal(t, common.TopUpStatusExpired, staleReloaded.Status)
+}
+
+func TestSubscriptionKeepsGroupWhileStillSupported(t *testing.T) {
+	truncateTables(t)
+	user := &User{Username: "active_group_owner", Group: "svip", AffCode: "group1", Status: common.UserStatusEnabled}
+	require.NoError(t, DB.Create(user).Error)
+	now := GetDBTimestamp()
+	for i, row := range []struct {
+		group    string
+		duration int64
+	}{
+		{"vip", 31536000}, {"svip", 2592000}, {"", -60}, {"pro", 3600},
+	} {
+		seedSubscriptionResetSub(t, &UserSubscription{Id: 9801 + i, UserId: user.Id, PlanId: 9901 + i, StartTime: now - 86400, EndTime: now + row.duration, Status: "active", UpgradeGroup: row.group})
+	}
+	expired, err := ExpireDueSubscriptions(100)
+	require.NoError(t, err)
+	require.Equal(t, 1, expired)
+	require.NoError(t, DB.First(user, user.Id).Error)
+	assert.Equal(t, "svip", user.Group)
+	_, err = AdminInvalidateUserSubscription(9804)
+	require.NoError(t, err)
+	require.NoError(t, DB.First(user, user.Id).Error)
+	assert.Equal(t, "svip", user.Group)
+	_, err = AdminInvalidateUserSubscription(9802)
+	require.NoError(t, err)
+	require.NoError(t, DB.First(user, user.Id).Error)
+	assert.Equal(t, "vip", user.Group)
+}
+
+func TestStackedSubscriptionExpiryRestoresOriginalGroup(t *testing.T) {
+	for _, previousStatus := range []string{"active", "expired", "cancelled"} {
+		t.Run(previousStatus, func(t *testing.T) {
+			truncateTables(t)
+			user := &User{Username: "stacked_expiry", Group: "svip", AffCode: "group2", Status: common.UserStatusEnabled}
+			require.NoError(t, DB.Create(user).Error)
+			now := GetDBTimestamp()
+			seedSubscriptionResetSub(t, &UserSubscription{UserId: user.Id, PlanId: 1, StartTime: now - 7200, EndTime: now - 30, Status: previousStatus, UpgradeGroup: "vip", PrevUserGroup: "default"})
+			seedSubscriptionResetSub(t, &UserSubscription{UserId: user.Id, PlanId: 2, StartTime: now - 3600, EndTime: now - 60, Status: "active", UpgradeGroup: "svip", PrevUserGroup: "vip"})
+			_, err := ExpireDueSubscriptions(100)
+			require.NoError(t, err)
+			require.NoError(t, DB.First(user, user.Id).Error)
+			assert.Equal(t, "default", user.Group)
+		})
+	}
 }

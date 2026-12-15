@@ -225,7 +225,7 @@ describe('AuthenticatedLayout', () => {
     const controls = [
       header.getByRole('button', { name: 'Toggle theme' }),
       header.getByRole('button', { name: 'Notifications' }),
-      header.getByRole('button', { name: 'Docs' }),
+      header.getByRole('button', { name: 'Tutorials' }),
       header.getByRole('button', { name: /Change language/ }),
       header.getByRole('link', { name: 'Balance' }),
       header.getByRole('button', { name: /console-user/ }),
@@ -253,7 +253,7 @@ describe('AuthenticatedLayout', () => {
     await renderConsole()
 
     expect(
-      consoleHeader().getByRole('button', { name: 'Docs' })
+      consoleHeader().getByRole('button', { name: 'Tutorials' })
     ).toHaveAttribute('href', '/docs')
   })
 
@@ -264,7 +264,7 @@ describe('AuthenticatedLayout', () => {
     // The site status, and with it the docs link, arrives after the first
     // render and turns the entry into an external link.
     await waitFor(() => {
-      const docs = consoleHeader().getByRole('button', { name: 'Docs' })
+      const docs = consoleHeader().getByRole('button', { name: 'Tutorials' })
       expect(docs).toHaveAttribute('href', 'https://docs.example.com/guide')
       expect(docs).toHaveAttribute('target', '_blank')
       expect(docs).toHaveAttribute('rel', 'noopener noreferrer')
@@ -276,7 +276,9 @@ describe('AuthenticatedLayout', () => {
     await renderConsole()
 
     await waitFor(() =>
-      expect(consoleHeader().queryByRole('button', { name: 'Docs' })).toBeNull()
+      expect(
+        consoleHeader().queryByRole('button', { name: 'Tutorials' })
+      ).toBeNull()
     )
   })
 

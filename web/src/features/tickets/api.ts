@@ -74,12 +74,18 @@ export async function getTickets(
   return body.data ?? { items: [], total: 0 }
 }
 
-export async function getTicketDetail(ticketId: number) {
+export async function getTicketDetail(ticketId: number, beforeId?: number) {
   const res = await api.get<{
     success: boolean
     message?: string
-    data?: { ticket: SupportTicket; messages: SupportTicketMessage[] }
-  }>(`/api/user/ticket/${ticketId}`)
+    data?: {
+      ticket: SupportTicket
+      messages: SupportTicketMessage[]
+      has_more: boolean
+    }
+  }>(`/api/user/ticket/${ticketId}`, {
+    params: beforeId ? { before_id: beforeId } : undefined,
+  })
   const body = requireServerSuccess(res.data)
   return body.data
 }

@@ -515,8 +515,13 @@ func (alipayDirectGateway) closeOrder(ctx context.Context, tradeNo string) error
 	if err == nil {
 		return nil
 	}
-	if bizErr, ok := alipay.IsBizError(err); ok && (bizErr.SubCode == alipayBizTradeClosed || bizErr.SubCode == alipayBizTradeNotExist) {
-		return nil
+	if bizErr, ok := alipay.IsBizError(err); ok {
+		switch bizErr.SubCode {
+		case alipayBizTradeClosed:
+			return nil
+		case alipayBizTradeNotExist:
+			return errDirectPayOrderNotCreated
+		}
 	}
 	return err
 }

@@ -156,19 +156,26 @@ func GetSupportTicket(c *gin.Context) {
 			return
 		}
 	}
-	offset, _ := strconv.Atoi(c.Query("offset"))
+	var offset *int
+	if raw, ok := c.GetQuery("offset"); ok {
+		value, _ := strconv.Atoi(raw)
+		offset = &value
+	}
+	beforeID, _ := strconv.Atoi(c.Query("before_id"))
 	limit, _ := strconv.Atoi(c.Query("limit"))
-	messages, err := model.ListSupportTicketMessagesPaginated(ticketId, offset, limit)
+	messages, hasMore, err := model.ListSupportTicketMessagePage(ticketId, beforeID, offset, limit)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	// Only reading another user's ticket is an operator read. An operator
 	// reading their own ticket must clear the user unread marker instead.
-	if err := model.MarkSupportTicketRead(ticketId, userId, ticket.UserId != userId); err != nil {
-		common.SysLog(common.LogText("failed to mark ticket %d as read: %s", ticketId, err.Error()))
+	if len(messages) > 0 && beforeID == 0 && (offset == nil || !hasMore) {
+		if err := model.MarkSupportTicketRead(messages[len(messages)-1], userId, ticket.UserId != userId); err != nil {
+			common.SysLog(common.LogText("failed to mark ticket %d as read: %s", ticketId, err.Error()))
+		}
 	}
-	common.ApiSuccess(c, gin.H{"ticket": ticket, "messages": messages})
+	common.ApiSuccess(c, gin.H{"ticket": ticket, "messages": messages, "has_more": hasMore})
 }
 
 // ReplySupportTicket appends a user reply.

@@ -466,3 +466,34 @@ func TestCnyPricedTopUpDatabaseMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestCnyBalanceQuoteMatchesTopUpAndPurchase(t *testing.T) {
+	user := setupCnyEpayTopUpTest(t)
+	origRate := operation_setting.USDExchangeRate
+	t.Cleanup(func() { operation_setting.USDExchangeRate = origRate })
+	operation_setting.Price, operation_setting.USDExchangeRate = 7.3, 7.3
+	require.NoError(t, model.DB.AutoMigrate(&model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.UserSubscription{}))
+	plan := &model.SubscriptionPlan{Id: 76543, Title: "CNY", Currency: "CNY", PriceAmount: 99, DurationUnit: model.SubscriptionDurationMonth, DurationValue: 1, TotalAmount: 1000, Enabled: true}
+	require.NoError(t, model.DB.Create(plan).Error)
+	t.Cleanup(func() { model.InvalidateSubscriptionPlanCache(plan.Id) })
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/subscription/plans", nil)
+	c.Set("id", user.Id)
+	quote, ok := quoteCnyTopUp(c, decimal.NewFromInt(99), 1)
+	require.True(t, ok)
+	require.Equal(t, 6_780_821, quote.exactQuota)
+	GetSubscriptionPlans(c)
+	var resp struct {
+		Data []struct {
+			BalanceCost int `json:"balance_cost"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.Data, 1)
+	assert.Equal(t, quote.exactQuota, resp.Data[0].BalanceCost)
+	require.NoError(t, model.DB.Model(user).Update("quota", quote.exactQuota).Error)
+	require.NoError(t, model.PurchaseSubscriptionWithBalance(user.Id, plan.Id))
+	require.NoError(t, model.DB.First(user, user.Id).Error)
+	assert.Zero(t, user.Quota)
+}

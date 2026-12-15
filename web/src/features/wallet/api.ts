@@ -213,11 +213,21 @@ export async function requestDirectPayPayment(
 export async function getDirectPayOrderStatus(
   tradeNo: string
 ): Promise<DirectPayOrderStatusResponse> {
+  const scope = tradeNo.startsWith('SUBUSR') ? 'subscription' : 'user'
   const res = await api.get(
-    `/api/user/direct-pay/order/${encodeURIComponent(tradeNo)}`,
+    `/api/${scope}/direct-pay/order/${encodeURIComponent(tradeNo)}`,
     {
       skipBusinessError: true,
     } as Record<string, unknown>
+  )
+  return res.data
+}
+
+export async function cancelSubscriptionDirectPayOrder(
+  tradeNo: string
+): Promise<DirectPayOrderStatusResponse> {
+  const res = await api.post(
+    `/api/subscription/direct-pay/order/${encodeURIComponent(tradeNo)}/cancel`
   )
   return res.data
 }

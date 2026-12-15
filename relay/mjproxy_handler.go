@@ -258,7 +258,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		info,
 		midjourneyTask,
 		priceData.Quota,
-		mjResp.StatusCode == http.StatusOK && midjResponse.Code == 1,
+		accepted && midjResponse.Code == 1 && midjourneyTask.MjId != "",
 	)
 	if billingErr != nil {
 		common.SysLog(common.LogText("error consuming Midjourney quota: %s", billingErr.Error()))
@@ -631,17 +631,20 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		midjourneyTask.Progress = "100%"
 		midjourneyTask.Status = "SUCCESS"
 	}
-	shouldCharge := consumeQuota && midjResponseWithStatus.StatusCode == http.StatusOK && priceData.Quota > 0
+	shouldCharge := consumeQuota && accepted && midjourneyTask.MjId != "" && priceData.Quota > 0
 	var billingPrepared bool
 	var billingErr error
 	if mjPreConsumed {
 		if shouldCharge {
 			midjourneyTask.Quota = priceData.Quota
+			midjourneyTask.BillingSource = relayInfo.BillingSource
+			midjourneyTask.SubscriptionId = relayInfo.SubscriptionId
 			midjourneyTask.BillingChannelId = midjourneyTask.ChannelId
 			if relayInfo.ChannelMeta != nil && relayInfo.ChannelId > 0 {
 				midjourneyTask.BillingChannelId = relayInfo.ChannelId
 			}
-			if !relayInfo.TokenUnlimited {
+			// Unlimited tokens still record usage. Only playground requests skip it.
+			if !relayInfo.IsPlayground {
 				midjourneyTask.TokenId = relayInfo.TokenId
 			}
 			billingPrepared = true

@@ -2,8 +2,10 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,12 +13,16 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/glebarez/sqlite"
+	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestRefundTopUpClawsBackQuotaAndIsIdempotent(t *testing.T) {
@@ -591,6 +597,46 @@ func TestSelfDeleteTombstonePreventsReRegisterBonusFarming(t *testing.T) {
 	assert.True(t, eligible)
 }
 
+// This matrix deliberately removes columns to simulate a legacy schema.
+// Never run migrations on the database named in the caller's DSN.
+func commercialMatrixDatabase(t *testing.T, engine common.DatabaseType, dsn string, driver gorm.Dialector) *gorm.DB {
+	t.Helper()
+	open := func(driver gorm.Dialector) *gorm.DB {
+		db, err := gorm.Open(driver, &gorm.Config{})
+		require.NoError(t, err)
+		conn, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, conn.Close()) })
+		return db
+	}
+	admin := open(driver)
+	if engine == common.DatabaseTypeSQLite {
+		conn, err := admin.DB()
+		require.NoError(t, err)
+		conn.SetMaxOpenConns(1)
+		return admin
+	}
+	name := fmt.Sprintf("commercial_test_%d", time.Now().UnixNano())
+	table := clause.Table{Name: name}
+	require.NoError(t, admin.Exec("CREATE DATABASE ?", table).Error)
+	t.Cleanup(func() { assert.NoError(t, admin.Exec("DROP DATABASE ?", table).Error) })
+	if engine == common.DatabaseTypeMySQL {
+		cfg, err := mysqldriver.ParseDSN(dsn)
+		require.NoError(t, err)
+		cfg.DBName = name
+		driver = mysql.Open(cfg.FormatDSN())
+	} else {
+		cfg, err := pgx.ParseConfig(dsn)
+		require.NoError(t, err)
+		cfg.Database = name
+		cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+		driver = postgres.New(postgres.Config{Conn: stdlib.OpenDB(*cfg)})
+	}
+	db := open(driver)
+	require.Equal(t, name, db.Migrator().CurrentDatabase())
+	return db
+}
+
 func TestCommercialHardeningDatabaseMatrix(t *testing.T) {
 	dialects := []struct {
 		name      common.DatabaseType
@@ -607,7 +653,7 @@ func TestCommercialHardeningDatabaseMatrix(t *testing.T) {
 	models := []any{
 		&User{}, &DeletedIdentityHash{}, &TopUp{}, &TopUpRefund{}, &InvoiceRequest{},
 		&SubscriptionPlan{}, &SubscriptionOrder{}, &UserSubscription{},
-		&SupportTicket{}, &SupportTicketMessage{},
+		&SupportTicket{}, &SupportTicketMessage{}, &Checkin{}, &Midjourney{},
 		&Channel{}, &Ability{}, &TwoFA{}, &CustomOAuthProvider{},
 		&UserAccessToken{}, &UserSession{}, &Token{}, &Log{},
 	}
@@ -621,11 +667,7 @@ func TestCommercialHardeningDatabaseMatrix(t *testing.T) {
 					t.Skip(d.env + " is not configured")
 				}
 			}
-			db, err := gorm.Open(d.dialector(dsn), &gorm.Config{})
-			require.NoError(t, err)
-			sqlDB, err := db.DB()
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = sqlDB.Close() })
+			db := commercialMatrixDatabase(t, d.name, dsn, d.dialector(dsn))
 
 			prevDB, prevLogDB := DB, LOG_DB
 			prevMain, prevLog := common.MainDatabaseType(), common.LogDatabaseType()
@@ -679,6 +721,173 @@ func TestCommercialHardeningDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, 500000, afterUpgrade.Quota)
 				assert.False(t, afterUpgrade.PromoIneligible)
 			}
+
+			t.Run("zero_reward_and_ticket_cap", func(t *testing.T) {
+				checkin := operation_setting.GetCheckinSetting()
+				prev := *checkin
+				t.Cleanup(func() { *checkin = prev })
+				*checkin = operation_setting.CheckinSetting{Enabled: true, MinQuota: 0, MaxQuota: 0}
+				record, err := UserCheckin(legacyUser.Id)
+				require.NoError(t, err)
+				assert.Zero(t, record.QuotaAwarded)
+				_, err = UserCheckin(legacyUser.Id)
+				require.ErrorContains(t, err, "Already checked in today")
+				var u User
+				require.NoError(t, db.First(&u, legacyUser.Id).Error)
+				assert.Equal(t, legacyUser.Quota, u.Quota)
+
+				submit := func() error { return CreateSupportTicket(&SupportTicket{UserId: u.Id, Title: "Example"}, "question") }
+				for range MaxOpenTicketsPerUser - 1 {
+					require.NoError(t, submit())
+				}
+				start := make(chan struct{})
+				var results [2]error
+				var wg sync.WaitGroup
+				for i := range results {
+					wg.Go(func() { <-start; results[i] = submit() })
+				}
+				close(start)
+				wg.Wait()
+				if results[0] != nil {
+					results[0], results[1] = results[1], results[0]
+				}
+				require.NoError(t, results[0])
+				require.ErrorContains(t, results[1], "Too many open support tickets")
+				var tickets []SupportTicket
+				require.NoError(t, db.Where("user_id = ?", u.Id).Find(&tickets).Error)
+				require.Len(t, tickets, MaxOpenTicketsPerUser)
+				msgs, _, err := ListSupportTicketMessagePage(tickets[0].Id, 0, nil, 1)
+				require.NoError(t, err)
+				require.Len(t, msgs, 1)
+				require.NoError(t, MarkSupportTicketRead(msgs[0], u.Id, true))
+				var ticket SupportTicket
+				require.NoError(t, db.First(&ticket, tickets[0].Id).Error)
+				assert.Equal(t, msgs[0].CreatedAt, ticket.AdminLastReadAt)
+			})
+
+			t.Run("currency_snapshot", func(t *testing.T) {
+				require.NoError(t, PurgeSubscriptionPlanCache())
+				t.Cleanup(func() { require.NoError(t, PurgeSubscriptionPlanCache()) })
+				plan := &SubscriptionPlan{MaxPurchasePerUser: 1, Title: "CNY", Currency: "CNY", PriceAmount: 99, DurationUnit: SubscriptionDurationMonth, DurationValue: 1, TotalAmount: 1000, Enabled: true}
+				require.NoError(t, db.Create(plan).Error)
+				order := &SubscriptionOrder{UserId: legacyUser.Id, PlanId: plan.Id, Money: 99, Currency: "CNY", TradeNo: "matrix-stripe", PaymentProvider: PaymentProviderStripe, PaymentMethod: PaymentMethodStripe, Status: common.TopUpStatusPending}
+				require.NoError(t, order.Insert())
+				require.NoError(t, db.Model(plan).Update("currency", "USD").Error)
+				require.NoError(t, PurgeSubscriptionPlanCache())
+				require.NoError(t, CompleteSubscriptionOrder(order.TradeNo, "", PaymentProviderStripe, ""))
+				var mirror TopUp
+				require.NoError(t, db.Where("trade_no = ?", order.TradeNo).First(&mirror).Error)
+				assert.Equal(t, "CNY", mirror.Currency)
+				assert.Equal(t, 99.0, mirror.Money)
+
+				late := *order
+				late.Id, late.TradeNo, late.Status = 0, "late-payment", common.TopUpStatusExpired
+				require.NoError(t, db.Create(&late).Error)
+				require.NoError(t, CompleteSubscriptionOrder(late.TradeNo, "receipt", PaymentProviderStripe, ""))
+				require.Equal(t, SubscriptionOrderPaidPendingReview, GetSubscriptionOrderByTradeNo(late.TradeNo).Status)
+				for range 2 {
+					require.NoError(t, ApprovePaidSubscriptionOrder(late.TradeNo))
+				}
+				var fulfilled int64
+				require.NoError(t, db.Model(&UserSubscription{}).Where("order_trade_no = ?", late.TradeNo).Count(&fulfilled).Error)
+				assert.EqualValues(t, 1, fulfilled)
+				assert.Equal(t, "receipt", GetSubscriptionOrderByTradeNo(late.TradeNo).ProviderPayload)
+			})
+
+			t.Run("legacy_currency", func(t *testing.T) {
+				plan := &SubscriptionPlan{Title: "Legacy", Currency: "CNY", PriceAmount: 99}
+				require.NoError(t, db.Create(plan).Error)
+				orders := []SubscriptionOrder{
+					{UserId: legacyUser.Id, PlanId: plan.Id, Money: 99, TradeNo: "legacy-stripe", PaymentProvider: PaymentProviderStripe, Status: common.TopUpStatusPending},
+					{UserId: legacyUser.Id, PlanId: plan.Id, Money: 99, TradeNo: "legacy-creem", PaymentProvider: PaymentProviderCreem, Status: common.TopUpStatusExpired},
+					{UserId: legacyUser.Id, Money: 99, TradeNo: "missing-plan", PaymentProvider: PaymentProviderStripe, Status: common.TopUpStatusExpired},
+					{UserId: legacyUser.Id, PlanId: plan.Id, Money: 99, TradeNo: "snapshot-usd", PaymentProvider: PaymentProviderStripe, Status: common.TopUpStatusPending, Currency: "USD"},
+				}
+				require.NoError(t, db.Create(&orders).Error)
+				for _, tc := range []struct {
+					status   string
+					page     int
+					tradeNo  string
+					currency string
+				}{
+					{common.TopUpStatusPending, 1, "snapshot-usd", "USD"},
+					{common.TopUpStatusPending, 2, "legacy-stripe", "CNY"},
+					{common.TopUpStatusExpired, 1, "missing-plan", "USD"},
+					{common.TopUpStatusExpired, 2, "legacy-creem", "CNY"},
+				} {
+					list, total, err := ListSubscriptionOrders(&common.PageInfo{Page: tc.page, PageSize: 1}, tc.status, "")
+					require.NoError(t, err)
+					assert.EqualValues(t, 2, total)
+					require.Len(t, list, 1)
+					assert.Equal(t, tc.tradeNo, list[0].TradeNo)
+					assert.Equal(t, tc.currency, list[0].Currency)
+				}
+				assert.Empty(t, GetSubscriptionOrderByTradeNo("legacy-stripe").Currency)
+
+				refund, err := ApplyGatewaySubscriptionRefund("legacy-creem", PaymentProviderCreem, "early-refund", decimal.NewFromInt(99), false, "refund")
+				require.NoError(t, err)
+				assert.Equal(t, "CNY", refund.Currency)
+
+				// A partial refund can be the first record of the payment currency.
+				require.NoError(t, db.Create(&SubscriptionOrder{UserId: legacyUser.Id, PlanId: plan.Id, Money: 99, TradeNo: "no-mirror", PaymentProvider: PaymentProviderCreem, Status: common.TopUpStatusSuccess}).Error)
+				refund, err = ApplyGatewaySubscriptionRefund("no-mirror", PaymentProviderCreem, "no-mirror-refund", decimal.NewFromInt(9), false, "refund")
+				require.NoError(t, err)
+				require.True(t, refund.Applied)
+				assert.False(t, refund.FullRefund)
+				assert.Equal(t, "CNY", refund.Currency)
+
+				// A pre-upgrade payment recorded its currency only in the invoice ledger.
+				page := &common.PageInfo{Page: 1, PageSize: 1}
+				_, previousPaid, err := ListSubscriptionOrders(page, common.TopUpStatusSuccess, PaymentProviderStripe)
+				require.NoError(t, err)
+				require.NoError(t, db.Model(&orders[0]).Update("status", common.TopUpStatusSuccess).Error)
+				require.NoError(t, db.Create(&TopUp{UserId: legacyUser.Id, TradeNo: "legacy-stripe", Money: 99, Currency: "CNY", PaymentProvider: PaymentProviderStripe, Status: common.TopUpStatusSuccess}).Error)
+				require.NoError(t, db.Model(plan).Update("currency", "USD").Error)
+				refund, err = ApplyGatewaySubscriptionRefund("no-mirror", PaymentProviderCreem, "no-mirror-refund", decimal.NewFromInt(9), false, "refund")
+				require.NoError(t, err)
+				assert.True(t, refund.AlreadyRefunded)
+				assert.Equal(t, "CNY", refund.Currency)
+				list, total, err := ListSubscriptionOrders(page, common.TopUpStatusSuccess, PaymentProviderStripe)
+				require.NoError(t, err)
+				assert.Equal(t, previousPaid+1, total)
+				require.Len(t, list, 1)
+				assert.Equal(t, "legacy-stripe", list[0].TradeNo)
+				assert.Equal(t, "CNY", list[0].Currency)
+				refund, err = ApplyGatewaySubscriptionRefund("legacy-creem", PaymentProviderCreem, "early-refund", decimal.NewFromInt(99), false, "refund")
+				require.NoError(t, err)
+				assert.True(t, refund.AlreadyRefunded)
+				assert.Equal(t, "CNY", refund.Currency)
+				for i := range 2 {
+					refund, err = ApplyGatewaySubscriptionRefund("legacy-stripe", PaymentProviderStripe, "partial-refund", decimal.NewFromInt(9), false, "refund")
+					require.NoError(t, err)
+					assert.Equal(t, i == 1, refund.AlreadyRefunded)
+					assert.Equal(t, "CNY", refund.Currency)
+				}
+				assert.Empty(t, GetSubscriptionOrderByTradeNo("legacy-stripe").Currency)
+			})
+
+			t.Run("group_expiry", func(t *testing.T) {
+				u := &User{Username: "matrix_groups", Group: "svip", AffCode: "group1", Status: common.UserStatusEnabled}
+				require.NoError(t, db.Create(u).Error)
+				now := GetDBTimestamp()
+				subs := []UserSubscription{
+					{UserId: u.Id, PlanId: 1, StartTime: now - 7200, EndTime: now + 3600, Status: "active", UpgradeGroup: "vip", PrevUserGroup: "default"},
+					{UserId: u.Id, PlanId: 2, StartTime: now - 3600, EndTime: now + 1800, Status: "active", UpgradeGroup: "svip", PrevUserGroup: "vip"},
+					{UserId: u.Id, PlanId: 3, StartTime: now - 900, EndTime: now - 10, Status: "active", UpgradeGroup: "pro"},
+				}
+				require.NoError(t, db.Create(&subs).Error)
+				count, err := ExpireDueSubscriptions(100)
+				require.NoError(t, err)
+				assert.Equal(t, 1, count)
+				require.NoError(t, db.First(u, u.Id).Error)
+				assert.Equal(t, "svip", u.Group)
+				require.NoError(t, db.Model(&UserSubscription{}).Where("user_id = ?", u.Id).Update("end_time", now-1).Error)
+				count, err = ExpireDueSubscriptions(100)
+				require.NoError(t, err)
+				assert.Equal(t, 2, count)
+				require.NoError(t, db.First(u, u.Id).Error)
+				assert.Equal(t, "default", u.Group)
+			})
 
 			// 3. Soft-deleted user gateway refund + tombstone + VAT special invoice + encrypted channel key.
 			tradeNo := "M3DB-" + common.GetRandomString(10)
