@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -37,21 +37,23 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
-import { createChannel } from '@/features/channels/api'
+import { createChannel, type TaskPluginOption } from '@/features/channels/api'
 import { channelsQueryKeys } from '@/features/channels/lib'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
-  CODEX_POOL_CHANNEL_TYPE,
-  CODEX_POOL_PLUGIN_KEY,
-  codexPoolQueryKeys,
+  DEFAULT_POOL_PLUGIN_KEY,
+  POOL_CHANNEL_TYPE,
+  poolQueryKeys,
 } from '../constants'
 
-const FORM_ID = 'codex-pool-create-form'
+const FORM_ID = 'pool-create-form'
 
 type CreatePoolFormValues = {
+  provider: string
   name: string
   group: string
   models: string
@@ -59,6 +61,7 @@ type CreatePoolFormValues = {
 
 function getCreatePoolSchema(t: TFunction) {
   return z.object({
+    provider: z.string().trim().min(1, t('Select a provider')),
     name: z.string().trim().min(1, t('Name is required')),
     group: z.string().trim().min(1, t('Group is required')),
     models: z.string().trim().min(1, t('Models are required')),
@@ -68,37 +71,63 @@ function getCreatePoolSchema(t: TFunction) {
 type CreatePoolDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  providers: TaskPluginOption[]
 }
 
 export function CreatePoolDialog(props: CreatePoolDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const schema = useMemo(() => getCreatePoolSchema(t), [t])
+  const defaultProvider = useMemo(() => {
+    if (props.providers.some((item) => item.key === DEFAULT_POOL_PLUGIN_KEY)) {
+      return DEFAULT_POOL_PLUGIN_KEY
+    }
+    return props.providers[0]?.key ?? ''
+  }, [props.providers])
   const form = useForm<CreatePoolFormValues>({
     resolver: zodResolver(schema),
-    defaultValues: { name: '', group: 'default', models: '' },
+    defaultValues: {
+      provider: defaultProvider,
+      name: '',
+      group: 'default',
+      models: '',
+    },
   })
+
+  useEffect(() => {
+    if (!props.open) return
+    const current = form.getValues('provider')
+    if (!props.providers.some((item) => item.key === current)) {
+      form.setValue('provider', defaultProvider)
+    }
+  }, [defaultProvider, form, props.open, props.providers])
+
   const mutation = useMutation({
     mutationFn: async (values: CreatePoolFormValues) =>
       requireServerSuccess(
         await createChannel({
           mode: 'single',
           channel: {
-            type: CODEX_POOL_CHANNEL_TYPE,
+            type: POOL_CHANNEL_TYPE,
             name: values.name,
             key: '',
             group: values.group,
             models: values.models,
-            setting: JSON.stringify({ task_plugin_key: CODEX_POOL_PLUGIN_KEY }),
+            setting: JSON.stringify({ task_plugin_key: values.provider }),
           },
         })
       ),
     meta: { errorToast: false },
     onSuccess: () => {
       toast.success(t('Pool channel created'))
-      form.reset()
+      form.reset({
+        provider: defaultProvider,
+        name: '',
+        group: 'default',
+        models: '',
+      })
       props.onOpenChange(false)
-      void queryClient.invalidateQueries({ queryKey: codexPoolQueryKeys.all })
+      void queryClient.invalidateQueries({ queryKey: poolQueryKeys.all })
       void queryClient.invalidateQueries({
         queryKey: channelsQueryKeys.lists(),
       })
@@ -110,9 +139,9 @@ export function CreatePoolDialog(props: CreatePoolDialogProps) {
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
-      title={t('Create Codex pool')}
+      title={t('Create pool')}
       description={t(
-        'Add a pool channel, then sign in the ChatGPT accounts it should rotate between.'
+        'Add a pool channel, then sign in the provider accounts it should rotate between.'
       )}
       contentClassName='sm:max-w-lg'
       footer={
@@ -135,12 +164,38 @@ export function CreatePoolDialog(props: CreatePoolDialogProps) {
         >
           <FormField
             control={form.control}
+            name='provider'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Provider')}</FormLabel>
+                <FormControl>
+                  <NativeSelect
+                    {...field}
+                    value={field.value}
+                    onChange={(event) => field.onChange(event.target.value)}
+                  >
+                    {props.providers.map((provider) => (
+                      <NativeSelectOption
+                        key={provider.key}
+                        value={provider.key}
+                      >
+                        {provider.name || provider.key}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
             name='name'
             render={({ field }) => (
               <FormItem>
                 <FormLabel>{t('Pool name')}</FormLabel>
                 <FormControl>
-                  <Input placeholder={t('Codex pool')} {...field} />
+                  <Input {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -166,7 +221,7 @@ export function CreatePoolDialog(props: CreatePoolDialogProps) {
               <FormItem>
                 <FormLabel>{t('Models')}</FormLabel>
                 <FormControl>
-                  <Input placeholder='gpt-5-codex,gpt-5.1-codex' {...field} />
+                  <Input {...field} />
                 </FormControl>
                 <FormDescription>
                   {t('Models are separated by commas')}

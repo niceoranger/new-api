@@ -402,6 +402,73 @@ func TestCodexProviderPluginRelaysResponses(t *testing.T) {
 	assert.Positive(t, outcome.log.CompletionTokens)
 }
 
+func TestClaudeProviderPluginRelaysMessages(t *testing.T) {
+	harness := newRelayHarness(t)
+	source, err := builtinplugins.Source("claude")
+	require.NoError(t, err)
+	source = strings.Replace(source, `key: "claude"`, `key: "claude-relay"`, 1)
+	registerRelayPlugin(t, source)
+	line, err := jsplugin.Credential{
+		Plugin:    "claude-relay",
+		Data:      json.RawMessage(`{"access_token":"claude-access","refresh_token":"claude-refresh","account_id":"acct-claude","email":"max@example.com"}`),
+		AccountID: "acct-claude",
+		Label:     "max@example.com",
+	}.Line()
+	require.NoError(t, err)
+	harness.install(t, harness.pluginChannel("claude-relay", line))
+	const claudeReply = `{"id":"msg_1","type":"message","role":"assistant","model":"gpt-4o-mini","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":2000}}`
+	harness.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, claudeReply)
+	}
+
+	outcome := harness.post(t, "/v1/messages", `{"model":"gpt-4o-mini","max_tokens":32,"messages":[{"role":"user","content":"hello there"}]}`)
+
+	require.Equal(t, http.StatusOK, outcome.status, outcome.body)
+	requests := harness.upstream.captured()
+	require.Len(t, requests, 1)
+	assert.Equal(t, "/v1/messages", requests[0].URL)
+	assert.Equal(t, "Bearer claude-access", requests[0].Header.Get("Authorization"))
+	assert.Contains(t, requests[0].Header.Get("anthropic-beta"), "oauth-2025-04-20")
+	assert.Equal(t, "2023-06-01", requests[0].Header.Get("anthropic-version"))
+	assert.Equal(t, "cli", requests[0].Header.Get("X-App"))
+	assert.Equal(t, "hello there", gjson.Get(requests[0].Body, "messages.0.content").String())
+	assert.Contains(t, outcome.body, `"text":"hi"`)
+	assert.Positive(t, outcome.log.PromptTokens)
+	assert.Positive(t, outcome.log.CompletionTokens)
+}
+
+func TestCopilotProviderPluginRelaysChatCompletions(t *testing.T) {
+	harness := newRelayHarness(t)
+	source, err := builtinplugins.Source("copilot")
+	require.NoError(t, err)
+	source = strings.Replace(source, `key: "copilot"`, `key: "copilot-relay"`, 1)
+	registerRelayPlugin(t, source)
+	line, err := jsplugin.Credential{
+		Plugin:    "copilot-relay",
+		Data:      json.RawMessage(`{"access_token":"copilot-access","refresh_token":"github-oauth","expires_at":1900000000,"login":"octocat","email":"octo@example.com"}`),
+		AccountID: "octocat",
+		Label:     "octo@example.com",
+	}.Line()
+	require.NoError(t, err)
+	harness.install(t, harness.pluginChannel("copilot-relay", line))
+	harness.upstream.respond = func(w http.ResponseWriter, _ int, request capturedRequest) { writeChat(w, request) }
+
+	outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
+
+	require.Equal(t, http.StatusOK, outcome.status, outcome.body)
+	requests := harness.upstream.captured()
+	require.Len(t, requests, 1)
+	assert.Equal(t, "/chat/completions", requests[0].URL)
+	assert.Equal(t, "Bearer copilot-access", requests[0].Header.Get("Authorization"))
+	assert.Equal(t, "vscode/1.140.0", requests[0].Header.Get("Editor-Version"))
+	assert.Equal(t, "vscode-chat", requests[0].Header.Get("Copilot-Integration-Id"))
+	assert.Equal(t, "conversation-edits", requests[0].Header.Get("Openai-Intent"))
+	assert.Contains(t, outcome.body, `"content":"hi"`)
+	assert.Positive(t, outcome.log.PromptTokens)
+	assert.Positive(t, outcome.log.CompletionTokens)
+}
+
 func TestTaskOnlyPluginChannelStaysOutOfTheRelay(t *testing.T) {
 	harness := newRelayHarness(t)
 	registerRelayPlugin(t, `

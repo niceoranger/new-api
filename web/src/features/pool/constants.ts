@@ -16,14 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-export const CODEX_POOL_CHANNEL_TYPE = 61
-export const CODEX_POOL_PLUGIN_KEY = 'codex'
+export const POOL_CHANNEL_TYPE = 61
+export const DEFAULT_POOL_PLUGIN_KEY = 'codex'
 
-export const codexPoolQueryKeys = {
-  all: ['codex-pool'] as const,
-  channels: () => [...codexPoolQueryKeys.all, 'channels'] as const,
+export const poolQueryKeys = {
+  all: ['account-pool'] as const,
+  channels: () => [...poolQueryKeys.all, 'channels'] as const,
   credentials: (channelId: number) =>
-    [...codexPoolQueryKeys.all, 'channel', channelId, 'credentials'] as const,
+    [...poolQueryKeys.all, 'channel', channelId, 'credentials'] as const,
   keyStatus: (channelId: number) =>
-    [...codexPoolQueryKeys.all, 'channel', channelId, 'key_status'] as const,
+    [...poolQueryKeys.all, 'channel', channelId, 'key_status'] as const,
 }

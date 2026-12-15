@@ -54,7 +54,7 @@ import {
 } from '@/lib/server-error-message'
 
 import { listMultiKeyStatuses } from '../api'
-import { codexPoolQueryKeys } from '../constants'
+import { poolQueryKeys } from '../constants'
 import {
   buildPoolAccounts,
   formatPoolTime,
@@ -104,12 +104,12 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
   const [deletePoolOpen, setDeletePoolOpen] = useState(false)
 
   const credentialsQuery = useQuery({
-    queryKey: codexPoolQueryKeys.credentials(props.channel.id),
+    queryKey: poolQueryKeys.credentials(props.channel.id),
     queryFn: () => getPluginCredentials(props.channel.id),
     meta: { errorToast: false },
   })
   const keyStatusQuery = useQuery({
-    queryKey: codexPoolQueryKeys.keyStatus(props.channel.id),
+    queryKey: poolQueryKeys.keyStatus(props.channel.id),
     queryFn: () => listMultiKeyStatuses(props.channel.id),
     enabled: isMultiKey,
     meta: { errorToast: false },
@@ -128,7 +128,7 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
   )
 
   const invalidate = () => {
-    void queryClient.invalidateQueries({ queryKey: codexPoolQueryKeys.all })
+    void queryClient.invalidateQueries({ queryKey: poolQueryKeys.all })
     void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
     void queryClient.invalidateQueries({
       queryKey: channelsQueryKeys.detail(props.channel.id),
@@ -345,7 +345,9 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
         empty={accounts.length === 0}
         emptyContent={
           <span className='text-muted-foreground text-sm'>
-            {t('No accounts yet. Add an account to sign in a ChatGPT account.')}
+            {t(
+              'No accounts yet. Add an account to sign in with this provider.'
+            )}
           </span>
         }
       />

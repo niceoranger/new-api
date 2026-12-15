@@ -1,0 +1,633 @@
+package plugins_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	builtinplugins "github.com/QuantumNous/new-api/plugins"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func compileBuiltinTestPlugin(t *testing.T, key string, replacements ...string) *jsplugin.LoadedPlugin {
+	t.Helper()
+	source, err := builtinplugins.Source(key)
+	require.NoError(t, err)
+	for index := 0; index+1 < len(replacements); index += 2 {
+		source = strings.ReplaceAll(source, replacements[index], replacements[index+1])
+	}
+	plugin, err := jsplugin.CompilePlugin(source, jsplugin.Options{Key: key})
+	require.NoError(t, err)
+	return plugin
+}
+
+func TestCopilotProviderPluginDeclaresLoginAndBalance(t *testing.T) {
+	source, err := builtinplugins.Source("copilot")
+	require.NoError(t, err)
+	plugin, err := jsplugin.CompilePlugin(source, jsplugin.Options{})
+	require.NoError(t, err)
+
+	assert.True(t, plugin.Meta.HasProviderPart())
+	assert.False(t, plugin.Meta.HasTaskPart())
+	assert.Equal(t, "https://api.githubcopilot.com", plugin.Meta.BaseURL)
+	assert.Contains(t, plugin.Meta.AllowedHosts, "github.com")
+	assert.Contains(t, plugin.Meta.AllowedHosts, "api.github.com")
+	upstreams := map[string]string{}
+	for _, route := range plugin.Meta.Relay {
+		upstreams[route.IncomingPath] = route.UpstreamPath
+	}
+	assert.Equal(t, map[string]string{
+		"/v1/chat/completions": "/chat/completions",
+		"/v1/responses":        "/responses",
+		"/v1/embeddings":       "/embeddings",
+		"/v1/models":           "/models",
+	}, upstreams)
+	for _, hook := range []string{"login", "refresh", "signRequest", "buildBalanceRequest", "parseBalance", "scheduled"} {
+		assert.True(t, plugin.HasProviderHook(hook), hook)
+	}
+}
+
+type copilotTestServers struct {
+	auth *httptest.Server
+	api  *httptest.Server
+
+	mu               sync.Mutex
+	devicePending    int
+	devicePolls      int
+	tokenExchanges   int
+	refreshStatus    int
+	sessionToken     string
+	sessionExpiresAt int64
+	quota            map[string]any
+}
+
+func newCopilotTestServers(t *testing.T) *copilotTestServers {
+	t.Helper()
+	servers := &copilotTestServers{
+		tokenExchanges:   0,
+		refreshStatus:    http.StatusOK,
+		sessionToken:     "copilot-token-1",
+		sessionExpiresAt: 1900000000,
+		quota: map[string]any{
+			"copilot_plan": "pro",
+			"quota_snapshots": map[string]any{
+				"premium_interactions": map[string]any{
+					"entitlement":       300,
+					"quota_remaining":   225,
+					"percent_remaining": 75,
+					"quota_reset_at":    "2026-12-16T00:00:00Z",
+				},
+				"chat": map[string]any{
+					"entitlement":       1000,
+					"remaining":         500,
+					"percent_remaining": 50,
+				},
+			},
+		},
+	}
+	servers.auth = httptest.NewServer(http.HandlerFunc(servers.handleAuth))
+	t.Cleanup(servers.auth.Close)
+	servers.api = httptest.NewServer(http.HandlerFunc(servers.handleAPI))
+	t.Cleanup(servers.api.Close)
+	return servers
+}
+
+func (s *copilotTestServers) handleAuth(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	switch r.URL.Path {
+	case "/login/device/code":
+		if r.Form.Get("client_id") != "Iv1.b507a08c87ecfe98" || r.Form.Get("scope") != "read:user" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		writeTestJSON(w, http.StatusOK, map[string]any{
+			"device_code":      "device-1",
+			"user_code":        "ABCD-EFGH",
+			"verification_uri": s.auth.URL + "/login/device",
+			"expires_in":       900,
+			"interval":         1,
+		})
+	case "/login/oauth/access_token":
+		if r.Form.Get("client_id") != "Iv1.b507a08c87ecfe98" ||
+			r.Form.Get("device_code") != "device-1" ||
+			r.Form.Get("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" {
+			http.Error(w, "bad grant", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		pending := s.devicePending > 0
+		if pending {
+			s.devicePending--
+		}
+		s.devicePolls++
+		s.mu.Unlock()
+		if pending {
+			writeTestJSON(w, http.StatusOK, map[string]any{"error": "authorization_pending"})
+			return
+		}
+		writeTestJSON(w, http.StatusOK, map[string]any{"access_token": "gho-copilot-test", "token_type": "bearer"})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *copilotTestServers) handleAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "token gho-copilot-test" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	switch r.URL.Path {
+	case "/user":
+		writeTestJSON(w, http.StatusOK, map[string]any{"login": "octocat", "email": "octo@example.com"})
+	case "/copilot_internal/v2/token":
+		if r.Header.Get("Editor-Version") == "" || r.Header.Get("Copilot-Integration-Id") != "vscode-chat" {
+			http.Error(w, "missing editor headers", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		status := s.refreshStatus
+		token := s.sessionToken
+		expires := s.sessionExpiresAt
+		s.tokenExchanges++
+		s.mu.Unlock()
+		if status != http.StatusOK {
+			http.Error(w, "failed", status)
+			return
+		}
+		writeTestJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": expires})
+	case "/copilot_internal/user":
+		if r.Header.Get("Copilot-Integration-Id") != "vscode-chat" {
+			http.Error(w, "missing integration id", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		quota := s.quota
+		s.mu.Unlock()
+		writeTestJSON(w, http.StatusOK, quota)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func writeTestJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	encoded, _ := common.Marshal(value)
+	_, _ = w.Write(encoded)
+}
+
+func (s *copilotTestServers) compilePlugin(t *testing.T) *jsplugin.LoadedPlugin {
+	t.Helper()
+	return compileBuiltinTestPlugin(t, "copilot",
+		"https://github.com", s.auth.URL,
+		"https://api.github.com", s.api.URL,
+	)
+}
+
+func TestCopilotProviderPluginLoginRefreshAndSign(t *testing.T) {
+	servers := newCopilotTestServers(t)
+	servers.devicePending = 1
+	plugin := servers.compilePlugin(t)
+	ctx := jsplugin.WithFetcher(context.Background(), codexHTTPFetcher())
+
+	login := jsplugin.LoginContext{State: "state-ignored"}
+	started, err := plugin.CallLogin(ctx, "https://api.githubcopilot.com", login, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, jsplugin.LoginStepDevice, started.Type)
+	assert.Equal(t, "ABCD-EFGH", started.UserCode)
+	assert.Equal(t, servers.auth.URL+"/login/device", started.VerificationURI)
+	assert.Equal(t, 1, started.Interval)
+	assert.Equal(t, 900, started.ExpiresIn)
+	require.NotEmpty(t, started.Session)
+
+	login.Session = started.Session
+	pending, err := plugin.CallLogin(ctx, "https://api.githubcopilot.com", login, nil, map[string]any{"poll": true})
+	require.NoError(t, err)
+	assert.Equal(t, jsplugin.LoginStepPending, pending.Type)
+	assert.Equal(t, 1, pending.Interval)
+
+	done, err := plugin.CallLogin(ctx, "https://api.githubcopilot.com", login, nil, map[string]any{"poll": true})
+	require.NoError(t, err)
+	require.Equal(t, jsplugin.LoginStepDone, done.Type)
+	require.NotNil(t, done.Result)
+	assert.Equal(t, "octocat", done.Result.AccountID)
+	assert.Equal(t, "octo@example.com", done.Result.Label)
+	assert.EqualValues(t, 1900000000, done.Result.ExpiresAt)
+	var credential map[string]any
+	require.NoError(t, common.Unmarshal(done.Result.Credential, &credential))
+	assert.Equal(t, "copilot-token-1", credential["access_token"])
+	assert.Equal(t, "gho-copilot-test", credential["refresh_token"])
+	assert.Equal(t, "octocat", credential["login"])
+	assert.Equal(t, "octo@example.com", credential["email"])
+	assert.Equal(t, "pro", credential["plan"])
+	assert.EqualValues(t, 1900000000, credential["expires_at"])
+	assert.Equal(t, 2, servers.devicePolls)
+	assert.Equal(t, 1, servers.tokenExchanges)
+
+	servers.mu.Lock()
+	servers.sessionToken = "copilot-token-2"
+	servers.sessionExpiresAt = 1900003600
+	servers.mu.Unlock()
+	refreshed, err := plugin.CallRefresh(ctx, jsplugin.CredentialContext{Credential: done.Result.Credential})
+	require.NoError(t, err)
+	assert.False(t, refreshed.Relogin)
+	assert.EqualValues(t, 1900003600, refreshed.ExpiresAt)
+	assert.Equal(t, "octo@example.com", refreshed.Label)
+	var updated map[string]any
+	require.NoError(t, common.Unmarshal(refreshed.Credential, &updated))
+	assert.Equal(t, "copilot-token-2", updated["access_token"])
+	assert.Equal(t, "gho-copilot-test", updated["refresh_token"])
+
+	servers.mu.Lock()
+	servers.refreshStatus = http.StatusUnauthorized
+	servers.mu.Unlock()
+	relogin, err := plugin.CallRefresh(ctx, jsplugin.CredentialContext{Credential: refreshed.Credential})
+	require.NoError(t, err)
+	assert.True(t, relogin.Relogin)
+
+	servers.mu.Lock()
+	servers.refreshStatus = http.StatusBadGateway
+	servers.mu.Unlock()
+	_, err = plugin.CallRefresh(ctx, jsplugin.CredentialContext{Credential: refreshed.Credential})
+	require.ErrorContains(t, err, "status 502")
+
+	signed, err := plugin.CallSignRequest(ctx, jsplugin.CredentialContext{Credential: refreshed.Credential}, "POST", "https://api.githubcopilot.com/chat/completions", map[string]string{}, "")
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer copilot-token-2", signed.Headers["Authorization"])
+	assert.Equal(t, "vscode/1.140.0", signed.Headers["Editor-Version"])
+	assert.Equal(t, "vscode-chat", signed.Headers["Copilot-Integration-Id"])
+	assert.Equal(t, "conversation-edits", signed.Headers["Openai-Intent"])
+
+	signed, err = plugin.CallSignRequest(ctx, jsplugin.CredentialContext{Credential: refreshed.Credential}, "GET", "https://api.github.com/copilot_internal/user", map[string]string{}, "")
+	require.NoError(t, err)
+	assert.Equal(t, "token gho-copilot-test", signed.Headers["Authorization"])
+
+	signed, err = plugin.CallSignRequest(ctx, jsplugin.CredentialContext{Credential: refreshed.Credential}, "POST", "https://api.githubcopilot.com/chat/completions", map[string]string{
+		"Authorization":  "Bearer custom",
+		"Editor-Version": "custom-editor/1",
+	}, "")
+	require.NoError(t, err)
+	assert.Empty(t, signed.Headers["Authorization"])
+	assert.Empty(t, signed.Headers["Editor-Version"])
+}
+
+func TestCopilotProviderPluginBalanceAndScheduled(t *testing.T) {
+	servers := newCopilotTestServers(t)
+	plugin := servers.compilePlugin(t)
+	ctx := jsplugin.WithFetcher(context.Background(), codexHTTPFetcher())
+	credential, err := common.Marshal(map[string]any{
+		"access_token":  "copilot-token-1",
+		"refresh_token": "gho-copilot-test",
+		"expires_at":    1900000000,
+		"login":         "octocat",
+		"plan":          "pro",
+	})
+	require.NoError(t, err)
+	hookCtx := jsplugin.CredentialContext{BaseURL: "https://api.githubcopilot.com", Credential: credential}
+
+	request, err := plugin.CallBuildBalanceRequest(ctx, hookCtx)
+	require.NoError(t, err)
+	assert.Equal(t, "GET", request.Method)
+	assert.Equal(t, servers.api.URL+"/copilot_internal/user", request.URL)
+
+	body, err := common.Marshal(servers.quota)
+	require.NoError(t, err)
+	step, err := plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{
+		Status:  200,
+		Headers: map[string]string{"Content-Type": "application/json"},
+		Body:    body,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, step.Balance)
+	require.Len(t, step.Balance.Windows, 2)
+	assert.Equal(t, 25.0, step.Balance.Windows[0].Used)
+	assert.Equal(t, 100.0, step.Balance.Windows[0].Limit)
+	assert.Equal(t, "%", step.Balance.Windows[0].Unit)
+	assert.Equal(t, "Premium requests", step.Balance.Windows[0].Name["en"])
+	assert.Equal(t, 50.0, step.Balance.Windows[1].Used)
+	resetAt, err := time.Parse(time.RFC3339, "2026-12-16T00:00:00Z")
+	require.NoError(t, err)
+	assert.Equal(t, resetAt.Unix(), step.Balance.Windows[0].ResetAt)
+
+	_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 500, Body: []byte("oops")})
+	require.ErrorContains(t, err, "status 500")
+	_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: []byte(`{}`)})
+	require.ErrorContains(t, err, "response is empty")
+
+	reset := time.Now().Add(90 * time.Second).UTC().Format(time.RFC3339)
+	servers.mu.Lock()
+	servers.quota = map[string]any{
+		"copilot_plan":     "pro",
+		"quota_reset_date": reset,
+		"quota_snapshots": map[string]any{
+			"chat": map[string]any{"entitlement": 1000, "remaining": 0},
+		},
+	}
+	servers.mu.Unlock()
+	exhausted, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "enabled"})
+	require.NoError(t, err)
+	assert.Equal(t, "auto_disabled", exhausted.KeyStatus)
+	assert.Equal(t, "GitHub Copilot account quota is used up", exhausted.Notify["en"])
+	assert.Equal(t, "GitHub Copilot 账号额度已用尽", exhausted.Notify["zh"])
+	assert.InDelta(t, 90, exhausted.Next.Seconds(), 5)
+	require.NotNil(t, exhausted.Balance)
+
+	servers.mu.Lock()
+	servers.quota = map[string]any{
+		"copilot_plan": "pro",
+		"quota_snapshots": map[string]any{
+			"chat": map[string]any{"entitlement": 1000, "remaining": 1000},
+		},
+	}
+	servers.mu.Unlock()
+	restored, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "auto_disabled"})
+	require.NoError(t, err)
+	assert.Equal(t, "enabled", restored.KeyStatus)
+	kept, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "disabled", KeyStatus: "auto_disabled"})
+	require.NoError(t, err)
+	assert.Empty(t, kept.KeyStatus)
+}
+
+func TestClaudeProviderPluginDeclaresLoginAndBalance(t *testing.T) {
+	source, err := builtinplugins.Source("claude")
+	require.NoError(t, err)
+	plugin, err := jsplugin.CompilePlugin(source, jsplugin.Options{})
+	require.NoError(t, err)
+
+	assert.True(t, plugin.Meta.HasProviderPart())
+	assert.False(t, plugin.Meta.HasTaskPart())
+	assert.Equal(t, "https://api.anthropic.com", plugin.Meta.BaseURL)
+	assert.Contains(t, plugin.Meta.AllowedHosts, "platform.claude.com")
+	upstreams := map[string]string{}
+	for _, route := range plugin.Meta.Relay {
+		upstreams[route.IncomingPath] = route.UpstreamPath
+	}
+	assert.Equal(t, map[string]string{
+		"/v1/messages":              "/v1/messages",
+		"/v1/messages/count_tokens": "/v1/messages/count_tokens",
+	}, upstreams)
+	for _, hook := range []string{"login", "refresh", "signRequest", "buildBalanceRequest", "parseBalance", "scheduled"} {
+		assert.True(t, plugin.HasProviderHook(hook), hook)
+	}
+}
+
+type claudeTestServer struct {
+	*httptest.Server
+
+	mu             sync.Mutex
+	tokenRequests  []map[string]any
+	tokenStatus    int
+	refreshAccess  string
+	refreshToken   string
+	refreshExpires int
+	usage          map[string]any
+}
+
+func newClaudeTestServer(t *testing.T) *claudeTestServer {
+	t.Helper()
+	server := &claudeTestServer{
+		tokenStatus:    http.StatusOK,
+		refreshAccess:  "claude-access-2",
+		refreshToken:   "claude-refresh-2",
+		refreshExpires: 7200,
+		usage: map[string]any{
+			"five_hour": map[string]any{
+				"utilization": 42.5,
+				"resets_at":   "2026-12-15T22:00:00Z",
+			},
+			"seven_day": map[string]any{
+				"utilization": 20.0,
+				"resets_at":   "2026-12-22T00:00:00Z",
+			},
+		},
+	}
+	server.Server = httptest.NewServer(http.HandlerFunc(server.handle))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func (s *claudeTestServer) handle(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/oauth/usage" && r.Method == http.MethodGet {
+		s.mu.Lock()
+		usage := s.usage
+		s.mu.Unlock()
+		writeTestJSON(w, http.StatusOK, usage)
+		return
+	}
+	if r.URL.Path != "/v1/oauth/token" {
+		http.NotFound(w, r)
+		return
+	}
+	var payload map[string]any
+	if err := common.DecodeJson(r.Body, &payload); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	s.tokenRequests = append(s.tokenRequests, payload)
+	status := s.tokenStatus
+	access := s.refreshAccess
+	refresh := s.refreshToken
+	expires := s.refreshExpires
+	s.mu.Unlock()
+	if status != http.StatusOK {
+		writeTestJSON(w, status, map[string]any{"error": "invalid_grant"})
+		return
+	}
+	grant, _ := payload["grant_type"].(string)
+	if grant == "authorization_code" {
+		writeTestJSON(w, http.StatusOK, map[string]any{
+			"access_token":  "claude-access-1",
+			"refresh_token": "claude-refresh-1",
+			"expires_in":    3600,
+			"account":       map[string]any{"uuid": "acct-claude", "email_address": "max@example.com", "subscription_type": "max"},
+			"organization":  map[string]any{"uuid": "org-claude"},
+		})
+		return
+	}
+	writeTestJSON(w, http.StatusOK, map[string]any{
+		"access_token":  access,
+		"refresh_token": refresh,
+		"expires_in":    expires,
+	})
+}
+
+func (s *claudeTestServer) compilePlugin(t *testing.T) *jsplugin.LoadedPlugin {
+	t.Helper()
+	return compileBuiltinTestPlugin(t, "claude",
+		"https://platform.claude.com", s.URL,
+		"https://console.anthropic.com", s.URL,
+	)
+}
+
+func TestClaudeProviderPluginLoginRefreshAndSign(t *testing.T) {
+	server := newClaudeTestServer(t)
+	plugin := server.compilePlugin(t)
+	ctx := jsplugin.WithFetcher(context.Background(), codexHTTPFetcher())
+
+	login := jsplugin.LoginContext{
+		State:         "state-claude",
+		CodeVerifier:  "verifier-claude",
+		CodeChallenge: "challenge-claude",
+	}
+	started, err := plugin.CallLogin(ctx, "https://api.anthropic.com", login, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, jsplugin.LoginStepPaste, started.Type)
+	authorize, err := url.Parse(started.URL)
+	require.NoError(t, err)
+	assert.Equal(t, "https://claude.ai/oauth/authorize", authorize.Scheme+"://"+authorize.Host+authorize.Path)
+	query := authorize.Query()
+	assert.Equal(t, "9d1c250a-e61b-44d9-88ed-5944d1962f5e", query.Get("client_id"))
+	assert.Equal(t, "state-claude", query.Get("state"))
+	assert.Equal(t, "challenge-claude", query.Get("code_challenge"))
+	assert.Equal(t, "S256", query.Get("code_challenge_method"))
+	assert.Equal(t, server.URL+"/oauth/code/callback", query.Get("redirect_uri"))
+	assert.Contains(t, query.Get("scope"), "user:inference")
+
+	done, err := plugin.CallLogin(ctx, "https://api.anthropic.com", login, nil, map[string]any{
+		"callback": map[string]any{"code": "code-claude"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, jsplugin.LoginStepDone, done.Type)
+	require.NotNil(t, done.Result)
+	assert.Equal(t, "acct-claude", done.Result.AccountID)
+	assert.Equal(t, "max@example.com", done.Result.Label)
+	assert.Greater(t, done.Result.ExpiresAt, time.Now().Unix()+3500)
+	var credential map[string]any
+	require.NoError(t, common.Unmarshal(done.Result.Credential, &credential))
+	assert.Equal(t, "claude-access-1", credential["access_token"])
+	assert.Equal(t, "claude-refresh-1", credential["refresh_token"])
+	assert.Equal(t, "acct-claude", credential["account_id"])
+	assert.Equal(t, "max@example.com", credential["email"])
+	assert.Equal(t, "org-claude", credential["organization_id"])
+	assert.Equal(t, "max", credential["subscription_type"])
+	require.Len(t, server.tokenRequests, 1)
+	grant := server.tokenRequests[0]
+	assert.Equal(t, "authorization_code", grant["grant_type"])
+	assert.Equal(t, "code-claude", grant["code"])
+	assert.Equal(t, "state-claude", grant["state"])
+	assert.Equal(t, "verifier-claude", grant["code_verifier"])
+	assert.Equal(t, "9d1c250a-e61b-44d9-88ed-5944d1962f5e", grant["client_id"])
+	assert.Equal(t, server.URL+"/oauth/code/callback", grant["redirect_uri"])
+
+	refreshed, err := plugin.CallRefresh(ctx, jsplugin.CredentialContext{Credential: done.Result.Credential})
+	require.NoError(t, err)
+	assert.False(t, refreshed.Relogin)
+	assert.Equal(t, "max@example.com", refreshed.Label)
+	var updated map[string]any
+	require.NoError(t, common.Unmarshal(refreshed.Credential, &updated))
+	assert.Equal(t, "claude-access-2", updated["access_token"])
+	assert.Equal(t, "claude-refresh-2", updated["refresh_token"])
+	assert.Equal(t, "acct-claude", updated["account_id"])
+	assert.Equal(t, "claude-refresh-1", server.tokenRequests[1]["refresh_token"])
+
+	server.mu.Lock()
+	server.tokenStatus = http.StatusBadRequest
+	server.mu.Unlock()
+	relogin, err := plugin.CallRefresh(ctx, jsplugin.CredentialContext{Credential: refreshed.Credential})
+	require.NoError(t, err)
+	assert.True(t, relogin.Relogin)
+
+	server.mu.Lock()
+	server.tokenStatus = http.StatusBadGateway
+	server.mu.Unlock()
+	_, err = plugin.CallRefresh(ctx, jsplugin.CredentialContext{Credential: refreshed.Credential})
+	require.ErrorContains(t, err, "status 502")
+
+	signed, err := plugin.CallSignRequest(ctx, jsplugin.CredentialContext{Credential: refreshed.Credential}, "POST", "https://api.anthropic.com/v1/messages", map[string]string{
+		"anthropic-beta": "claude-code-20250219",
+	}, "")
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer claude-access-2", signed.Headers["Authorization"])
+	assert.Equal(t, "claude-code-20250219,oauth-2025-04-20", signed.Headers["anthropic-beta"])
+	assert.Equal(t, "2023-06-01", signed.Headers["anthropic-version"])
+	assert.Equal(t, "cli", signed.Headers["x-app"])
+	assert.NotEmpty(t, signed.Headers["User-Agent"])
+
+	signed, err = plugin.CallSignRequest(ctx, jsplugin.CredentialContext{Credential: refreshed.Credential}, "POST", "https://other.example/v1/messages", map[string]string{}, "")
+	require.NoError(t, err)
+	assert.Empty(t, signed.Headers)
+}
+
+func TestClaudeProviderPluginBalanceAndScheduled(t *testing.T) {
+	server := newClaudeTestServer(t)
+	plugin := server.compilePlugin(t)
+	ctx := jsplugin.WithFetcher(context.Background(), codexHTTPFetcher())
+	credential, err := common.Marshal(map[string]any{
+		"access_token":  "claude-access-1",
+		"refresh_token": "claude-refresh-1",
+		"expires_at":    time.Now().Add(time.Hour).Unix(),
+		"account_id":    "acct-claude",
+		"email":         "max@example.com",
+	})
+	require.NoError(t, err)
+	hookCtx := jsplugin.CredentialContext{BaseURL: server.URL, Credential: credential}
+
+	request, err := plugin.CallBuildBalanceRequest(ctx, hookCtx)
+	require.NoError(t, err)
+	assert.Equal(t, "GET", request.Method)
+	assert.Equal(t, "/api/oauth/usage", request.Path)
+
+	body, err := common.Marshal(server.usage)
+	require.NoError(t, err)
+	step, err := plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{
+		Status:  200,
+		Headers: map[string]string{"Content-Type": "application/json"},
+		Body:    body,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, step.Balance)
+	require.Len(t, step.Balance.Windows, 2)
+	assert.Equal(t, "5-hour window", step.Balance.Windows[0].Name["en"])
+	assert.Equal(t, "5 小时窗口", step.Balance.Windows[0].Name["zh"])
+	assert.Equal(t, 42.5, step.Balance.Windows[0].Used)
+	assert.Equal(t, 100.0, step.Balance.Windows[0].Limit)
+	assert.Equal(t, "%", step.Balance.Windows[0].Unit)
+	resetAt, err := time.Parse(time.RFC3339, "2026-12-15T22:00:00Z")
+	require.NoError(t, err)
+	assert.Equal(t, resetAt.Unix(), step.Balance.Windows[0].ResetAt)
+	assert.Equal(t, "Weekly window", step.Balance.Windows[1].Name["en"])
+
+	_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 429, Body: []byte("slow down")})
+	require.ErrorContains(t, err, "status 429")
+	_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: []byte(`{}`)})
+	require.ErrorContains(t, err, "response is empty")
+
+	server.mu.Lock()
+	server.usage["five_hour"] = map[string]any{
+		"utilization": 100.0,
+		"resets_at":   time.Now().Add(90 * time.Second).UTC().Format(time.RFC3339),
+	}
+	server.mu.Unlock()
+	exhausted, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "enabled"})
+	require.NoError(t, err)
+	assert.Equal(t, "auto_disabled", exhausted.KeyStatus)
+	assert.Equal(t, "Claude account quota is used up", exhausted.Notify["en"])
+	assert.Equal(t, "Claude 账号额度已用尽", exhausted.Notify["zh"])
+	assert.InDelta(t, 90, exhausted.Next.Seconds(), 5)
+	require.NotNil(t, exhausted.Balance)
+
+	server.mu.Lock()
+	server.usage["five_hour"] = map[string]any{
+		"utilization": 0.0,
+		"resets_at":   time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339),
+	}
+	server.mu.Unlock()
+	restored, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "auto_disabled"})
+	require.NoError(t, err)
+	assert.Equal(t, "enabled", restored.KeyStatus)
+	kept, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "disabled", KeyStatus: "auto_disabled"})
+	require.NoError(t, err)
+	assert.Empty(t, kept.KeyStatus)
+}

@@ -38,13 +38,14 @@ import {
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { listCodexPoolChannels } from './api'
+import { listPoolChannels } from './api'
 import { CreatePoolDialog } from './components/create-pool-dialog'
 import { PoolChannelCard } from './components/pool-channel-card'
-import { CODEX_POOL_PLUGIN_KEY, codexPoolQueryKeys } from './constants'
+import { poolQueryKeys } from './constants'
+import { poolChannelPluginKey } from './lib/pool-accounts'
 import type { PoolLoginTarget } from './types'
 
-export function CodexPool() {
+export function PoolPage() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
@@ -62,8 +63,8 @@ export function CodexPool() {
   const [loginTarget, setLoginTarget] = useState<PoolLoginTarget | null>(null)
 
   const channelsQuery = useQuery({
-    queryKey: codexPoolQueryKeys.channels(),
-    queryFn: listCodexPoolChannels,
+    queryKey: poolQueryKeys.channels(),
+    queryFn: listPoolChannels,
     meta: { errorToast: false },
   })
   const pluginOptionsQuery = useQuery({
@@ -72,36 +73,49 @@ export function CodexPool() {
     staleTime: 60 * 1000,
     meta: { errorToast: false },
   })
-  const plugin = useMemo<PluginIconInput>(() => {
-    const option = pluginOptionsQuery.data?.find(
-      (item) => item.key === CODEX_POOL_PLUGIN_KEY
-    )
-    if (option) {
-      return {
-        key: option.key,
-        name: option.name,
-        icon: option.icon,
-        hasIcon: option.hasIcon,
-      }
-    }
-    return { key: CODEX_POOL_PLUGIN_KEY, name: 'Codex', icon: 'OpenAI' }
-  }, [pluginOptionsQuery.data])
-
-  const channels = channelsQuery.data ?? []
+  const loginPlugins = useMemo(
+    () =>
+      (pluginOptionsQuery.data ?? []).filter((option) => option.login === true),
+    [pluginOptionsQuery.data]
+  )
+  const pluginByKey = useMemo(
+    () =>
+      new Map(
+        (pluginOptionsQuery.data ?? []).map((option) => [option.key, option])
+      ),
+    [pluginOptionsQuery.data]
+  )
+  const loginPluginKeys = useMemo(
+    () => new Set(loginPlugins.map((option) => option.key)),
+    [loginPlugins]
+  )
+  const channels = useMemo(
+    () =>
+      (channelsQuery.data ?? []).filter((channel) => {
+        const key = poolChannelPluginKey(channel)
+        return !!key && loginPluginKeys.has(key)
+      }),
+    [channelsQuery.data, loginPluginKeys]
+  )
 
   let content: ReactNode
-  if (channelsQuery.isPending) {
+  if (channelsQuery.isPending || pluginOptionsQuery.isPending) {
     content = <LoadingState />
-  } else if (channelsQuery.isError) {
+  } else if (channelsQuery.isError || pluginOptionsQuery.isError) {
     content = (
       <ErrorState
-        description={getServerErrorMessage(channelsQuery.error)}
-        onRetry={() => void channelsQuery.refetch()}
+        description={getServerErrorMessage(
+          channelsQuery.error ?? pluginOptionsQuery.error
+        )}
+        onRetry={() => {
+          void channelsQuery.refetch()
+          void pluginOptionsQuery.refetch()
+        }}
       />
     )
   } else if (channels.length === 0) {
     let action: ReactNode
-    if (canWriteSensitive) {
+    if (canWriteSensitive && loginPlugins.length > 0) {
       action = (
         <Button onClick={() => setCreateOpen(true)}>
           <Plus aria-hidden='true' />
@@ -111,9 +125,9 @@ export function CodexPool() {
     }
     content = (
       <EmptyState
-        title={t('No Codex pool yet')}
+        title={t('No pool yet')}
         description={t(
-          'Create a pool channel to sign in ChatGPT accounts and route requests by quota.'
+          'Create a pool channel to sign in provider accounts and route requests by quota.'
         )}
         action={action}
       />
@@ -121,29 +135,43 @@ export function CodexPool() {
   } else {
     content = (
       <div className='flex flex-col gap-4'>
-        {channels.map((channel) => (
-          <PoolChannelCard
-            key={channel.id}
-            channel={channel}
-            plugin={plugin}
-            canOperate={canOperate}
-            canWriteSensitive={canWriteSensitive}
-            onLogin={setLoginTarget}
-          />
-        ))}
+        {channels.map((channel) => {
+          const pluginKey = poolChannelPluginKey(channel) ?? ''
+          const plugin: PluginIconInput = pluginByKey.get(pluginKey) ?? {
+            key: pluginKey,
+            name: pluginKey,
+          }
+          return (
+            <PoolChannelCard
+              key={channel.id}
+              channel={channel}
+              plugin={plugin}
+              canOperate={canOperate}
+              canWriteSensitive={canWriteSensitive}
+              onLogin={setLoginTarget}
+            />
+          )
+        })}
       </div>
     )
   }
 
+  const loginChannel = loginTarget
+    ? channels.find((channel) => channel.id === loginTarget.channelId)
+    : undefined
+  const loginPluginKey = loginChannel
+    ? (poolChannelPluginKey(loginChannel) ?? 'pool')
+    : 'pool'
+
   return (
     <>
       <SectionPageLayout fixedContent>
-        <SectionPageLayout.Title>{t('Codex pool')}</SectionPageLayout.Title>
+        <SectionPageLayout.Title>{t('Account pool')}</SectionPageLayout.Title>
         <SectionPageLayout.Description>
-          {t('Sign in ChatGPT accounts and route requests by quota.')}
+          {t('Sign in provider accounts and route requests by quota.')}
         </SectionPageLayout.Description>
         <SectionPageLayout.Actions>
-          {canWriteSensitive && (
+          {canWriteSensitive && loginPlugins.length > 0 && (
             <Button onClick={() => setCreateOpen(true)}>
               <Plus aria-hidden='true' />
               {t('Create pool')}
@@ -153,7 +181,11 @@ export function CodexPool() {
         <SectionPageLayout.Content>{content}</SectionPageLayout.Content>
       </SectionPageLayout>
 
-      <CreatePoolDialog open={createOpen} onOpenChange={setCreateOpen} />
+      <CreatePoolDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        providers={loginPlugins}
+      />
       {loginTarget && (
         <PluginLoginDialog
           open
@@ -163,10 +195,15 @@ export function CodexPool() {
           channelId={loginTarget.channelId}
           keyIndex={loginTarget.keyIndex}
           add={loginTarget.add}
-          plugin={plugin}
+          plugin={
+            pluginByKey.get(loginPluginKey) ?? {
+              key: loginPluginKey,
+              name: loginPluginKey,
+            }
+          }
           onDone={() => {
             void queryClient.invalidateQueries({
-              queryKey: codexPoolQueryKeys.all,
+              queryKey: poolQueryKeys.all,
             })
             void queryClient.invalidateQueries({
               queryKey: channelsQueryKeys.lists(),

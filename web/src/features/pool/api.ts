@@ -20,28 +20,28 @@ import { getChannels, getMultiKeyStatus } from '@/features/channels/api'
 import type { Channel, KeyStatus } from '@/features/channels/types'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import { CODEX_POOL_CHANNEL_TYPE } from './constants'
-import { isCodexPoolChannel } from './lib/pool-accounts'
+import { POOL_CHANNEL_TYPE } from './constants'
+import { poolChannelPluginKey } from './lib/pool-accounts'
 
 const PAGE_SIZE = 100
 const MAX_PAGES = 20
 const KEY_PAGE_SIZE = 500
 
-/** Every task plugin channel bound to the Codex plugin, across all pages. */
-export async function listCodexPoolChannels(): Promise<Channel[]> {
+/** Every task plugin channel bound to a provider plugin, across all pages. */
+export async function listPoolChannels(): Promise<Channel[]> {
   const channels: Channel[] = []
   for (let page = 1; page <= MAX_PAGES; page++) {
     const response = requireServerSuccess(
       await getChannels({
         p: page,
         page_size: PAGE_SIZE,
-        type: CODEX_POOL_CHANNEL_TYPE,
+        type: POOL_CHANNEL_TYPE,
         id_sort: true,
       })
     )
     const items = response.data?.items ?? []
     for (const channel of items) {
-      if (isCodexPoolChannel(channel)) channels.push(channel)
+      if (poolChannelPluginKey(channel)) channels.push(channel)
     }
     if (items.length < PAGE_SIZE) break
   }

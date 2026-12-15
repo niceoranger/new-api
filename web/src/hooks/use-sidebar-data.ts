@@ -189,8 +189,8 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Radio,
           },
           {
-            title: t('Codex pool'),
-            url: '/codex-pool',
+            title: t('Account pool'),
+            url: '/pool',
             icon: Boxes,
           },
           {

@@ -44,7 +44,7 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { CodexPool } from '..'
+import { PoolPage } from '..'
 
 vi.mock('@/lib/lobe-icon', () => ({ getLobeIcon: () => null }))
 
@@ -52,6 +52,22 @@ const codexOption: TaskPluginOption = {
   key: 'codex',
   name: 'Codex',
   icon: 'OpenAI',
+  models: [],
+  provider: true,
+  login: true,
+}
+const claudeOption: TaskPluginOption = {
+  key: 'claude',
+  name: 'Claude',
+  icon: 'Claude.Color',
+  models: [],
+  provider: true,
+  login: true,
+}
+const copilotOption: TaskPluginOption = {
+  key: 'copilot',
+  name: 'GitHub Copilot',
+  icon: 'GithubCopilot',
   models: [],
   provider: true,
   login: true,
@@ -172,7 +188,12 @@ beforeEach(() => {
       }
     }
     if (url === '/api/task_plugin_options') {
-      return { data: { success: true, data: [codexOption] } }
+      return {
+        data: {
+          success: true,
+          data: [codexOption, claudeOption, copilotOption],
+        },
+      }
     }
     const credentialsMatch = /^\/api\/channel\/(\d+)\/plugin_credentials$/.exec(
       url
@@ -247,7 +268,7 @@ afterEach(() => {
 
 async function renderPool() {
   const router = createRouter({
-    routeTree: createRootRoute({ component: CodexPool }),
+    routeTree: createRootRoute({ component: PoolPage }),
     history: createMemoryHistory({ initialEntries: ['/'] }),
   })
   await router.load()
@@ -263,7 +284,7 @@ test('shows pool channels with each account status and quota window', async () =
 
   await screen.findByText('dev-a@example.com')
 
-  expect(screen.getByRole('heading', { name: 'Codex pool' })).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'Account pool' })).toBeVisible()
   expect(screen.queryByText(/Other Pool/)).toBeNull()
 
   const rowA = findAccountRow('dev-a@example.com')
@@ -325,11 +346,11 @@ test('an empty pool offers creating a channel and validates its form', async () 
   const user = userEvent.setup()
   await renderPool()
 
-  expect(await screen.findByText('No Codex pool yet')).toBeVisible()
+  expect(await screen.findByText('No pool yet')).toBeVisible()
   await user.click(screen.getAllByRole('button', { name: 'Create pool' })[0])
 
   const dialog = await screen.findByRole('dialog', {
-    name: 'Create Codex pool',
+    name: 'Create pool',
   })
   await user.click(within(dialog).getByRole('button', { name: 'Create' }))
 
@@ -355,6 +376,73 @@ test('an empty pool offers creating a channel and validates its form', async () 
           group: 'default',
           models: 'gpt-5-codex,gpt-5.1-codex',
           setting: JSON.stringify({ task_plugin_key: 'codex' }),
+        },
+      },
+      expect.anything()
+    )
+  )
+})
+
+test('shows a pool channel for every login provider plugin', async () => {
+  channels = [
+    poolChannel({
+      id: 9,
+      name: 'Claude Pool',
+      models: 'claude-sonnet-4-5',
+      setting: JSON.stringify({ task_plugin_key: 'claude' }),
+    }),
+  ]
+  credentials = {
+    9: [{ index: 0, label: 'max@example.com', account_id: 'acct-max' }],
+  }
+  keyStatuses = { 9: [{ index: 0, status: 1 }] }
+  const user = userEvent.setup()
+  await renderPool()
+
+  expect(await screen.findByText('Claude Pool')).toBeVisible()
+  expect(await screen.findByText('max@example.com')).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'Account pool' })).toBeVisible()
+
+  await user.click(screen.getAllByRole('button', { name: 'Add account' })[0])
+  expect(
+    await screen.findByRole('dialog', { name: 'Log in to Claude' })
+  ).toBeVisible()
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/channel/9/plugin_login',
+    { add: true },
+    expect.anything()
+  )
+})
+
+test('creates a pool for the selected login provider', async () => {
+  channels = []
+  const user = userEvent.setup()
+  await renderPool()
+
+  await user.click(
+    (await screen.findAllByRole('button', { name: 'Create pool' }))[0]
+  )
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Create pool' })
+  )
+  expect(dialog.getByLabelText('Provider')).toHaveValue('codex')
+  await user.selectOptions(dialog.getByLabelText('Provider'), 'claude')
+  await user.type(dialog.getByLabelText('Pool name'), 'Claude Pool')
+  await user.type(dialog.getByLabelText('Models'), 'claude-sonnet-4-5')
+  await user.click(dialog.getByRole('button', { name: 'Create' }))
+
+  await waitFor(() =>
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/channel',
+      {
+        mode: 'single',
+        channel: {
+          type: 61,
+          name: 'Claude Pool',
+          key: '',
+          group: 'default',
+          models: 'claude-sonnet-4-5',
+          setting: JSON.stringify({ task_plugin_key: 'claude' }),
         },
       },
       expect.anything()

@@ -26,18 +26,26 @@ import type {
   KeyStatus,
 } from '@/features/channels/types'
 
-import { CODEX_POOL_CHANNEL_TYPE, CODEX_POOL_PLUGIN_KEY } from '../constants'
+import { POOL_CHANNEL_TYPE } from '../constants'
 import type { PoolAccount } from '../types'
 
-/** A task plugin channel bound to the Codex plugin. */
-export function isCodexPoolChannel(
+/** The provider plugin bound to a task plugin channel, when it is a pool. */
+export function poolChannelPluginKey(
   channel: Pick<Channel, 'type' | 'setting'>
+): string | undefined {
+  if (channel.type !== POOL_CHANNEL_TYPE) return undefined
+  const key = parseChannelSettings(channel.setting).task_plugin_key?.trim()
+  return key || undefined
+}
+
+/** A task plugin channel whose provider plugin supports account login. */
+export function isPoolChannel(
+  channel: Pick<Channel, 'type' | 'setting'>,
+  pluginKeys?: ReadonlySet<string>
 ): boolean {
-  if (channel.type !== CODEX_POOL_CHANNEL_TYPE) return false
-  return (
-    parseChannelSettings(channel.setting).task_plugin_key ===
-    CODEX_POOL_PLUGIN_KEY
-  )
+  const key = poolChannelPluginKey(channel)
+  if (!key) return false
+  return pluginKeys ? pluginKeys.has(key) : true
 }
 
 export function parseChannelStatusReason(

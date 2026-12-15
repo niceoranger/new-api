@@ -23,7 +23,7 @@ import { channelSchema } from '@/features/channels/types'
 
 import {
   buildPoolAccounts,
-  isCodexPoolChannel,
+  isPoolChannel,
   windowUsedPercent,
 } from '../pool-accounts'
 
@@ -32,7 +32,7 @@ function poolChannel(overrides: Record<string, unknown> = {}) {
     id: 7,
     type: 61,
     key: '',
-    name: 'Codex Pool',
+    name: 'Main Pool',
     status: CHANNEL_STATUS.ENABLED,
     created_time: 1,
     test_time: 0,
@@ -43,15 +43,30 @@ function poolChannel(overrides: Record<string, unknown> = {}) {
   })
 }
 
-test('only task plugin channels bound to the codex plugin are pool channels', () => {
-  expect(isCodexPoolChannel(poolChannel())).toBe(true)
+test('task plugin channels bound to a provider plugin are pool channels', () => {
+  expect(isPoolChannel(poolChannel())).toBe(true)
   expect(
-    isCodexPoolChannel(
-      poolChannel({ setting: JSON.stringify({ task_plugin_key: 'other' }) })
+    isPoolChannel(
+      poolChannel({ setting: JSON.stringify({ task_plugin_key: 'claude' }) })
+    )
+  ).toBe(true)
+  expect(
+    isPoolChannel(
+      poolChannel({ setting: JSON.stringify({ task_plugin_key: '' }) })
     )
   ).toBe(false)
-  expect(isCodexPoolChannel(poolChannel({ type: 1 }))).toBe(false)
-  expect(isCodexPoolChannel(poolChannel({ setting: null }))).toBe(false)
+  expect(isPoolChannel(poolChannel({ setting: JSON.stringify({}) }))).toBe(
+    false
+  )
+  expect(isPoolChannel(poolChannel({ type: 1 }))).toBe(false)
+  expect(isPoolChannel(poolChannel({ setting: null }))).toBe(false)
+  expect(isPoolChannel(poolChannel(), new Set(['claude']))).toBe(false)
+  expect(
+    isPoolChannel(
+      poolChannel({ setting: JSON.stringify({ task_plugin_key: 'claude' }) }),
+      new Set(['claude', 'copilot'])
+    )
+  ).toBe(true)
 })
 
 test('an empty pool has no accounts', () => {
