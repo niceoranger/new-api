@@ -52,6 +52,36 @@ export type PelicanRow = Sample & {
 
 export type Snapshot = { running: boolean; rows: PelicanRow[] }
 
+// A check the relay upstream published. It says whether the drawing was
+// generated and, if so, whether it still equals the checksum recorded for the
+// model.
+export type UpstreamCheck = {
+  id?: string
+  model: string
+  reasoning_effort: string
+  generation_status: string
+  checksum_status: string
+  completed_at: number
+  duration_ms: number
+  error?: string
+}
+
+export type UpstreamMonitor = {
+  id: number
+  group: string
+  mode: string
+  enabled: boolean
+  models: UpstreamCheck[]
+  recent: UpstreamCheck[]
+}
+
+export type UpstreamSnapshot = {
+  source: { name: string; url: string }
+  fetched_at: number
+  stale: boolean
+  monitors: UpstreamMonitor[]
+}
+
 export type RetryRound = {
   task_id: string
   group: string

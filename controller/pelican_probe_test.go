@@ -5,7 +5,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -331,4 +334,182 @@ func TestGeneratePelicanCancellation(t *testing.T) {
 	defer cancel()
 	_, err := generatePelican(expired, "probe-group", "draw", "chat")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// pelicanUpstreamFake serves the shape of the relay upstream's feed: a monitor
+// list and, per visible monitor, a history that is not sorted and includes a
+// failed record.
+type pelicanUpstreamFake struct {
+	failing   atomic.Bool
+	rejecting atomic.Value // string: the path answered with an error code
+	mu        sync.Mutex
+	paths     []string
+}
+
+func (f *pelicanUpstreamFake) requested() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.paths)
+}
+
+func (f *pelicanUpstreamFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.paths = append(f.paths, r.URL.Path)
+	f.mu.Unlock()
+	if f.failing.Load() {
+		http.Error(w, "unavailable", http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if rejected, _ := f.rejecting.Load().(string); r.URL.Path == rejected {
+		_, _ = io.WriteString(w, `{"code":1,"message":"not allowed","data":null}`)
+		return
+	}
+	switch r.URL.Path {
+	case "/monitors":
+		_, _ = io.WriteString(w, `{"code":0,"data":[
+			{"id":2,"enabled":true,"visible":true,"protocol":"responses","group":{"name":"Pro group"},"modelConfigs":[{"model":"m-a"},{"model":"m-b"},{"model":"m-c"},{"model":"m-a"}]},
+			{"id":7,"enabled":false,"visible":false,"protocol":"responses","group":{"name":"Hidden group"},"modelConfigs":[{"model":"m-x"}]}]}`)
+	case "/monitors/2/history":
+		_, _ = io.WriteString(w, `{"code":0,"data":{"items":[
+			{"id":"pc-a1","model":"m-a","reasoningEffort":"low","checksumStatus":"matched","generationStatus":"success","completedAt":"2026-12-15T10:00:00Z","durationMs":1000},
+			{"id":"pc-b1","model":"m-b","reasoningEffort":"high","checksumStatus":"pending","generationStatus":"failed","completedAt":"2026-12-15T10:05:00Z","durationMs":2000,"error":"upstream request failed"},
+			{"id":"pc-a0","model":"m-a","reasoningEffort":"low","checksumStatus":"matched","generationStatus":"success","completedAt":"2026-12-15T09:30:00Z","durationMs":1500},
+			{"id":"pc-b0","model":"m-b","reasoningEffort":"high","checksumStatus":"mismatched","generationStatus":"success","completedAt":"2026-12-15T09:35:00Z","durationMs":900},
+			{"id":"pc-c0","model":"m-c","reasoningEffort":"low","checksumStatus":"pending","generationStatus":"success","completedAt":"yesterday","durationMs":500}]}}`)
+	default:
+		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
+	}
+}
+
+func setupPelicanUpstream(t *testing.T) *pelicanUpstreamFake {
+	t.Helper()
+	service.InitHttpClient()
+	fake := &pelicanUpstreamFake{}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	baseURL, ttl := pelicanUpstreamBaseURL, pelicanUpstreamTTL
+	pelicanUpstreamBaseURL, pelicanUpstreamTTL = server.URL, 0
+	t.Cleanup(func() {
+		pelicanUpstreamBaseURL, pelicanUpstreamTTL = baseURL, ttl
+		pelicanUpstream.Lock()
+		pelicanUpstream.snapshot, pelicanUpstream.fetchedAt, pelicanUpstream.retryAt = pelicanUpstreamSnapshot{}, time.Time{}, time.Time{}
+		pelicanUpstream.Unlock()
+	})
+	return fake
+}
+
+func pelicanUpstreamResponse(t *testing.T) (bool, string, pelicanUpstreamSnapshot) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	GetPelicanUpstream(c)
+	var body struct {
+		Success bool                    `json:"success"`
+		Message string                  `json:"message"`
+		Data    pelicanUpstreamSnapshot `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &body))
+	return body.Success, body.Message, body.Data
+}
+
+func TestGetPelicanUpstream(t *testing.T) {
+	at := func(clock string) int64 {
+		parsed, err := time.Parse(time.RFC3339, "2026-12-15T"+clock+"Z")
+		require.NoError(t, err)
+		return parsed.Unix()
+	}
+
+	t.Run("shows the newest record of every visible model, including a failed one", func(t *testing.T) {
+		fake := setupPelicanUpstream(t)
+		success, _, data := pelicanUpstreamResponse(t)
+		require.True(t, success)
+		assert.False(t, data.Stale)
+		assert.Equal(t, pelicanUpstreamSource{Name: pelicanUpstreamName, URL: pelicanUpstreamSite}, data.Source)
+		require.Len(t, data.Monitors, 1)
+		monitor := data.Monitors[0]
+		assert.Equal(t, 2, monitor.ID)
+		assert.Equal(t, "Pro group", monitor.Group)
+		assert.Equal(t, "responses", monitor.Mode)
+		assert.True(t, monitor.Enabled)
+		// m-a is listed twice in the source and keeps one row.
+		require.Len(t, monitor.Models, 3)
+		assert.Equal(t, "pc-a1", monitor.Models[0].ID)
+		assert.Equal(t, "m-a", monitor.Models[0].Model)
+		assert.Equal(t, "low", monitor.Models[0].ReasoningEffort)
+		assert.Equal(t, "matched", monitor.Models[0].ChecksumStatus)
+		assert.Equal(t, at("10:00:00"), monitor.Models[0].CompletedAt)
+		assert.Equal(t, int64(1000), monitor.Models[0].DurationMS)
+		assert.Equal(t, "m-b", monitor.Models[1].Model)
+		assert.Equal(t, at("10:05:00"), monitor.Models[1].CompletedAt)
+		assert.Equal(t, "failed", monitor.Models[1].GenerationStatus)
+		assert.Equal(t, "pending", monitor.Models[1].ChecksumStatus)
+		assert.Equal(t, "upstream request failed", monitor.Models[1].Error)
+		// A time the source cannot express is left empty, not turned into a date.
+		assert.Equal(t, "m-c", monitor.Models[2].Model)
+		assert.Zero(t, monitor.Models[2].CompletedAt)
+		recent := make([]string, 0, len(monitor.Recent))
+		for _, check := range monitor.Recent {
+			recent = append(recent, check.Model+"@"+time.Unix(check.CompletedAt, 0).UTC().Format("15:04"))
+		}
+		assert.Equal(t, []string{"m-b@10:05", "m-a@10:00", "m-b@09:35", "m-a@09:30", "m-c@00:00"}, recent)
+		assert.ElementsMatch(t, []string{"/monitors", "/monitors/2/history"}, fake.requested())
+	})
+
+	t.Run("serves the cached copy until it expires", func(t *testing.T) {
+		fake := setupPelicanUpstream(t)
+		pelicanUpstreamTTL = time.Minute
+		success, _, first := pelicanUpstreamResponse(t)
+		require.True(t, success)
+		_, _, second := pelicanUpstreamResponse(t)
+		assert.Equal(t, first, second)
+		assert.Len(t, fake.requested(), 2)
+		pelicanUpstreamTTL = 0
+		pelicanUpstreamResponse(t)
+		assert.Len(t, fake.requested(), 4)
+	})
+
+	t.Run("keeps the last good copy while the source fails", func(t *testing.T) {
+		fake := setupPelicanUpstream(t)
+		_, _, first := pelicanUpstreamResponse(t)
+		fake.failing.Store(true)
+		success, _, stale := pelicanUpstreamResponse(t)
+		require.True(t, success)
+		assert.True(t, stale.Stale)
+		first.Stale = true
+		assert.Equal(t, first, stale)
+		// The next visitor does not make the source fail once more.
+		_, _, again := pelicanUpstreamResponse(t)
+		assert.Equal(t, stale, again)
+		assert.Len(t, fake.requested(), 3)
+	})
+
+	for _, tc := range []struct {
+		name, reject string
+	}{
+		{name: "unreachable source"},
+		{name: "rejected monitor list", reject: "/monitors"},
+		{name: "rejected history", reject: "/monitors/2/history"},
+	} {
+		t.Run("reports an "+tc.name+" before any copy exists", func(t *testing.T) {
+			fake := setupPelicanUpstream(t)
+			fake.failing.Store(tc.reject == "")
+			fake.rejecting.Store(tc.reject)
+			success, message, _ := pelicanUpstreamResponse(t)
+			assert.False(t, success)
+			assert.NotEmpty(t, message)
+		})
+	}
+
+	t.Run("reports a failure once the last good copy is too old", func(t *testing.T) {
+		fake := setupPelicanUpstream(t)
+		success, _, _ := pelicanUpstreamResponse(t)
+		require.True(t, success)
+		pelicanUpstream.Lock()
+		pelicanUpstream.fetchedAt = time.Now().Add(-pelicanUpstreamMaxAge - time.Minute)
+		pelicanUpstream.Unlock()
+		fake.failing.Store(true)
+		success, _, _ = pelicanUpstreamResponse(t)
+		assert.False(t, success)
+	})
 }

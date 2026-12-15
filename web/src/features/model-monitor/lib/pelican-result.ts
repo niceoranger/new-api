@@ -21,7 +21,7 @@ import type { TFunction } from 'i18next'
 import type { StatusVariant } from '@/components/status-badge'
 import { formatNumber } from '@/lib/format'
 
-import type { PelicanRow, Sample } from '../api'
+import type { PelicanRow, Sample, UpstreamCheck, UpstreamMonitor } from '../api'
 
 export function targetKey(row: PelicanRow): string {
   return JSON.stringify([row.group, row.model, row.mode])
@@ -89,4 +89,49 @@ export function checkStatus(
     }
   }
   return { label: t('Unknown'), variant: 'neutral' }
+}
+
+// The upstream reports a check in two steps: whether the drawing was
+// generated, and whether it still equals the checksum recorded for the model.
+// The tones follow the upstream's own page, and a value it has not decided is
+// shown as undecided rather than as healthy or changed.
+export function upstreamStatus(
+  check: UpstreamCheck,
+  t: TFunction
+): CheckStatus {
+  if (check.generation_status === 'failed') {
+    return { label: t('Upstream check failed'), variant: 'danger' }
+  }
+  if (check.generation_status === 'running') {
+    return { label: t('Running'), variant: 'info' }
+  }
+  if (check.generation_status !== 'success') {
+    return { label: t('Unknown'), variant: 'neutral' }
+  }
+  if (check.checksum_status === 'matched') {
+    return { label: t('Matches baseline'), variant: 'success' }
+  }
+  if (check.checksum_status === 'mismatched') {
+    return { label: t('Differs from baseline'), variant: 'warning' }
+  }
+  return { label: t('Pending'), variant: 'neutral' }
+}
+
+// A group speaks for its weakest model, and only counts as healthy once every
+// model has been compared.
+export function upstreamMonitorStatus(
+  monitor: UpstreamMonitor,
+  t: TFunction
+): CheckStatus {
+  if (!monitor.enabled) return { label: t('Paused'), variant: 'neutral' }
+  const states = monitor.models.map((check) => upstreamStatus(check, t))
+  const alert = states.find(
+    (state) => state.variant === 'danger' || state.variant === 'warning'
+  )
+  if (alert) return alert
+  if (!states.length) {
+    return { label: t('No data available'), variant: 'neutral' }
+  }
+  const undecided = states.find((state) => state.variant !== 'success')
+  return undecided ?? states[0]
 }

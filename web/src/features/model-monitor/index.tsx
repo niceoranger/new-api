@@ -32,6 +32,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { PelicanPanel } from './components/PelicanPanel'
+import { PelicanUpstreamPanel } from './components/PelicanUpstreamPanel'
 
 interface ModelHealth {
   model_name: string
@@ -153,6 +154,7 @@ export function ModelMonitor() {
           userId={user.id}
           isRoot={user.role === ROLE.SUPER_ADMIN}
         />
+        <PelicanUpstreamPanel />
         <section className='mt-7 space-y-3'>
           <h2 className='flex items-center gap-2 font-semibold'>
             <Radar className='size-4' aria-hidden='true' />

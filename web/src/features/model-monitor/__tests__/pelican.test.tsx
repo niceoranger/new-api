@@ -28,7 +28,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ModelMonitor } from '..'
-import type { PelicanRow, Snapshot } from '../api'
+import type { PelicanRow, Snapshot, UpstreamSnapshot } from '../api'
 
 const auth = useAuthStore.getState().auth
 const checked = 1771776000
@@ -52,8 +52,90 @@ const row: PelicanRow = {
     { status: 'complete', score: 4, latency_ms: 155, checked_at: checked - 60 },
   ],
 }
+const upstreamChecked = checked + 300
+const upstreamSnapshot: UpstreamSnapshot = {
+  source: { name: '吉吉 API', url: 'https://www.jiji.cc/extension/pelican' },
+  fetched_at: checked,
+  stale: false,
+  monitors: [
+    {
+      id: 2,
+      group: 'relay-pro',
+      mode: 'responses',
+      enabled: true,
+      models: [
+        {
+          id: 'pc-astra',
+          model: 'up-astra',
+          reasoning_effort: 'low',
+          generation_status: 'success',
+          checksum_status: 'matched',
+          completed_at: upstreamChecked,
+          duration_ms: 2345,
+        },
+        {
+          id: 'pc-sol',
+          model: 'up-sol',
+          reasoning_effort: 'high',
+          generation_status: 'failed',
+          checksum_status: 'pending',
+          completed_at: upstreamChecked + 60,
+          duration_ms: 3456,
+          error: 'Upstream request rejected',
+        },
+        {
+          id: 'pc-mid',
+          model: 'up-mid',
+          reasoning_effort: 'medium',
+          generation_status: 'success',
+          checksum_status: 'mismatched',
+          completed_at: upstreamChecked + 120,
+          duration_ms: 4567,
+        },
+        {
+          id: 'pc-late',
+          model: 'up-late',
+          reasoning_effort: 'low',
+          generation_status: 'success',
+          checksum_status: 'pending',
+          completed_at: upstreamChecked + 180,
+          duration_ms: 5678,
+        },
+      ],
+      recent: [
+        {
+          id: 'pc-astra',
+          model: 'up-astra',
+          reasoning_effort: 'low',
+          generation_status: 'success',
+          checksum_status: 'matched',
+          completed_at: upstreamChecked,
+          duration_ms: 2345,
+        },
+        {
+          id: 'pc-astra-old',
+          model: 'up-astra',
+          reasoning_effort: 'low',
+          generation_status: 'success',
+          checksum_status: 'mismatched',
+          completed_at: upstreamChecked - 60,
+          duration_ms: 1000,
+        },
+      ],
+    },
+    {
+      id: 7,
+      group: 'relay-paused',
+      mode: 'responses',
+      enabled: false,
+      models: [],
+      recent: [],
+    },
+  ],
+}
 let client: QueryClient
 let snapshot: Snapshot
+let upstream: UpstreamSnapshot | 'error'
 
 function signIn(id: number, role: number) {
   useAuthStore.setState({
@@ -74,6 +156,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
   snapshot = { running: false, rows: [row] }
+  upstream = upstreamSnapshot
   signIn(1, ROLE.USER)
   vi.spyOn(api, 'post').mockRejectedValue(new Error('Unexpected model call'))
   vi.spyOn(api, 'put').mockRejectedValue(
@@ -82,6 +165,12 @@ beforeEach(() => {
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/pelican') {
       return { data: { success: true, data: snapshot } }
+    }
+    if (url === '/api/pelican/upstream') {
+      if (upstream === 'error') {
+        return { data: { success: false, message: 'Upstream unavailable' } }
+      }
+      return { data: { success: true, data: upstream } }
     }
     if (url.startsWith('/api/pelican/art/')) {
       return { data: { success: true, data: { svg: drawing } } }
@@ -268,6 +357,63 @@ it('retries a failed image fetch without running the model or losing the history
   expect(api.post).not.toHaveBeenCalled()
 })
 
+it('labels upstream results with their source and never shows a failed or changed check as healthy', async () => {
+  render(page())
+  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  const [pro, paused] = await within(panel).findAllByRole('listitem', {
+    name: /Upstream checks/,
+  })
+  expect(pro).toHaveTextContent('relay-pro')
+  expect(pro).toHaveTextContent('Matches baseline')
+  expect(pro).toHaveTextContent('Upstream check failed')
+  expect(pro).toHaveTextContent('Upstream request rejected')
+  expect(pro).toHaveTextContent('Differs from baseline')
+  expect(paused).toHaveTextContent('Paused')
+  // A changed drawing is a warning and a failed one an error, as on the
+  // upstream's own page; a check not compared yet is not called either.
+  const rows = within(within(pro).getByRole('list', { name: 'Models' }))
+  expect(
+    rows
+      .getByText('Differs from baseline')
+      .closest('[data-slot="status-badge"]')
+  ).toHaveClass('text-warning')
+  expect(
+    rows
+      .getByText('Upstream check failed')
+      .closest('[data-slot="status-badge"]')
+  ).toHaveClass('text-destructive')
+  expect(rows.getByText('Pending')).toBeVisible()
+  expect(panel).toHaveTextContent(
+    'Published by the upstream this site relays through.'
+  )
+  expect(panel).toHaveTextContent('Data refreshed')
+  const link = within(panel).getByRole('link', { name: '吉吉 API' })
+  expect(link).toHaveAttribute('href', 'https://www.jiji.cc/extension/pelican')
+  expect(link).toHaveAttribute('target', '_blank')
+  expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'))
+})
+
+it('marks upstream results as possibly outdated when the server serves its last copy', async () => {
+  upstream = { ...upstreamSnapshot, stale: true }
+  render(page())
+  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  expect(await within(panel).findByText('May be outdated')).toBeVisible()
+  expect(within(panel).queryByText('Up to date')).not.toBeInTheDocument()
+})
+
+it('shows an upstream failure apart from this site’s own checks and retries it', async () => {
+  upstream = 'error'
+  render(page())
+  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  expect(await within(panel).findByText('Upstream unavailable')).toBeVisible()
+  expect(
+    await screen.findByRole('article', { name: 'alpha · main · chat' })
+  ).toBeVisible()
+  upstream = upstreamSnapshot
+  await userEvent.click(within(panel).getByRole('button', { name: 'Retry' }))
+  expect(await within(panel).findByText('Matches baseline')).toBeVisible()
+})
+
 it('reformats the latency and check time when the interface language changes', async () => {
   const i18n = createInstance()
   const languages = [
@@ -289,6 +435,9 @@ it('reformats the latency and check time when the interface language changes', a
   })
   render(<I18nextProvider i18n={i18n}>{page()}</I18nextProvider>)
   const card = await screen.findByRole('article')
+  const [relayCard] = await screen.findAllByRole('listitem', {
+    name: /Upstream checks/,
+  })
   for (const [index, locale] of [
     'zh-CN',
     'zh-TW',
@@ -307,6 +456,12 @@ it('reformats the latency and check time when the interface language changes', a
     )
     expect(card.textContent).toContain(
       new Date(checked * 1000).toLocaleString(locale)
+    )
+    expect(relayCard.textContent).toContain(
+      `${new Intl.NumberFormat(locale).format(2345)} ms`
+    )
+    expect(relayCard.textContent).toContain(
+      new Date(upstreamChecked * 1000).toLocaleString(locale)
     )
   }
 })
