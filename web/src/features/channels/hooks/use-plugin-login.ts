@@ -106,7 +106,9 @@ export function usePluginLogin(options: UsePluginLoginOptions) {
   // vendor page sits in another tab and browsers throttle timers in this one.
   const step = state.step
   const deviceExpiresAt =
-    step?.type === 'device' && step.expires_at ? step.expires_at : null
+    (step?.type === 'device' || step?.type === 'browser') && step.expires_at
+      ? step.expires_at
+      : null
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (deviceExpiresAt === null) return

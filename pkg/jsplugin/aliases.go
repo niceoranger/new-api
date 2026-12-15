@@ -105,6 +105,7 @@ const (
 	CredentialType           = pluginkit.CredentialType
 	DefaultCallTimeout       = pluginkit.DefaultCallTimeout
 	DefaultConcurrency       = pluginkit.DefaultConcurrency
+	LoginStepBrowser         = pluginkit.LoginStepBrowser
 	LoginStepDevice          = pluginkit.LoginStepDevice
 	LoginStepDone            = pluginkit.LoginStepDone
 	LoginStepFields          = pluginkit.LoginStepFields

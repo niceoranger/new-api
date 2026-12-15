@@ -37,6 +37,7 @@ import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { usePluginLogin } from '../../hooks/use-plugin-login'
 import {
+  BrowserStep,
   DeviceStep,
   FieldsStep,
   PasteStep,
@@ -76,6 +77,17 @@ export function PluginLoginDialog(props: PluginLoginDialogProps) {
   let body: ReactNode = null
   if (step?.type === 'redirect') {
     body = <RedirectStep url={step.url} />
+  } else if (step?.type === 'browser') {
+    body = (
+      <BrowserStep
+        url={step.url}
+        hint={resolveLocalizedText(
+          step.hint,
+          i18n.resolvedLanguage || i18n.language
+        )}
+        secondsLeft={login.secondsLeft}
+      />
+    )
   } else if (step?.type === 'paste') {
     body = (
       <PasteStep
@@ -127,7 +139,11 @@ export function PluginLoginDialog(props: PluginLoginDialogProps) {
     problem = (
       <Alert variant='destructive'>
         <AlertCircle />
-        <AlertTitle>{t('The code has expired')}</AlertTitle>
+        <AlertTitle>
+          {login.state.step?.type === 'browser'
+            ? t('The sign-in has expired')
+            : t('The code has expired')}
+        </AlertTitle>
         <AlertAction>
           <Button size='sm' variant='outline' onClick={login.restart}>
             {t('Start again')}

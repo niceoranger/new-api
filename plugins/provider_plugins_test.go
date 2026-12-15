@@ -641,42 +641,6 @@ func TestAPIKeyProviderPluginsLoginAndSign(t *testing.T) {
 		headers   map[string]string
 	}{
 		{
-			key:     "workbuddy",
-			baseURL: "https://copilot.tencent.com",
-			path:    "/v2/chat/completions",
-			upstreams: map[string]string{
-				"/v1/chat/completions":      "/v2/chat/completions",
-				"/v1/messages":              "/v1/messages",
-				"/v1/messages/count_tokens": "/v1/messages/count_tokens",
-			},
-			headers: map[string]string{
-				"X-API-Key":        "sk-key-12345678",
-				"X-User-Id":        "anonymous_12345678",
-				"X-Product":        "SaaS",
-				"X-IDE-Type":       "WorkBuddy",
-				"X-IDE-Name":       "WorkBuddy",
-				"X-IDE-Version":    "5.13.1",
-				"X-Agent-Intent":   "craft",
-				"X-Agent-Purpose":  "conversation",
-				"X-Requested-With": "XMLHttpRequest",
-			},
-		},
-		{
-			key:     "workbuddy-ai",
-			baseURL: "https://www.workbuddy.ai",
-			path:    "/v2/chat/completions",
-			upstreams: map[string]string{
-				"/v1/chat/completions": "/v2/chat/completions",
-			},
-			headers: map[string]string{
-				"X-API-Key":     "sk-key-12345678",
-				"X-User-Id":     "anonymous_12345678",
-				"X-Product":     "SaaS",
-				"X-IDE-Type":    "WorkBuddy",
-				"X-IDE-Version": "5.12.4",
-			},
-		},
-		{
 			key:     "opencode-go",
 			baseURL: "https://opencode.ai",
 			path:    "/inference/go/openai/v1/chat/completions",
@@ -830,4 +794,264 @@ func TestOllamaCloudBalanceAndScheduled(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, step.Balance)
 	assert.Equal(t, 0.0, step.Balance.Windows[0].Used)
+}
+
+type workbuddyTestServer struct {
+	*httptest.Server
+	domain         string
+	mu             sync.Mutex
+	tokenPending   int
+	accountPending int
+	refreshStatus  int
+	refreshCode    int
+}
+
+func newWorkBuddyTestServer(t *testing.T, domain string) *workbuddyTestServer {
+	t.Helper()
+	server := &workbuddyTestServer{domain: domain, refreshStatus: http.StatusOK}
+	server.Server = httptest.NewServer(http.HandlerFunc(server.handle))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func (s *workbuddyTestServer) handle(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/v2/plugin/auth/state":
+		if r.Method != http.MethodPost || r.Header.Get("X-No-Authorization") != "true" ||
+			(r.URL.Query().Get("platform") != "workbuddy" && r.URL.Query().Get("platform") != "workbuddy-ai") {
+			http.Error(w, "bad state request", http.StatusBadRequest)
+			return
+		}
+		writeTestJSON(w, http.StatusOK, map[string]any{
+			"code": 0,
+			"data": map[string]any{"state": "state-1", "authUrl": "https://workbuddy.test/login"},
+		})
+	case "/v2/plugin/auth/token":
+		if r.Method != http.MethodGet || r.URL.Query().Get("state") != "state-1" {
+			http.Error(w, "bad token request", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		pending := s.tokenPending > 0
+		if pending {
+			s.tokenPending--
+		}
+		s.mu.Unlock()
+		if pending {
+			writeTestJSON(w, http.StatusOK, map[string]any{"code": 11217, "msg": "pending"})
+			return
+		}
+		writeTestJSON(w, http.StatusOK, map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"accessToken":      "wb-access-1",
+				"refreshToken":     "wb-refresh-1",
+				"expiresAt":        1900000000000,
+				"refreshExpiresAt": 1900000000000,
+				"domain":           s.domain,
+				"tokenType":        "Bearer",
+			},
+		})
+	case "/v2/plugin/login/account":
+		if r.Method != http.MethodGet || r.URL.Query().Get("state") != "state-1" ||
+			r.Header.Get("Authorization") != "Bearer wb-access-1" || r.Header.Get("X-Domain") != s.domain {
+			http.Error(w, "bad account request", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		pending := s.accountPending > 0
+		if pending {
+			s.accountPending--
+		}
+		s.mu.Unlock()
+		if pending {
+			writeTestJSON(w, http.StatusOK, map[string]any{"code": 12151, "msg": "pending"})
+			return
+		}
+		writeTestJSON(w, http.StatusOK, map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"uid":            "wb-uid",
+				"nickname":       "tester",
+				"phoneNumber":    "",
+				"enterpriseId":   "ent-1",
+				"enterpriseName": "Team",
+				"type":           "enterprise",
+			},
+		})
+	case "/v2/plugin/auth/token/refresh":
+		refreshToken := r.Header.Get("X-Refresh-Token")
+		if r.Method != http.MethodPost ||
+			(refreshToken != "wb-refresh-1" && refreshToken != "wb-refresh-2") ||
+			r.Header.Get("X-Auth-Refresh-Source") != "plugin" || r.Header.Get("X-Domain") != s.domain ||
+			r.Header.Get("X-Enterprise-Id") != "ent-1" || r.Header.Get("X-Tenant-Id") != "ent-1" {
+			http.Error(w, "bad refresh request", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		status, code := s.refreshStatus, s.refreshCode
+		s.mu.Unlock()
+		if status != http.StatusOK || code != 0 {
+			writeTestJSON(w, status, map[string]any{"code": code, "msg": "refresh token revoked"})
+			return
+		}
+		writeTestJSON(w, http.StatusOK, map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"accessToken":  "wb-access-2",
+				"refreshToken": "wb-refresh-2",
+				"expiresIn":    3600,
+				"domain":       s.domain,
+				"tokenType":    "Bearer",
+			},
+		})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func TestWorkBuddyProviderPluginsBrowserLoginRefreshAndSign(t *testing.T) {
+	for _, tc := range []struct {
+		key           string
+		platform      string
+		domain        string
+		version       string
+		userAgentPart string
+	}{
+		{"workbuddy", "workbuddy", "copilot.tencent.com", "5.13.1", "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"},
+		{"workbuddy-ai", "workbuddy-ai", "www.workbuddy.ai", "5.12.4", "WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			server := newWorkBuddyTestServer(t, tc.domain)
+			plugin, err := jsplugin.CompilePlugin(mustBuiltinSource(t, tc.key), jsplugin.Options{Key: tc.key})
+			require.NoError(t, err)
+			assert.True(t, plugin.HasProviderHook("login"))
+			assert.True(t, plugin.HasProviderHook("refresh"))
+			assert.True(t, plugin.HasProviderHook("signRequest"))
+			ctx := jsplugin.WithFetcher(context.Background(), codexHTTPFetcher())
+
+			login := jsplugin.LoginContext{State: "flow-state", Nonce: "nonce-value", CodeVerifier: "verifier"}
+			started, err := plugin.CallLogin(ctx, server.URL, login, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, jsplugin.LoginStepBrowser, started.Type)
+			authorize, err := url.Parse(started.URL)
+			require.NoError(t, err)
+			assert.Equal(t, "workbuddy.test", authorize.Hostname())
+			assert.Equal(t, tc.version, authorize.Query().Get("version"))
+			assert.Len(t, authorize.Query().Get("loginSessionId"), 32)
+			assert.Equal(t, 2, started.Interval)
+			assert.Equal(t, 300, started.ExpiresIn)
+			assert.NotEmpty(t, started.Hint["en"])
+			assert.NotEmpty(t, started.Hint["zh"])
+			require.NotEmpty(t, started.Session)
+
+			server.mu.Lock()
+			server.tokenPending = 1
+			server.accountPending = 1
+			server.mu.Unlock()
+			login.Session = started.Session
+			pending, err := plugin.CallLogin(ctx, server.URL, login, nil, map[string]any{"poll": true})
+			require.NoError(t, err)
+			require.Equal(t, jsplugin.LoginStepPending, pending.Type)
+			require.NotEmpty(t, pending.Session)
+			login.Session = pending.Session
+
+			pending, err = plugin.CallLogin(ctx, server.URL, login, nil, map[string]any{"poll": true})
+			require.NoError(t, err)
+			require.Equal(t, jsplugin.LoginStepPending, pending.Type, "the account request is still pending")
+			require.NotEmpty(t, pending.Session)
+			var session struct {
+				Stage string `json:"stage"`
+			}
+			require.NoError(t, common.Unmarshal(pending.Session, &session))
+			assert.Equal(t, "account", session.Stage)
+			login.Session = pending.Session
+
+			done, err := plugin.CallLogin(ctx, server.URL, login, nil, map[string]any{"poll": true})
+			require.NoError(t, err)
+			require.Equal(t, jsplugin.LoginStepDone, done.Type)
+			require.NotNil(t, done.Result)
+			assert.Equal(t, tc.key+":wb-uid:ent-1", done.Result.AccountID)
+			assert.Equal(t, "tester · Team", done.Result.Label)
+			assert.EqualValues(t, 1900000000, done.Result.ExpiresAt)
+			var credential map[string]any
+			require.NoError(t, common.Unmarshal(done.Result.Credential, &credential))
+			assert.Equal(t, "wb-access-1", credential["access_token"])
+			assert.Equal(t, "wb-refresh-1", credential["refresh_token"])
+			assert.EqualValues(t, 1900000000, credential["expires_at"])
+			assert.Equal(t, tc.domain, credential["domain"])
+			assert.Equal(t, "wb-uid", credential["uid"])
+			assert.Equal(t, "ent-1", credential["enterprise_id"])
+			assert.Equal(t, "Team", credential["enterprise_name"])
+			assert.Equal(t, "browser", credential["source"])
+
+			refreshed, err := plugin.CallRefresh(ctx, jsplugin.CredentialContext{BaseURL: server.URL, Credential: done.Result.Credential})
+			require.NoError(t, err)
+			assert.False(t, refreshed.Relogin)
+			assert.Equal(t, "tester · Team", refreshed.Label)
+			assert.Equal(t, tc.key+":wb-uid:ent-1", refreshed.AccountID)
+			assert.Greater(t, refreshed.ExpiresAt, time.Now().Unix()+3500)
+			var updated map[string]any
+			require.NoError(t, common.Unmarshal(refreshed.Credential, &updated))
+			assert.Equal(t, "wb-access-2", updated["access_token"])
+			assert.Equal(t, "wb-refresh-2", updated["refresh_token"])
+			assert.Equal(t, "wb-uid", updated["uid"])
+			assert.Equal(t, "ent-1", updated["enterprise_id"])
+			assert.Equal(t, tc.domain, updated["domain"])
+
+			server.mu.Lock()
+			server.refreshStatus = http.StatusUnauthorized
+			server.mu.Unlock()
+			relogin, err := plugin.CallRefresh(ctx, jsplugin.CredentialContext{BaseURL: server.URL, Credential: refreshed.Credential})
+			require.NoError(t, err)
+			assert.True(t, relogin.Relogin)
+
+			server.mu.Lock()
+			server.refreshStatus = http.StatusOK
+			server.refreshCode = 12153
+			server.mu.Unlock()
+			relogin, err = plugin.CallRefresh(ctx, jsplugin.CredentialContext{BaseURL: server.URL, Credential: refreshed.Credential})
+			require.NoError(t, err)
+			assert.True(t, relogin.Relogin)
+
+			server.mu.Lock()
+			server.refreshCode = 0
+			server.refreshStatus = http.StatusBadGateway
+			server.mu.Unlock()
+			_, err = plugin.CallRefresh(ctx, jsplugin.CredentialContext{BaseURL: server.URL, Credential: refreshed.Credential})
+			require.ErrorContains(t, err, "status 502")
+
+			signed, err := plugin.CallSignRequest(ctx, jsplugin.CredentialContext{BaseURL: server.URL, Credential: refreshed.Credential}, "POST", server.URL+"/v2/chat/completions", map[string]string{}, "")
+			require.NoError(t, err)
+			assert.Equal(t, "Bearer wb-access-2", signed.Headers["Authorization"])
+			assert.Equal(t, "wb-uid", signed.Headers["X-User-Id"])
+			assert.Equal(t, tc.domain, signed.Headers["X-Domain"])
+			assert.Equal(t, "ent-1", signed.Headers["X-Enterprise-Id"])
+			assert.Equal(t, "ent-1", signed.Headers["X-Tenant-Id"])
+			assert.Equal(t, tc.userAgentPart, signed.Headers["User-Agent"])
+			assert.Equal(t, "SaaS", signed.Headers["X-Product"])
+			assert.Equal(t, tc.version, signed.Headers["X-IDE-Version"])
+			assert.Empty(t, signed.Headers["X-API-Key"])
+
+			staticKey := "sk-test-workbuddy-key-12345678"
+			keyCredential, err := common.Marshal(map[string]any{"api_key": staticKey})
+			require.NoError(t, err)
+			signed, err = plugin.CallSignRequest(ctx, jsplugin.CredentialContext{BaseURL: server.URL, Credential: keyCredential}, "POST", server.URL+"/v2/chat/completions", map[string]string{}, "")
+			require.NoError(t, err)
+			assert.Equal(t, "Bearer "+staticKey, signed.Headers["Authorization"])
+			assert.Equal(t, staticKey, signed.Headers["X-API-Key"])
+			assert.Equal(t, "anonymous_12345678", signed.Headers["X-User-Id"])
+
+			other, err := plugin.CallSignRequest(ctx, jsplugin.CredentialContext{BaseURL: server.URL, Credential: refreshed.Credential}, "POST", "https://other.example/v2/chat/completions", map[string]string{}, "")
+			require.NoError(t, err)
+			assert.Empty(t, other.Headers)
+		})
+	}
+}
+
+func mustBuiltinSource(t *testing.T, key string) string {
+	t.Helper()
+	source, err := builtinplugins.Source(key)
+	require.NoError(t, err)
+	return source
 }

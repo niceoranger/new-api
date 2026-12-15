@@ -51,6 +51,13 @@ export type PluginLoginStep =
   | { type: 'redirect'; url: string }
   | { type: 'paste'; url: string; hint?: LocalizedTextValue | null }
   | {
+      type: 'browser'
+      url: string
+      hint?: LocalizedTextValue | null
+      interval?: number
+      expires_at?: number
+    }
+  | {
       type: 'device'
       user_code: string
       verification_uri: string
@@ -129,7 +136,7 @@ function applyStep(
     ...settled,
     step,
     interval:
-      step.type === 'device'
+      step.type === 'device' || step.type === 'browser'
         ? pollInterval(step.interval, DEFAULT_POLL_INTERVAL)
         : state.interval,
   }
@@ -171,12 +178,17 @@ export function pluginLoginReducer(
 
 /** Steps the dialog keeps polling until the vendor confirms the login. */
 export function isPluginLoginPolling(step: PluginLoginStep | null): boolean {
-  return step?.type === 'device' || step?.type === 'pending'
+  return (
+    step?.type === 'device' ||
+    step?.type === 'browser' ||
+    step?.type === 'pending'
+  )
 }
 
 const STEP_TYPES = new Set<string>([
   'redirect',
   'paste',
+  'browser',
   'device',
   'pending',
   'fields',

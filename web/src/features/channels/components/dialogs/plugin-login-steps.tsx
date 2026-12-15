@@ -101,6 +101,42 @@ export function PluginCredentialDetails(props: {
   )
 }
 
+export function BrowserStep(props: {
+  url: string
+  hint?: string
+  secondsLeft: number | null
+}) {
+  const { t } = useTranslation()
+  const expired = props.secondsLeft === 0
+  let countdown = ''
+  if (props.secondsLeft !== null && !expired) {
+    const minutes = Math.floor(props.secondsLeft / 60)
+    const seconds = String(props.secondsLeft % 60).padStart(2, '0')
+    countdown = `${minutes}:${seconds}`
+  }
+  return (
+    <div className='flex flex-col gap-4'>
+      <p className='text-sm'>
+        {t(
+          'Sign in on the provider page in a new tab. This dialog updates when you finish.'
+        )}
+      </p>
+      {props.hint && (
+        <p className='text-muted-foreground text-sm'>{props.hint}</p>
+      )}
+      <VendorLink url={props.url} label={t('Open sign-in page')} />
+      {countdown && (
+        <p className='text-muted-foreground text-sm tabular-nums'>
+          {t('Sign-in expires in {{time}}', { time: countdown })}
+        </p>
+      )}
+      {!expired && (
+        <LoadingState inline size='sm' message={t('Waiting for sign-in...')} />
+      )}
+    </div>
+  )
+}
+
 export function RedirectStep(props: { url: string }) {
   const { t } = useTranslation()
   return (

@@ -245,6 +245,7 @@ export function login(ctx, input) {
     if (MODE === "paste") return {type: "paste", url: authorizeURL(ctx), hint: {en: "Paste the address"}, session: {secret: "session-secret"}};
     if (MODE === "fields") return {type: "fields", session: {secret: "session-secret"}, fields: [{name: "api_token", label: "Token", type: "password", required: true}, {name: "note", label: {en: "Note"}}]};
     const device = post(ctx, "/oauth/device", {}).body;
+    if (MODE === "browser") return {type: "browser", url: authorizeURL(ctx), hint: {en: "Sign in in your browser"}, interval: 1, expiresIn: 60, session: {secret: "session-secret", device: device.device_code}};
     return {type: "device", userCode: device.user_code, verificationUri: ctx.baseUrl + "/device", interval: 1, expiresIn: MODE === "shortdevice" ? 1 : device.expires_in, session: {device: device.device_code}};
   }
   if (input.callback) {

@@ -69,6 +69,22 @@ describe('pluginLoginReducer', () => {
     assert.equal(state.interval, 12)
   })
 
+  test('a browser step keeps its page on screen during polling', () => {
+    const browser: PluginLoginStep = {
+      type: 'browser',
+      url: 'https://vendor.example/login',
+      hint: { en: 'Sign in in your browser' },
+      interval: 2,
+      expires_at: 1_900_000_300,
+    }
+    const state = run(
+      { type: 'started', flow: 'flow-1', step: browser },
+      { type: 'received', step: { type: 'pending', interval: 4 } }
+    )
+    assert.deepEqual(state.step, browser)
+    assert.equal(state.interval, 4)
+  })
+
   test('a pending step without a code on screen is shown as is', () => {
     const state = run(
       { type: 'started', flow: 'flow-1', step: { type: 'pending' } },

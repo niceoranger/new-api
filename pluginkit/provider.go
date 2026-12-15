@@ -207,6 +207,7 @@ type LoginStep struct {
 const (
 	LoginStepRedirect = "redirect"
 	LoginStepPaste    = "paste"
+	LoginStepBrowser  = "browser"
 	LoginStepDevice   = "device"
 	LoginStepPending  = "pending"
 	LoginStepFields   = "fields"
@@ -1515,7 +1516,7 @@ func decodeLoginStep(result any) (LoginStep, error) {
 	}
 	stepType, err := optionalString(object, "type", "")
 	if err != nil || stepType == "" {
-		return LoginStep{}, fmt.Errorf("type must be one of redirect, paste, device, pending, fields or done")
+		return LoginStep{}, fmt.Errorf("type must be one of redirect, paste, browser, device, pending, fields or done")
 	}
 	step := LoginStep{Type: stepType}
 	if value, exists := object["session"]; exists && stepType != LoginStepDone {
@@ -1541,6 +1542,24 @@ func decodeLoginStep(result any) (LoginStep, error) {
 			return LoginStep{}, err
 		}
 		if step.Issuer, err = optionalString(object, "issuer", ""); err != nil {
+			return LoginStep{}, err
+		}
+		if value, exists := object["hint"]; exists && value != nil {
+			if step.Hint, err = decodeLocalizedText(value, "hint", maxLoginTextRunes); err != nil {
+				return LoginStep{}, err
+			}
+		}
+	case LoginStepBrowser:
+		if err = allowMembers(object, "", "type", "url", "interval", "expiresIn", "hint", "session"); err != nil {
+			return LoginStep{}, err
+		}
+		if step.URL, err = loginURLMember(object, "url", true); err != nil {
+			return LoginStep{}, err
+		}
+		if step.Interval, err = loginSecondsMember(object, "interval"); err != nil {
+			return LoginStep{}, err
+		}
+		if step.ExpiresIn, err = loginSecondsMember(object, "expiresIn"); err != nil {
 			return LoginStep{}, err
 		}
 		if value, exists := object["hint"]; exists && value != nil {

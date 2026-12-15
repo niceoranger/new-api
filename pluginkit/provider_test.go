@@ -309,6 +309,10 @@ func TestLoginStepsDecode(t *testing.T) {
 	assert.Equal(t, 7, step.Interval)
 	assert.Equal(t, 600, step.ExpiresIn)
 
+	step, err = loginStep(t, `{type: "browser", url: "https://auth.example/login", hint: {en: "Sign in"}, interval: 3, expiresIn: 300, session: {state: "s"}}`)
+	require.NoError(t, err)
+	assert.Equal(t, LoginStep{Type: LoginStepBrowser, URL: "https://auth.example/login", Hint: LocalizedText{"en": "Sign in"}, Interval: 3, ExpiresIn: 300, Session: json.RawMessage(`{"state":"s"}`)}, step)
+
 	step, err = loginStep(t, `{type: "fields", fields: [{name: "api_token", label: "Token", type: "password", required: true, description: {en: "From the console"}}, {name: "note", label: "Note"}]}`)
 	require.NoError(t, err)
 	assert.Equal(t, "password", step.Fields[0].Type)
@@ -333,6 +337,8 @@ func TestLoginStepsRejected(t *testing.T) {
 		"hint on redirect":     {`{type: "redirect", url: "https://a.example", hint: "x"}`, `unknown member "hint"`},
 		"session on done":      {`{type: "done", credential: {}, session: 1}`, `unknown member "session"`},
 		"no url":               {`{type: "redirect"}`, "url is required"},
+		"browser without url":  {`{type: "browser"}`, "url is required"},
+		"browser script url":   {`{type: "browser", url: "javascript:alert(1)"}`, "absolute http(s) URL"},
 		"script url":           {`{type: "redirect", url: "javascript:alert(1)"}`, "absolute http(s) URL"},
 		"relative url":         {`{type: "paste", url: "/login"}`, "absolute http(s) URL"},
 		"url with credentials": {`{type: "redirect", url: "https://user:pass@a.example"}`, "absolute http(s) URL"},

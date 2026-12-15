@@ -460,3 +460,49 @@ test('the fields step masks password fields and requires values', async () => {
     expect.anything()
   )
 })
+
+test('the browser step opens the sign-in page and polls automatically', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-10-31T00:00:00Z'))
+  const now = Math.floor(Date.now() / 1000)
+  const post = mockServer({
+    [START_URL]: [
+      ok({
+        flow: 'flow-1',
+        step: {
+          type: 'browser',
+          url: 'https://vendor.example/login',
+          hint: { en: 'Sign in in your browser' },
+          interval: 2,
+          expires_at: now + 300,
+        },
+      }),
+    ],
+    [CONTINUE_URL]: [ok({ step: done })],
+  })
+  renderDialog({})
+  await flush()
+
+  const dialog = screen.getByRole('dialog', {
+    name: 'Log in to Account Plugin',
+  })
+  const link = within(dialog).getByRole('link', {
+    name: 'Open sign-in page',
+  })
+  expect(link).toHaveAttribute('href', 'https://vendor.example/login')
+  expect(link).toHaveAttribute('target', '_blank')
+  expect(within(dialog).getByText('Sign in in your browser')).toBeVisible()
+  expect(within(dialog).getByText('Sign-in expires in 5:00')).toBeVisible()
+  expect(within(dialog).queryByText('ABCD-EFGH')).not.toBeInTheDocument()
+  expect(post).toHaveBeenCalledTimes(1)
+
+  await act(() => vi.advanceTimersByTimeAsync(1900))
+  expect(post).toHaveBeenCalledTimes(1)
+  await act(() => vi.advanceTimersByTimeAsync(100))
+  expect(post).toHaveBeenLastCalledWith(
+    CONTINUE_URL,
+    { flow: 'flow-1', input: { poll: true } },
+    expect.anything()
+  )
+  expect(within(dialog).getByText('Logged in')).toBeVisible()
+})

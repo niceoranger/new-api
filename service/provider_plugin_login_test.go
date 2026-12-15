@@ -191,6 +191,37 @@ func TestPluginLoginDevice(t *testing.T) {
 	assert.Equal(t, "Bearer access-1", storedCredential(t, f.channel.Id, 0).Headers["Authorization"])
 }
 
+func TestPluginLoginBrowser(t *testing.T) {
+	f := newLoginFixture(t, "login-browser", "browser")
+	f.server.devicePend.Store(1)
+
+	started := f.start(t)
+	require.Equal(t, "browser", started.Step.Type)
+	assert.Contains(t, started.Step.URL, f.server.URL+"/authorize?")
+	assert.Equal(t, jsplugin.LocalizedText{"en": "Sign in in your browser"}, started.Step.Hint)
+	assert.Equal(t, 1, started.Step.Interval)
+	assert.InDelta(t, time.Now().Add(time.Minute).Unix(), started.Step.ExpiresAt, 5)
+
+	poll := PluginLoginInput{Poll: true}
+	early, err := ContinuePluginLogin(context.Background(), loginAdmin, f.channel.Id, started.Flow, poll)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", early.Step.Type)
+	assert.EqualValues(t, 0, f.server.tokenCalls.Load())
+
+	time.Sleep(1100 * time.Millisecond)
+	pending, err := ContinuePluginLogin(context.Background(), loginAdmin, f.channel.Id, started.Flow, poll)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", pending.Step.Type)
+	assert.EqualValues(t, 1, f.server.tokenCalls.Load())
+
+	time.Sleep(1100 * time.Millisecond)
+	done, err := ContinuePluginLogin(context.Background(), loginAdmin, f.channel.Id, started.Flow, poll)
+	require.NoError(t, err)
+	assert.Equal(t, "done", done.Step.Type)
+	assert.EqualValues(t, 2, f.server.tokenCalls.Load())
+	assert.Equal(t, "Bearer access-1", storedCredential(t, f.channel.Id, 0).Headers["Authorization"])
+}
+
 func TestPluginLoginDeviceExpires(t *testing.T) {
 	f := newLoginFixture(t, "login-device-end", "shortdevice")
 	started := f.start(t)
