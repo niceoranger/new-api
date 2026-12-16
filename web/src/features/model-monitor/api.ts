@@ -72,7 +72,6 @@ export type UpstreamMonitor = {
   mode: string
   enabled: boolean
   models: UpstreamCheck[]
-  recent: UpstreamCheck[]
 }
 
 export type UpstreamSnapshot = {
@@ -117,6 +116,25 @@ export async function getPelican<T>(
     disableDuplicate: true,
   })
   return requireServerSuccess(data).data
+}
+
+// An <img> request cannot carry the dashboard token, so a drawing is fetched
+// through the shared client like other gateway images.
+export async function getPelicanUpstreamArt(
+  id: string,
+  signal: AbortSignal
+): Promise<Blob | null> {
+  const response = await api.get<Blob>(
+    `/api/pelican/upstream/art/${encodeURIComponent(id)}`,
+    {
+      responseType: 'blob',
+      signal,
+      disableDuplicate: true,
+      skipErrorHandler: true,
+      skipBusinessError: true,
+    }
+  )
+  return response.data.type.startsWith('image/') ? response.data : null
 }
 
 export async function updatePelican(request: PelicanAction): Promise<void> {

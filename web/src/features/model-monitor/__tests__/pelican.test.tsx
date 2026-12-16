@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -102,26 +109,6 @@ const upstreamSnapshot: UpstreamSnapshot = {
           duration_ms: 5678,
         },
       ],
-      recent: [
-        {
-          id: 'pc-astra',
-          model: 'up-astra',
-          reasoning_effort: 'low',
-          generation_status: 'success',
-          checksum_status: 'matched',
-          completed_at: upstreamChecked,
-          duration_ms: 2345,
-        },
-        {
-          id: 'pc-astra-old',
-          model: 'up-astra',
-          reasoning_effort: 'low',
-          generation_status: 'success',
-          checksum_status: 'mismatched',
-          completed_at: upstreamChecked - 60,
-          duration_ms: 1000,
-        },
-      ],
     },
     {
       id: 7,
@@ -129,13 +116,16 @@ const upstreamSnapshot: UpstreamSnapshot = {
       mode: 'responses',
       enabled: false,
       models: [],
-      recent: [],
     },
   ],
 }
 let client: QueryClient
 let snapshot: Snapshot
 let upstream: UpstreamSnapshot | 'error'
+// Record ids whose drawing cannot be loaded in the current test.
+let brokenArt: Set<string>
+const createObjectURL = vi.fn((_blob: Blob) => 'blob:drawing')
+const revokeObjectURL = vi.fn()
 
 function signIn(id: number, role: number) {
   useAuthStore.setState({
@@ -157,6 +147,17 @@ beforeEach(() => {
   })
   snapshot = { running: false, rows: [row] }
   upstream = upstreamSnapshot
+  brokenArt = new Set()
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: createObjectURL,
+  })
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: revokeObjectURL,
+  })
   signIn(1, ROLE.USER)
   vi.spyOn(api, 'post').mockRejectedValue(new Error('Unexpected model call'))
   vi.spyOn(api, 'put').mockRejectedValue(
@@ -171,6 +172,18 @@ beforeEach(() => {
         return { data: { success: false, message: 'Upstream unavailable' } }
       }
       return { data: { success: true, data: upstream } }
+    }
+    if (url.startsWith('/api/pelican/upstream/art/')) {
+      const id = decodeURIComponent(
+        url.slice('/api/pelican/upstream/art/'.length)
+      )
+      if (brokenArt.has(id)) {
+        // The gateway answers a drawing it cannot provide with an error envelope.
+        return {
+          data: new Blob(['{"success":false}'], { type: 'application/json' }),
+        }
+      }
+      return { data: new Blob([`drawing of ${id}`], { type: 'image/webp' }) }
     }
     if (url.startsWith('/api/pelican/art/')) {
       return { data: { success: true, data: { svg: drawing } } }
@@ -194,6 +207,8 @@ afterEach(() => {
   cleanup()
   client.clear()
   useAuthStore.setState({ auth })
+  Reflect.deleteProperty(URL, 'createObjectURL')
+  Reflect.deleteProperty(URL, 'revokeObjectURL')
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -309,8 +324,11 @@ it('compares the last good drawings only on demand and identifies the older one 
   )
   expect(dialog.getByText('Wheels')).toHaveTextContent('Passed')
   expect(dialog.getByText('Loop')).toHaveTextContent('Failed')
+  // The drawings of this site's own checks stay unloaded until asked for.
   expect(
-    vi.mocked(api.get).mock.calls.some(([url]) => url.includes('/art/'))
+    vi
+      .mocked(api.get)
+      .mock.calls.some(([url]) => url.startsWith('/api/pelican/art/'))
   ).toBe(false)
   const toggle = dialog.getByRole('switch', { name: 'Show preview' })
   expect(toggle).not.toBeChecked()
@@ -383,6 +401,18 @@ it('labels upstream results with their source and never shows a failed or change
       .closest('[data-slot="status-badge"]')
   ).toHaveClass('text-destructive')
   expect(rows.getByText('Pending')).toBeVisible()
+  // Every model shows the drawing of its latest check, loaded only when it
+  // scrolls into view.
+  const drawing = await within(pro).findByRole('img', {
+    name: 'Drawing · up-astra',
+  })
+  expect(drawing).toHaveAttribute('src', 'blob:drawing')
+  expect(drawing).toHaveAttribute('loading', 'lazy')
+  expect(api.get).toHaveBeenCalledWith(
+    '/api/pelican/upstream/art/pc-astra',
+    expect.objectContaining({ responseType: 'blob' })
+  )
+  expect(revokeObjectURL).not.toHaveBeenCalled()
   expect(panel).toHaveTextContent(
     'Published by the upstream this site relays through.'
   )
@@ -412,6 +442,53 @@ it('shows an upstream failure apart from this site’s own checks and retries it
   upstream = upstreamSnapshot
   await userEvent.click(within(panel).getByRole('button', { name: 'Retry' }))
   expect(await within(panel).findByText('Matches baseline')).toBeVisible()
+})
+
+it('keeps a place for a drawing that cannot be loaded and never asks for the drawing of a failed check', async () => {
+  brokenArt.add('pc-astra')
+  render(page())
+  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  expect(
+    await within(panel).findByRole('img', { name: 'Failed to load image' })
+  ).toBeVisible()
+  expect(
+    within(panel).queryByRole('img', { name: 'Drawing · up-astra' })
+  ).not.toBeInTheDocument()
+  expect(
+    await within(panel).findByRole('img', { name: 'Drawing · up-mid' })
+  ).toBeVisible()
+  const requested = vi.mocked(api.get).mock.calls.map(([url]) => url)
+  expect(requested).not.toContain('/api/pelican/upstream/art/pc-sol')
+})
+
+it('shows a drawing again when a newly fetched one arrives after a decode failure', async () => {
+  render(page())
+  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  const drawing = await within(panel).findByRole('img', {
+    name: 'Drawing · up-astra',
+  })
+  fireEvent.error(drawing)
+  expect(
+    await within(panel).findByRole('img', { name: 'Failed to load image' })
+  ).toBeVisible()
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['pelican', 'upstream', 'art'] })
+  })
+  expect(
+    await within(panel).findByRole('img', { name: 'Drawing · up-astra' })
+  ).toBeVisible()
+  expect(
+    within(panel).queryByRole('img', { name: 'Failed to load image' })
+  ).not.toBeInTheDocument()
+})
+
+it('releases the drawings when the page is closed', async () => {
+  const { unmount } = render(page())
+  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  await within(panel).findAllByRole('img', { name: /^Drawing · / })
+  expect(revokeObjectURL).not.toHaveBeenCalled()
+  unmount()
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:drawing')
 })
 
 it('reformats the latency and check time when the interface language changes', async () => {
@@ -458,7 +535,7 @@ it('reformats the latency and check time when the interface language changes', a
       new Date(checked * 1000).toLocaleString(locale)
     )
     expect(relayCard.textContent).toContain(
-      `${new Intl.NumberFormat(locale).format(2345)} ms`
+      `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(2.345)} s`
     )
     expect(relayCard.textContent).toContain(
       new Date(upstreamChecked * 1000).toLocaleString(locale)

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -372,11 +373,24 @@ func (f *pelicanUpstreamFake) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			{"id":7,"enabled":false,"visible":false,"protocol":"responses","group":{"name":"Hidden group"},"modelConfigs":[{"model":"m-x"}]}]}`)
 	case "/monitors/2/history":
 		_, _ = io.WriteString(w, `{"code":0,"data":{"items":[
-			{"id":"pc-a1","model":"m-a","reasoningEffort":"low","checksumStatus":"matched","generationStatus":"success","completedAt":"2026-12-15T10:00:00Z","durationMs":1000},
-			{"id":"pc-b1","model":"m-b","reasoningEffort":"high","checksumStatus":"pending","generationStatus":"failed","completedAt":"2026-12-15T10:05:00Z","durationMs":2000,"error":"upstream request failed"},
-			{"id":"pc-a0","model":"m-a","reasoningEffort":"low","checksumStatus":"matched","generationStatus":"success","completedAt":"2026-12-15T09:30:00Z","durationMs":1500},
-			{"id":"pc-b0","model":"m-b","reasoningEffort":"high","checksumStatus":"mismatched","generationStatus":"success","completedAt":"2026-12-15T09:35:00Z","durationMs":900},
-			{"id":"pc-c0","model":"m-c","reasoningEffort":"low","checksumStatus":"pending","generationStatus":"success","completedAt":"yesterday","durationMs":500}]}}`)
+			{"id":"pc_11111111111111111111111111111111","model":"m-a","reasoningEffort":"low","checksumStatus":"matched","generationStatus":"success","completedAt":"2026-12-15T10:00:00Z","durationMs":1000},
+			{"id":"pc_22222222222222222222222222222222","model":"m-b","reasoningEffort":"high","checksumStatus":"pending","generationStatus":"failed","completedAt":"2026-12-15T10:05:00Z","durationMs":2000,"error":"upstream request failed"},
+			{"id":"pc_33333333333333333333333333333333","model":"m-a","reasoningEffort":"low","checksumStatus":"matched","generationStatus":"success","completedAt":"2026-12-15T09:30:00Z","durationMs":1500},
+			{"id":"pc_44444444444444444444444444444444","model":"m-b","reasoningEffort":"high","checksumStatus":"mismatched","generationStatus":"success","completedAt":"2026-12-15T09:35:00Z","durationMs":900},
+			{"id":"pc_55555555555555555555555555555555","model":"m-c","reasoningEffort":"low","checksumStatus":"pending","generationStatus":"success","completedAt":"yesterday","durationMs":500},
+			{"id":"pc_66666666666666666666666666666666","model":"m-e","reasoningEffort":"low","checksumStatus":"matched","generationStatus":"success","completedAt":"2026-12-15T10:10:00Z","durationMs":100}]}}`)
+	case "/screenshots/pc_11111111111111111111111111111111":
+		w.Header().Set("Content-Type", "image/webp")
+		_, _ = io.WriteString(w, "RIFF-fake-screenshot")
+	case "/screenshots/pc_55555555555555555555555555555555":
+		w.Header().Set("Content-Type", "image/svg+xml")
+		_, _ = io.WriteString(w, "<svg onload='alert(1)'/>")
+	case "/screenshots/pc_66666666666666666666666666666666":
+		w.Header().Set("Content-Type", "image/webp")
+		_, _ = w.Write(bytes.Repeat([]byte{0}, pelicanUpstreamArtSize+1))
+	case "/screenshots/pc_22222222222222222222222222222222":
+		// The failed record never got a screenshot.
+		http.NotFound(w, r)
 	default:
 		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
 	}
@@ -395,7 +409,25 @@ func setupPelicanUpstream(t *testing.T) *pelicanUpstreamFake {
 		pelicanUpstream.Lock()
 		pelicanUpstream.snapshot, pelicanUpstream.fetchedAt, pelicanUpstream.retryAt = pelicanUpstreamSnapshot{}, time.Time{}, time.Time{}
 		pelicanUpstream.Unlock()
+		pelicanUpstreamArts.Lock()
+		clear(pelicanUpstreamArts.items)
+		clear(pelicanUpstreamArts.published)
+		pelicanUpstreamArts.Unlock()
 	})
+	return fake
+}
+
+func (f *pelicanUpstreamFake) requestedScreenshots() []string {
+	return slices.DeleteFunc(f.requested(), func(p string) bool { return !strings.HasPrefix(p, "/screenshots/") })
+}
+
+// setupPelicanUpstreamArt loads the feed once. That is what publishes the
+// records whose screenshots may be asked for.
+func setupPelicanUpstreamArt(t *testing.T) *pelicanUpstreamFake {
+	t.Helper()
+	fake := setupPelicanUpstream(t)
+	success, _, _ := pelicanUpstreamResponse(t)
+	require.True(t, success)
 	return fake
 }
 
@@ -434,7 +466,7 @@ func TestGetPelicanUpstream(t *testing.T) {
 		assert.True(t, monitor.Enabled)
 		// m-a is listed twice in the source and keeps one row.
 		require.Len(t, monitor.Models, 3)
-		assert.Equal(t, "pc-a1", monitor.Models[0].ID)
+		assert.Equal(t, "pc_11111111111111111111111111111111", monitor.Models[0].ID)
 		assert.Equal(t, "m-a", monitor.Models[0].Model)
 		assert.Equal(t, "low", monitor.Models[0].ReasoningEffort)
 		assert.Equal(t, "matched", monitor.Models[0].ChecksumStatus)
@@ -448,11 +480,6 @@ func TestGetPelicanUpstream(t *testing.T) {
 		// A time the source cannot express is left empty, not turned into a date.
 		assert.Equal(t, "m-c", monitor.Models[2].Model)
 		assert.Zero(t, monitor.Models[2].CompletedAt)
-		recent := make([]string, 0, len(monitor.Recent))
-		for _, check := range monitor.Recent {
-			recent = append(recent, check.Model+"@"+time.Unix(check.CompletedAt, 0).UTC().Format("15:04"))
-		}
-		assert.Equal(t, []string{"m-b@10:05", "m-a@10:00", "m-b@09:35", "m-a@09:30", "m-c@00:00"}, recent)
 		assert.ElementsMatch(t, []string{"/monitors", "/monitors/2/history"}, fake.requested())
 	})
 
@@ -511,5 +538,87 @@ func TestGetPelicanUpstream(t *testing.T) {
 		fake.failing.Store(true)
 		success, _, _ = pelicanUpstreamResponse(t)
 		assert.False(t, success)
+	})
+}
+
+func pelicanUpstreamArtResponse(t *testing.T, id string) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Params = gin.Params{{Key: "id", Value: id}}
+	GetPelicanUpstreamArt(c)
+	return recorder
+}
+
+func TestGetPelicanUpstreamArt(t *testing.T) {
+	const drawn = "pc_11111111111111111111111111111111"
+	const failed = "pc_22222222222222222222222222222222"
+	const vector = "pc_55555555555555555555555555555555"
+	const huge = "pc_66666666666666666666666666666666"
+	const unknown = "pc_99999999999999999999999999999999"
+
+	t.Run("serves a screenshot once and keeps it for the next visitor", func(t *testing.T) {
+		fake := setupPelicanUpstreamArt(t)
+		first := pelicanUpstreamArtResponse(t, drawn)
+		require.Equal(t, http.StatusOK, first.Code)
+		assert.Equal(t, "image/webp", first.Header().Get("Content-Type"))
+		assert.Equal(t, "RIFF-fake-screenshot", first.Body.String())
+		assert.Equal(t, "private, max-age=3600", first.Header().Get("Cache-Control"))
+		assert.Equal(t, http.StatusOK, pelicanUpstreamArtResponse(t, drawn).Code)
+		assert.Equal(t, []string{"/screenshots/" + drawn}, fake.requestedScreenshots())
+	})
+
+	for _, id := range []string{"m-a", "pc_short", "../monitors", "pc_" + strings.Repeat("x", 65)} {
+		t.Run("refuses the id "+id[:min(len(id), 12)]+" without asking the source", func(t *testing.T) {
+			fake := setupPelicanUpstream(t)
+			assert.Equal(t, http.StatusNotFound, pelicanUpstreamArtResponse(t, id).Code)
+			assert.Empty(t, fake.requested())
+		})
+	}
+
+	t.Run("refuses a well-formed record the source has not published", func(t *testing.T) {
+		fake := setupPelicanUpstreamArt(t)
+		assert.Equal(t, http.StatusNotFound, pelicanUpstreamArtResponse(t, unknown).Code)
+		// A record is only fetchable while the feed still lists it.
+		pelicanUpstreamArts.Lock()
+		pelicanUpstreamArts.published[drawn] = time.Now().Add(-pelicanUpstreamArtTTL - time.Second)
+		pelicanUpstreamArts.Unlock()
+		assert.Equal(t, http.StatusNotFound, pelicanUpstreamArtResponse(t, drawn).Code)
+		assert.Empty(t, fake.requestedScreenshots())
+	})
+
+	for _, tc := range []struct {
+		name, id, want string
+	}{
+		{"a record without a screenshot", failed, "/screenshots/" + failed},
+		{"a screenshot that is not a raster image", vector, "/screenshots/" + vector},
+		{"a screenshot that is too large", huge, "/screenshots/" + huge},
+		{"an unreachable source", drawn, "/screenshots/" + drawn},
+	} {
+		t.Run("answers "+tc.name+" as a failure without asking the source twice", func(t *testing.T) {
+			fake := setupPelicanUpstreamArt(t)
+			if tc.name == "an unreachable source" {
+				fake.failing.Store(true)
+			}
+			first := pelicanUpstreamArtResponse(t, tc.id)
+			require.Equal(t, http.StatusBadGateway, first.Code)
+			assert.Contains(t, first.Body.String(), "Failed to load image")
+			assert.Equal(t, http.StatusBadGateway, pelicanUpstreamArtResponse(t, tc.id).Code)
+			assert.Equal(t, []string{tc.want}, fake.requestedScreenshots())
+		})
+	}
+
+	t.Run("asks for a failed screenshot again once the wait is over", func(t *testing.T) {
+		fake := setupPelicanUpstreamArt(t)
+		fake.failing.Store(true)
+		require.Equal(t, http.StatusBadGateway, pelicanUpstreamArtResponse(t, drawn).Code)
+		pelicanUpstreamArts.Lock()
+		art := pelicanUpstreamArts.items[drawn]
+		art.expiresAt = time.Now().Add(-time.Second)
+		pelicanUpstreamArts.items[drawn] = art
+		pelicanUpstreamArts.Unlock()
+		fake.failing.Store(false)
+		assert.Equal(t, http.StatusOK, pelicanUpstreamArtResponse(t, drawn).Code)
+		assert.Len(t, fake.requestedScreenshots(), 2)
 	})
 }

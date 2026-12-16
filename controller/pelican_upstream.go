@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 )
 
 // The relay upstream publishes its degradation checks as an anonymous feed and
@@ -27,8 +31,16 @@ const (
 	pelicanUpstreamTimeout      = 10 * time.Second
 	pelicanUpstreamResponseSize = 4 << 20
 	pelicanUpstreamMaxAge       = 24 * time.Hour
-	pelicanUpstreamRecent       = 6
 	pelicanUpstreamConcurrency  = 8
+)
+
+// A record's screenshot never changes, so one copy serves every visitor for an
+// hour. Only raster formats pass: an SVG would be active content on this origin.
+const (
+	pelicanUpstreamArtKeep     = 128
+	pelicanUpstreamArtSize     = 1 << 20
+	pelicanUpstreamArtTTL      = time.Hour
+	pelicanUpstreamArtRetryTTL = time.Minute
 )
 
 var (
@@ -64,8 +76,30 @@ type pelicanUpstreamMonitor struct {
 	Mode    string                 `json:"mode"`
 	Enabled bool                   `json:"enabled"`
 	Models  []pelicanUpstreamCheck `json:"models"`
-	Recent  []pelicanUpstreamCheck `json:"recent"`
 }
+
+type pelicanUpstreamArt struct {
+	contentType string
+	data        []byte
+	// err is set when the source did not provide the screenshot.
+	err       error
+	expiresAt time.Time
+}
+
+var (
+	pelicanUpstreamArtTypes = []string{"image/webp", "image/png", "image/jpeg", "image/gif", "image/avif"}
+	// Only record ids in the source's own format are ever sent back to it.
+	pelicanUpstreamArtID = regexp.MustCompile(`^pc_[A-Za-z0-9]{8,64}$`)
+	pelicanUpstreamArts  = struct {
+		sync.Mutex
+		flight singleflight.Group
+		items  map[string]pelicanUpstreamArt
+		// published remembers when each record was last seen in the feed. Only
+		// screenshots of these records can be asked for, so the endpoint cannot
+		// be used to pull arbitrary screenshots through this site.
+		published map[string]time.Time
+	}{items: map[string]pelicanUpstreamArt{}, published: map[string]time.Time{}}
+)
 
 type pelicanUpstreamSnapshot struct {
 	Source    pelicanUpstreamSource `json:"source"`
@@ -193,13 +227,16 @@ func fetchPelicanUpstream(ctx context.Context) (pelicanUpstreamSnapshot, error) 
 		FetchedAt: time.Now().Unix(),
 		Monitors:  make([]pelicanUpstreamMonitor, 0, len(monitors)),
 	}
+	published := make([]string, 0)
 	for i, monitor := range monitors {
-		// The gallery view of the source only keeps successful drawings. The
-		// history lists every check, so the newest record of each model is
-		// taken from there and a failed one is shown as failed.
+		// Every check of the source is listed in its history, so the newest record
+		// of each model is taken from there and a failed one is shown as failed.
 		items := histories[i].Data.Items
 		checks := make([]pelicanUpstreamCheck, 0, len(items))
 		for _, item := range items {
+			if pelicanUpstreamArtID.MatchString(item.ID) {
+				published = append(published, item.ID)
+			}
 			check := pelicanUpstreamCheck{
 				ID: item.ID, Model: item.Model, ReasoningEffort: item.ReasoningEffort,
 				GenerationStatus: item.GenerationStatus, ChecksumStatus: item.ChecksumStatus, DurationMS: item.DurationMS,
@@ -233,20 +270,109 @@ func fetchPelicanUpstream(ctx context.Context) (pelicanUpstreamSnapshot, error) 
 		}
 		snapshot.Monitors = append(snapshot.Monitors, pelicanUpstreamMonitor{
 			ID: monitor.ID, Group: monitor.Group.Name, Mode: monitor.Protocol, Enabled: monitor.Enabled,
-			Models: models, Recent: checks[:min(len(checks), pelicanUpstreamRecent)],
+			Models: models,
 		})
 	}
+	now := time.Now()
+	pelicanUpstreamArts.Lock()
+	for key, seen := range pelicanUpstreamArts.published {
+		if now.Sub(seen) > pelicanUpstreamArtTTL {
+			delete(pelicanUpstreamArts.published, key)
+		}
+	}
+	for _, id := range published {
+		pelicanUpstreamArts.published[id] = now
+	}
+	pelicanUpstreamArts.Unlock()
 	return snapshot, nil
 }
 
-func getPelicanUpstreamJSON(ctx context.Context, client *http.Client, path string, value any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pelicanUpstreamBaseURL+path, nil)
-	if err != nil {
-		return err
+func GetPelicanUpstreamArt(c *gin.Context) {
+	id := c.Param("id")
+	pelicanUpstreamArts.Lock()
+	seen, published := pelicanUpstreamArts.published[id]
+	pelicanUpstreamArts.Unlock()
+	// A record the source has not published lately is not fetched at all.
+	if !pelicanUpstreamArtID.MatchString(id) || !published || time.Since(seen) > pelicanUpstreamArtTTL {
+		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("No data available"))
+		return
 	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "new-api")
-	resp, err := client.Do(req)
+	art, err := loadPelicanUpstreamArt(id)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusBadGateway, common.NewMessage("Failed to load image"))
+		return
+	}
+	c.Header("Cache-Control", "private, max-age=3600")
+	c.Data(http.StatusOK, art.contentType, art.data)
+}
+
+// Concurrent callers for one screenshot share a single request to the source.
+// The result, a failure included, is the same for all of them.
+func loadPelicanUpstreamArt(id string) (pelicanUpstreamArt, error) {
+	pelicanUpstreamArts.Lock()
+	art, cached := pelicanUpstreamArts.items[id]
+	pelicanUpstreamArts.Unlock()
+	if !cached || time.Now().After(art.expiresAt) {
+		raw, _, _ := pelicanUpstreamArts.flight.Do(id, func() (any, error) {
+			pelicanUpstreamArts.Lock()
+			art, cached := pelicanUpstreamArts.items[id]
+			pelicanUpstreamArts.Unlock()
+			if cached && time.Now().Before(art.expiresAt) {
+				return art, nil
+			}
+			return fetchPelicanUpstreamArt(id), nil
+		})
+		art = raw.(pelicanUpstreamArt)
+	}
+	return art, art.err
+}
+
+func fetchPelicanUpstreamArt(id string) pelicanUpstreamArt {
+	ctx, cancel := context.WithTimeout(context.Background(), pelicanUpstreamTimeout)
+	defer cancel()
+	resp, err := getPelicanUpstream(ctx, service.GetHttpClient(), "/screenshots/"+url.PathEscape(id), "image/webp,image/*;q=0.8")
+	art := pelicanUpstreamArt{expiresAt: time.Now().Add(pelicanUpstreamArtTTL)}
+	if err == nil {
+		defer resp.Body.Close()
+		servedType := strings.TrimSpace(strings.ToLower(resp.Header.Get("Content-Type")))
+		mediaType, _, _ := strings.Cut(servedType, ";")
+		switch {
+		case resp.StatusCode != http.StatusOK:
+			err = fmt.Errorf("upstream returned status %d", resp.StatusCode)
+		case !slices.Contains(pelicanUpstreamArtTypes, mediaType):
+			err = fmt.Errorf("upstream returned content type %q", servedType)
+		default:
+			art.data, err = io.ReadAll(io.LimitReader(resp.Body, pelicanUpstreamArtSize+1))
+			if err == nil && len(art.data) > pelicanUpstreamArtSize {
+				err = errors.New("screenshot is too large")
+			}
+			art.contentType = mediaType
+		}
+	}
+	if err != nil {
+		// Logged here, where it happens once, and not by every visitor who is
+		// then told about it. A missing screenshot is not asked for again at once.
+		common.SysError(common.LogText("failed to load pelican upstream screenshot %s: %v", id, err))
+		art.err, art.data, art.contentType, art.expiresAt = err, nil, "", time.Now().Add(pelicanUpstreamArtRetryTTL)
+	}
+	pelicanUpstreamArts.Lock()
+	if len(pelicanUpstreamArts.items) >= pelicanUpstreamArtKeep {
+		for key, item := range pelicanUpstreamArts.items {
+			if time.Now().After(item.expiresAt) {
+				delete(pelicanUpstreamArts.items, key)
+			}
+		}
+		if len(pelicanUpstreamArts.items) >= pelicanUpstreamArtKeep {
+			clear(pelicanUpstreamArts.items)
+		}
+	}
+	pelicanUpstreamArts.items[id] = art
+	pelicanUpstreamArts.Unlock()
+	return art
+}
+
+func getPelicanUpstreamJSON(ctx context.Context, client *http.Client, path string, value any) error {
+	resp, err := getPelicanUpstream(ctx, client, path, "application/json")
 	if err != nil {
 		return err
 	}
@@ -255,4 +381,14 @@ func getPelicanUpstreamJSON(ctx context.Context, client *http.Client, path strin
 		return fmt.Errorf("upstream returned status %d", resp.StatusCode)
 	}
 	return common.DecodeJson(io.LimitReader(resp.Body, pelicanUpstreamResponseSize), value)
+}
+
+func getPelicanUpstream(ctx context.Context, client *http.Client, path, accept string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pelicanUpstreamBaseURL+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", accept)
+	req.Header.Set("User-Agent", "new-api")
+	return client.Do(req)
 }
