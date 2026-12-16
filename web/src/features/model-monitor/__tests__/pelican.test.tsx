@@ -36,7 +36,6 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ModelMonitor } from '..'
-import { PelicanPanel } from '../components/PelicanPanel'
 import type {
   PelicanRow,
   Snapshot,
@@ -44,6 +43,7 @@ import type {
   UpstreamRecordsCursor,
   UpstreamSnapshot,
 } from '../api'
+import { PelicanPanel } from '../components/PelicanPanel'
 
 const auth = useAuthStore.getState().auth
 const checked = 1771776000
@@ -302,17 +302,6 @@ beforeEach(() => {
     if (url.startsWith('/api/pelican/art/')) {
       return { data: { success: true, data: { svg: drawing } } }
     }
-    if (url === '/api/channels/model-status') {
-      const model_name = `traffic-${useAuthStore.getState().auth.user?.id}`
-      return {
-        data: {
-          success: true,
-          data: [
-            { model_name, requests: 2, successes: 1, avg_latency_ms: 1234 },
-          ],
-        },
-      }
-    }
     throw new Error(url)
   })
 })
@@ -327,36 +316,30 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('shows only upstream checks and personal traffic on the monitor page, even for an admin', async () => {
+it('shows only upstream results before and after switching to an admin', async () => {
+  async function expectOnlyUpstreamResults() {
+    const panel = screen.getByRole('region', { name: 'Upstream checks' })
+    expect(await within(panel).findByTitle('up-sol · high')).toBeVisible()
+    expect(
+      screen.queryByRole('heading', { name: 'modelMonitor.windowHint' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('modelMonitor.empty')).not.toBeInTheDocument()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('region', { name: 'Pelican checks' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByRole('article')).not.toBeInTheDocument()
+  }
+
   render(page())
-  const upstreamPanel = await screen.findByRole('region', {
-    name: 'Upstream checks',
-  })
-  const table = await screen.findByRole('table')
-  expect(table).toHaveTextContent('traffic-1')
-  expect(table).toHaveTextContent('50%')
-  expect(table).toHaveTextContent('1.2 s')
-  expect(
-    upstreamPanel.compareDocumentPosition(table) &
-      Node.DOCUMENT_POSITION_FOLLOWING
-  ).toBeTruthy()
-  expect(
-    screen.queryByRole('region', { name: 'Pelican checks' })
-  ).not.toBeInTheDocument()
-  expect(screen.queryByRole('article')).not.toBeInTheDocument()
-  expect(vi.mocked(api.get).mock.calls.map(([url]) => url)).not.toContain(
-    '/api/pelican'
-  )
+  await expectOnlyUpstreamResults()
   act(() => signIn(2, ROLE.ADMIN))
-  expect(screen.queryByText('traffic-1')).not.toBeInTheDocument()
-  expect(await screen.findByText('traffic-2')).toBeVisible()
-  expect(
-    screen.queryByRole('region', { name: 'Pelican checks' })
-  ).not.toBeInTheDocument()
+  await expectOnlyUpstreamResults()
   expect(
     screen.queryByRole('button', { name: 'Run now' })
   ).not.toBeInTheDocument()
   const requested = vi.mocked(api.get).mock.calls.map(([url]) => url)
+  expect(requested).not.toContain('/api/channels/model-status')
   expect(requested).not.toContain('/api/pelican')
   expect(requested).not.toContain('/api/pelican/admin')
   expect(api.post).not.toHaveBeenCalled()
@@ -506,7 +489,9 @@ it('labels upstream results with their source and never shows a failed or change
   expect(
     failed.getByText('Insufficient quota, generation failed.')
   ).toBeVisible()
-  expect(failed.queryByText('Upstream request rejected')).not.toBeInTheDocument()
+  expect(
+    failed.queryByText('Upstream request rejected')
+  ).not.toBeInTheDocument()
   expect(
     within(pro).getAllByText('Insufficient quota, generation failed.')
   ).toHaveLength(1)
@@ -557,12 +542,11 @@ it('marks upstream results as possibly outdated when the server serves its last 
   expect(within(panel).queryByText('Up to date')).not.toBeInTheDocument()
 })
 
-it('shows an upstream failure without hiding personal traffic and retries it', async () => {
+it('shows an upstream failure and loads results on retry', async () => {
   upstream = 'error'
   render(page())
   const panel = await screen.findByRole('region', { name: 'Upstream checks' })
   expect(await within(panel).findByText('Upstream unavailable')).toBeVisible()
-  expect(await screen.findByText('traffic-1')).toBeVisible()
   upstream = upstreamSnapshot
   await userEvent.click(within(panel).getByRole('button', { name: 'Retry' }))
   expect(
@@ -855,7 +839,7 @@ it('shows a failed record page apart from the rest and retries it', async () => 
     await screen.findByRole('listitem', { name: 'relay-pro · Upstream checks' })
   )
   expect(await pro.findByText('Records unavailable')).toBeVisible()
-  expect(await screen.findByText('traffic-1')).toBeVisible()
+  expect(pro.getByText(/4041 records/)).toBeVisible()
   recordsError = false
   await userEvent.click(pro.getByRole('button', { name: 'Retry' }))
   expect(await pro.findByTitle('up-sol · high')).toBeVisible()

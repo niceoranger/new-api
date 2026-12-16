@@ -32,8 +32,8 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { PelicanPanel } from '../components/PelicanPanel'
 import type { AdminState } from '../api'
+import { PelicanPanel } from '../components/PelicanPanel'
 
 const auth = useAuthStore.getState().auth
 const defaults = {
@@ -82,9 +82,6 @@ beforeEach(() => {
       return {
         data: { success: true, data: { running: !!admin.active_id, rows: [] } },
       }
-    }
-    if (url === '/api/channels/model-status') {
-      return { data: { success: true, data: [] } }
     }
     throw new Error(url)
   })
