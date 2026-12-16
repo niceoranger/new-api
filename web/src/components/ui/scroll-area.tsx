@@ -20,11 +20,18 @@ import { ScrollArea as ScrollAreaPrimitive } from '@base-ui/react/scroll-area'
 
 import { cn } from '@/lib/utils'
 
+type ScrollAreaProps = ScrollAreaPrimitive.Root.Props & {
+  orientation?: 'vertical' | 'horizontal'
+  viewportProps?: Omit<React.ComponentProps<'div'>, 'children'>
+}
+
 function ScrollArea({
   className,
   children,
+  orientation = 'vertical',
+  viewportProps,
   ...props
-}: ScrollAreaPrimitive.Root.Props) {
+}: ScrollAreaProps) {
   return (
     <ScrollAreaPrimitive.Root
       data-slot='scroll-area'
@@ -33,11 +40,19 @@ function ScrollArea({
     >
       <ScrollAreaPrimitive.Viewport
         data-slot='scroll-area-viewport'
-        className='focus-visible:ring-ring/50 size-full rounded-[inherit] transition-[color,box-shadow] outline-none focus-visible:ring-[3px] focus-visible:outline-1'
+        {...viewportProps}
+        className={cn(
+          'focus-visible:ring-ring/50 size-full rounded-[inherit] transition-[color,box-shadow] outline-none focus-visible:ring-[3px] focus-visible:outline-1',
+          viewportProps?.className
+        )}
       >
-        {children}
+        {orientation === 'horizontal' ? (
+          <ScrollAreaPrimitive.Content>{children}</ScrollAreaPrimitive.Content>
+        ) : (
+          children
+        )}
       </ScrollAreaPrimitive.Viewport>
-      <ScrollBar />
+      <ScrollBar orientation={orientation} />
       <ScrollAreaPrimitive.Corner />
     </ScrollAreaPrimitive.Root>
   )
@@ -61,7 +76,11 @@ function ScrollBar({
     >
       <ScrollAreaPrimitive.Thumb
         data-slot='scroll-area-thumb'
-        className='bg-border relative flex-1 rounded-full'
+        className={cn(
+          'bg-border relative flex-1 rounded-full',
+          orientation === 'horizontal' &&
+            'bg-muted-foreground/60 hover:bg-muted-foreground cursor-grab active:cursor-grabbing'
+        )}
       />
     </ScrollAreaPrimitive.Scrollbar>
   )

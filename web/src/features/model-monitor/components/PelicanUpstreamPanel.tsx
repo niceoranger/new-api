@@ -92,7 +92,10 @@ export function PelicanUpstreamPanel() {
       )}
       {snapshot && snapshot.monitors.length > 0 && (
         <>
-          <div role='list' className='flex flex-col gap-3'>
+          <div
+            role='list'
+            className='flex min-w-0 flex-col divide-y overflow-hidden rounded-xl border'
+          >
             {snapshot.monitors.map((monitor) => (
               <PelicanUpstreamCard key={monitor.id} monitor={monitor} />
             ))}

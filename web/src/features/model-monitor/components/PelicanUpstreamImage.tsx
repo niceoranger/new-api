@@ -77,14 +77,15 @@ export function PelicanUpstreamImage(props: { check: UpstreamCheck }) {
         role={id ? 'img' : undefined}
         aria-label={id ? t('Failed to load image') : undefined}
         aria-hidden={id ? undefined : true}
-        className='text-muted-foreground grid size-full place-items-center'
+        className='text-muted-foreground flex size-full flex-col items-center justify-center gap-2 text-xs'
       >
         <ImageOff className='size-6' aria-hidden='true' />
+        {id && t('Failed to load image')}
       </span>
     )
   }
   return (
-    <div className='bg-muted/40 relative aspect-[3/2] overflow-hidden rounded-lg border'>
+    <div className='bg-muted/40 relative aspect-[3/2] shrink-0 overflow-hidden border-b'>
       {content}
     </div>
   )

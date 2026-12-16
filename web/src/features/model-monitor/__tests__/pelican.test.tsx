@@ -173,6 +173,26 @@ function page() {
   )
 }
 
+// Older pages can contain another drawing with the same model and effort.
+async function latestUpstreamTile(container: HTMLElement, title: string) {
+  const [label] = await within(container).findAllByTitle(title)
+  const tile = label.closest('li')
+  if (!tile) throw new Error(`no record titled ${title}`)
+  return within(tile)
+}
+
+beforeEach(() => {
+  // Base UI checks for animations before measuring its viewport in jsdom.
+  if ('getAnimations' in HTMLElement.prototype) return
+  Object.defineProperty(HTMLElement.prototype, 'getAnimations', {
+    configurable: true,
+    value: () => [],
+  })
+  return () => {
+    Reflect.deleteProperty(HTMLElement.prototype, 'getAnimations')
+  }
+})
+
 beforeEach(() => {
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
@@ -208,23 +228,20 @@ beforeEach(() => {
       return { data: { success: true, data: upstream } }
     }
     if (url === '/api/pelican/upstream/records') {
-      if (recordsError) {
+      if (recordsError || upstream === 'error') {
         return { data: { success: false, message: 'Records unavailable' } }
       }
-      const params = (config?.params ?? {}) as UpstreamRecordsCursor & {
-        monitor: number
-        model?: string
-      }
+      const params = (config?.params ?? {}) as RecordRequestParams
       const { monitor, model, before_at } = params
-      if (monitor === 7) {
-        return { data: { success: true, data: recordsPage([], false) } }
-      }
-      const newest = upstreamSnapshot.monitors[0].models
-      if (model) {
+      const newest =
+        upstream.monitors.find((group) => group.id === monitor)?.models ?? []
+      if (monitor === 7 || model) {
         return {
           data: {
             success: true,
-            data: recordsPage(newest.filter((check) => check.model === model)),
+            data: recordsPage(
+              newest.filter((check) => !model || check.model === model)
+            ),
           },
         }
       }
@@ -470,34 +487,31 @@ it('labels upstream results with their source and never shows a failed or change
     name: /Upstream checks/,
   })
   expect(pro).toHaveTextContent('relay-pro')
+  expect(paused).toHaveTextContent('Paused')
+  const failed = await latestUpstreamTile(pro, 'up-sol · high')
+  expect(failed.getByText('Upstream request rejected')).toBeVisible()
   expect(pro).toHaveTextContent('Matches baseline')
   expect(pro).toHaveTextContent('Upstream check failed')
-  expect(pro).toHaveTextContent('Upstream request rejected')
   expect(pro).toHaveTextContent('Differs from baseline')
-  expect(paused).toHaveTextContent('Paused')
   // A changed drawing is a warning and a failed one an error, as on the
   // upstream's own page; a check not compared yet is not called either.
-  const tile = (title: string) => {
-    const found = within(pro).getAllByTitle(title)[0].closest('li')
-    if (!found) throw new Error(`no record titled ${title}`)
-    return within(found)
-  }
+  const changed = await latestUpstreamTile(pro, 'up-mid · medium')
   expect(
-    tile('up-mid · medium')
+    changed
       .getByText('Differs from baseline')
       .closest('[data-slot="status-badge"]')
   ).toHaveClass('text-warning')
   expect(
-    tile('up-sol · high')
+    failed
       .getByText('Upstream check failed')
       .closest('[data-slot="status-badge"]')
   ).toHaveClass('text-destructive')
-  expect(tile('up-late · low').getByText('Pending')).toBeVisible()
+  const pending = await latestUpstreamTile(pro, 'up-late · low')
+  expect(pending.getByText('Pending')).toBeVisible()
   expect(pro).toHaveTextContent('4041 records')
   // Every record shows its drawing, loaded only when it scrolls into view.
-  const [drawing] = await within(pro).findAllByRole('img', {
-    name: 'Drawing · up-astra',
-  })
+  const astra = await latestUpstreamTile(pro, 'up-astra · low')
+  const drawing = await astra.findByRole('img', { name: 'Drawing · up-astra' })
   expect(drawing).toHaveAttribute('src', 'blob:drawing')
   expect(drawing).toHaveAttribute('loading', 'lazy')
   expect(api.get).toHaveBeenCalledWith(
@@ -542,12 +556,12 @@ it('keeps a place for a drawing that cannot be loaded and never asks for the dra
   brokenArt.add('pc-astra')
   render(page())
   const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  const astra = await latestUpstreamTile(panel, 'up-astra · low')
   expect(
-    (await within(panel).findAllByRole('img', { name: 'Failed to load image' }))
-      .length
-  ).toBeGreaterThan(0)
+    await astra.findByRole('img', { name: 'Failed to load image' })
+  ).toBeVisible()
   expect(
-    within(panel).queryByRole('img', { name: 'Drawing · up-astra' })
+    astra.queryByRole('img', { name: 'Drawing · up-astra' })
   ).not.toBeInTheDocument()
   expect(
     (await within(panel).findAllByRole('img', { name: 'Drawing · up-mid' }))
@@ -560,22 +574,20 @@ it('keeps a place for a drawing that cannot be loaded and never asks for the dra
 it('shows a drawing again when a newly fetched one arrives after a decode failure', async () => {
   render(page())
   const panel = await screen.findByRole('region', { name: 'Upstream checks' })
-  const [drawing] = await within(panel).findAllByRole('img', {
-    name: 'Drawing · up-astra',
-  })
+  const astra = await latestUpstreamTile(panel, 'up-astra · low')
+  const drawing = await astra.findByRole('img', { name: 'Drawing · up-astra' })
   fireEvent.error(drawing)
   expect(
-    await within(panel).findByRole('img', { name: 'Failed to load image' })
+    await astra.findByRole('img', { name: 'Failed to load image' })
   ).toBeVisible()
   await act(async () => {
     await client.invalidateQueries({ queryKey: ['pelican', 'upstream', 'art'] })
   })
   expect(
-    (await within(panel).findAllByRole('img', { name: 'Drawing · up-astra' }))
-      .length
-  ).toBeGreaterThan(0)
+    await astra.findByRole('img', { name: 'Drawing · up-astra' })
+  ).toBeVisible()
   expect(
-    within(panel).queryByRole('img', { name: 'Failed to load image' })
+    astra.queryByRole('img', { name: 'Failed to load image' })
   ).not.toBeInTheDocument()
 })
 
@@ -598,14 +610,21 @@ const recordRequests = () =>
     .mock.calls.filter(([url]) => url === '/api/pelican/upstream/records')
     .map(([, config]) => (config?.params ?? {}) as RecordRequestParams)
 
-it('reads two pages of a group on its own and the rest only when asked', async () => {
+async function loadedProGroup() {
+  const group = await screen.findByRole('listitem', {
+    name: 'relay-pro · Upstream checks',
+  })
+  // Wait for the second page so its records cannot race the next interaction.
+  await waitFor(() =>
+    expect(within(group).getAllByTitle('up-astra · low')).toHaveLength(2)
+  )
+  return group
+}
+
+it('reads two pages automatically and keeps the scroll position when more records are appended', async () => {
   const user = userEvent.setup()
   render(page())
-  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
-  // Page one holds four records; the second page is read without being asked.
-  await waitFor(() =>
-    expect(within(panel).getAllByTitle('up-astra · low')).toHaveLength(2)
-  )
+  const pro = within(await loadedProGroup())
   expect(recordRequests()).toHaveLength(3)
   expect(recordRequests()).toEqual(
     expect.arrayContaining([
@@ -619,14 +638,19 @@ it('reads two pages of a group on its own and the rest only when asked', async (
       { monitor: 7, model: undefined },
     ])
   )
-  expect(within(panel).queryByText('No more records')).not.toBeInTheDocument()
-  await user.click(within(panel).getByRole('button', { name: 'Load more' }))
+  expect(pro.queryByText('No more records')).not.toBeInTheDocument()
+  const recent = { name: 'relay-pro · Recent checks' }
+  fireEvent.scroll(pro.getByRole('region', recent), {
+    target: { scrollLeft: 250 },
+  })
+  await user.click(pro.getByRole('button', { name: 'Load more' }))
   await waitFor(() =>
-    expect(within(panel).getAllByTitle('up-late · low')).toHaveLength(2)
+    expect(pro.getAllByTitle('up-late · low')).toHaveLength(2)
   )
-  expect(await within(panel).findByText('No more records')).toBeVisible()
+  expect(await pro.findByText('No more records')).toBeVisible()
+  expect(pro.getByRole('region', recent).scrollLeft).toBe(250)
   expect(
-    within(panel).queryByRole('button', { name: 'Load more' })
+    pro.queryByRole('button', { name: 'Load more' })
   ).not.toBeInTheDocument()
   expect(recordRequests().at(-1)).toEqual({
     monitor: 2,
@@ -636,39 +660,218 @@ it('reads two pages of a group on its own and the rest only when asked', async (
   })
 })
 
-it('narrows a group to one model and asks the source for that model only', async () => {
+it('filters by model from the visible buttons, resets scrolling and keeps focus when switching back to All', async () => {
   const user = userEvent.setup()
   render(page())
-  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
-  await within(panel).findAllByTitle('up-sol · high')
-  await user.selectOptions(
-    within(panel).getByRole('combobox', { name: 'Model' }),
-    'up-astra'
-  )
+  const pro = within(await loadedProGroup())
+  const recent = { name: 'relay-pro · Recent checks' }
+  const all = pro.getByRole('button', { name: 'All', pressed: true })
+  expect(all).toBeVisible()
+  expect(pro.getByRole('group', { name: 'Model' })).toHaveClass('grid-cols-1')
+  for (const { model } of upstreamSnapshot.monitors[0].models) {
+    expect(
+      pro.getByRole('button', { name: model, pressed: false })
+    ).toBeVisible()
+  }
+  fireEvent.scroll(pro.getByRole('region', recent), {
+    target: { scrollLeft: 310 },
+  })
+  await user.click(pro.getByRole('button', { name: 'up-astra' }))
   await waitFor(() =>
-    expect(within(panel).getAllByTitle('up-astra · low')).toHaveLength(1)
+    expect(pro.getAllByTitle('up-astra · low')).toHaveLength(1)
   )
-  expect(within(panel).queryByTitle('up-sol · high')).not.toBeInTheDocument()
+  expect(pro.queryByTitle('up-sol · high')).not.toBeInTheDocument()
+  expect(
+    pro.getByRole('button', { name: 'up-astra', pressed: true })
+  ).toHaveFocus()
+  expect(all).toHaveAttribute('aria-pressed', 'false')
+  expect(pro.getByRole('region', recent).scrollLeft).toBe(0)
   expect(recordRequests().at(-1)).toEqual({ monitor: 2, model: 'up-astra' })
+
+  await user.click(all)
+  expect(await pro.findByTitle('up-sol · high')).toBeVisible()
+  expect(pro.getByRole('button', { name: 'All', pressed: true })).toHaveFocus()
+  expect(
+    pro.getByRole('button', { name: 'up-astra', pressed: false })
+  ).toBeVisible()
+})
+
+it('selects a single long model name by keyboard without changing another group’s filter or scroll position', async () => {
+  const user = userEvent.setup()
+  const model = 'vendor/very-long-upstream-model-name-with-a-version-2026-12-01'
+  upstream = {
+    ...upstreamSnapshot,
+    monitors: [
+      upstreamSnapshot.monitors[0],
+      {
+        ...upstreamSnapshot.monitors[1],
+        group: 'relay-backup',
+        enabled: true,
+        total: 1,
+        models: [olderRecord('pc-long', model, 5)],
+      },
+    ],
+  }
+  render(page())
+  const pro = within(await loadedProGroup())
+  const backup = within(
+    screen.getByRole('listitem', { name: 'relay-backup · Upstream checks' })
+  )
+  const recent = { name: 'relay-pro · Recent checks' }
+  fireEvent.scroll(pro.getByRole('region', recent), {
+    target: { scrollLeft: 180 },
+  })
+  const option = backup.getByRole('button', { name: model, pressed: false })
+  expect(option).toBeVisible()
+  backup.getByRole('button', { name: 'All', pressed: true }).focus()
+  await user.keyboard('{ArrowDown}')
+  expect(option).toHaveFocus()
+  await user.keyboard('{Enter}')
+
+  const gallery = backup.getByRole('region', {
+    name: 'relay-backup · Recent checks',
+  })
+  expect(await within(gallery).findByTitle(`${model} · low`)).toBeVisible()
+  expect(
+    backup.getByRole('button', { name: model, pressed: true })
+  ).toHaveFocus()
+  expect(recordRequests().at(-1)).toEqual({ monitor: 7, model })
+  expect(pro.getByRole('button', { name: 'All', pressed: true })).toBeVisible()
+  expect(pro.getAllByTitle('up-astra · low')).toHaveLength(2)
+  expect(pro.getByRole('region', recent).scrollLeft).toBe(180)
+})
+
+it('keeps records in one non-shrinking row and disables paging without overflow, including an empty group', async () => {
+  render(page())
+  const pro = within(await loadedProGroup())
+  const viewport = pro.getByRole('region', {
+    name: 'relay-pro · Recent checks',
+  })
+  const list = within(viewport).getByRole('list')
+  expect(list).toHaveClass('flex', 'flex-nowrap')
+  const cards = within(list).getAllByRole('listitem')
+  expect(cards).toHaveLength(6)
+  for (const card of cards) expect(card).toHaveClass('shrink-0')
+
+  const paused = within(
+    screen.getByRole('listitem', { name: 'relay-paused · Upstream checks' })
+  )
+  const empty = paused.getByRole('region', {
+    name: 'relay-paused · Recent checks',
+  })
+  expect(await within(empty).findByText('No data available')).toBeVisible()
+  expect(within(empty).queryByRole('listitem')).not.toBeInTheDocument()
+  for (const group of [pro, paused]) {
+    expect(group.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+    expect(group.getByRole('button', { name: 'Next page' })).toBeDisabled()
+  }
+})
+
+it('pages by one viewport and updates only that group’s controls at each edge and after dragging the scrollbar', async () => {
+  const user = userEvent.setup()
+  render(page())
+  const group = await loadedProGroup()
+  const pro = within(group)
+  const viewport = pro.getByRole('region', {
+    name: 'relay-pro · Recent checks',
+  })
+  const previous = pro.getByRole('button', { name: 'Previous page' })
+  const next = pro.getByRole('button', { name: 'Next page' })
+  const paused = within(
+    screen.getByRole('listitem', { name: 'relay-paused · Upstream checks' })
+  )
+
+  // jsdom has no layout. Let the real ScrollArea measure two screens of records.
+  const scrollBy = vi.fn()
+  Object.defineProperties(viewport, {
+    clientWidth: { value: 372 },
+    scrollWidth: { value: 744 },
+    clientHeight: { value: 240 },
+    scrollHeight: { value: 240 },
+    scrollBy: { value: scrollBy },
+  })
+  fireEvent.scroll(viewport)
+  expect(previous).toBeDisabled()
+  expect(next).toBeEnabled()
+  await user.click(next)
+  expect(scrollBy).toHaveBeenLastCalledWith(
+    expect.objectContaining({ left: 372 })
+  )
+  fireEvent.scroll(viewport, { target: { scrollLeft: 372 } })
+  expect(previous).toBeEnabled()
+  expect(next).toBeDisabled()
+  await user.click(previous)
+  expect(scrollBy).toHaveBeenLastCalledWith(
+    expect.objectContaining({ left: -372 })
+  )
+  fireEvent.scroll(viewport, { target: { scrollLeft: 0 } })
+  expect(previous).toBeDisabled()
+
+  const bars = group.querySelectorAll('[data-slot="scroll-area-scrollbar"]')
+  expect(bars).toHaveLength(1)
+  const [bar] = bars
+  expect(bar).toHaveAttribute('data-orientation', 'horizontal')
+  const [thumb] = bar.querySelectorAll<HTMLElement>(
+    '[data-slot="scroll-area-thumb"]'
+  )
+  expect(thumb).toBeVisible()
+  Object.defineProperty(bar, 'offsetWidth', { value: 372 })
+  Object.defineProperty(thumb, 'offsetWidth', { value: 186 })
+  thumb.setPointerCapture = vi.fn()
+  thumb.hasPointerCapture = () => false
+  fireEvent.pointerDown(thumb, { pointerId: 1, button: 0, clientX: 10 })
+  fireEvent.pointerMove(thumb, { pointerId: 1, buttons: 1, clientX: 80 })
+  fireEvent.pointerUp(thumb, { pointerId: 1 })
+  fireEvent.scroll(viewport)
+  expect(viewport.scrollLeft).toBeGreaterThan(0)
+  expect(previous).toBeEnabled()
+  expect(next).toBeEnabled()
+  expect(paused.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+  expect(paused.getByRole('button', { name: 'Next page' })).toBeDisabled()
 })
 
 it('shows a failed record page apart from the rest and retries it', async () => {
   recordsError = true
   render(page())
-  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
-  expect(
-    await within(panel).findAllByText('Records unavailable')
-  ).not.toHaveLength(0)
+  const pro = within(
+    await screen.findByRole('listitem', { name: 'relay-pro · Upstream checks' })
+  )
+  expect(await pro.findByText('Records unavailable')).toBeVisible()
   expect(
     await screen.findByRole('article', { name: 'alpha · main · chat' })
   ).toBeVisible()
   recordsError = false
-  await userEvent.click(
-    within(panel).getAllByRole('button', { name: 'Retry' })[0]
+  await userEvent.click(pro.getByRole('button', { name: 'Retry' }))
+  expect(await pro.findByTitle('up-sol · high')).toBeVisible()
+})
+
+it('keeps the filtered drawing and offers a retry when refreshing the last page fails', async () => {
+  const user = userEvent.setup()
+  render(page())
+  const pro = within(await loadedProGroup())
+  await user.click(pro.getByRole('button', { name: 'up-astra' }))
+  await waitFor(() =>
+    expect(pro.getAllByTitle('up-astra · low')).toHaveLength(1)
+  )
+  recordsError = true
+  await act(async () => {
+    await client.invalidateQueries({
+      queryKey: ['pelican', 'upstream', 'records', 2, 'up-astra'],
+    })
+  })
+  expect(await pro.findByText('Records unavailable')).toBeVisible()
+  expect(pro.getByRole('img', { name: 'Drawing · up-astra' })).toBeVisible()
+  expect(
+    pro.queryByRole('button', { name: 'Load more' })
+  ).not.toBeInTheDocument()
+  recordsError = false
+  await user.click(pro.getByRole('button', { name: 'Retry' }))
+  await waitFor(() =>
+    expect(pro.queryByText('Records unavailable')).not.toBeInTheDocument()
   )
   expect(
-    (await within(panel).findAllByTitle('up-sol · high')).length
-  ).toBeGreaterThan(0)
+    pro.getByRole('button', { name: 'up-astra', pressed: true })
+  ).toBeVisible()
 })
 
 it('does not keep retrying a failed second page on its own', async () => {
@@ -690,14 +893,13 @@ it('does not keep retrying a failed second page on its own', async () => {
   expect(recordRequests()).toHaveLength(3)
   failCursorPage = false
   await user.click(within(panel).getByRole('button', { name: 'Load more' }))
+  await loadedProGroup()
   expect(
-    (await within(panel).findAllByTitle('up-astra · low')).length
-  ).toBeGreaterThan(0)
-  await waitFor(() =>
-    expect(
-      recordRequests().filter((params) => params?.before_at === 'cursor-1')
-    ).toHaveLength(2)
-  )
+    within(panel).queryByText('Records unavailable')
+  ).not.toBeInTheDocument()
+  expect(
+    recordRequests().filter((params) => params?.before_at === 'cursor-1')
+  ).toHaveLength(2)
 })
 
 it('reformats the latency and check time when the interface language changes', async () => {
@@ -721,9 +923,7 @@ it('reformats the latency and check time when the interface language changes', a
   })
   render(<I18nextProvider i18n={i18n}>{page()}</I18nextProvider>)
   const card = await screen.findByRole('article')
-  const [relayCard] = await screen.findAllByRole('listitem', {
-    name: /Upstream checks/,
-  })
+  const relayCard = await loadedProGroup()
   for (const [index, locale] of [
     'zh-CN',
     'zh-TW',
