@@ -52,7 +52,7 @@ export function PelicanUpstreamTile(props: { check: UpstreamCheck }) {
           className='h-auto rounded-sm bg-current/10 px-2 py-0.5 text-xs'
           {...status}
         />
-        {check.error && (
+        {check.error && check.generation_status !== 'failed' && (
           <p
             className='text-destructive text-xs wrap-anywhere'
             title={check.error}

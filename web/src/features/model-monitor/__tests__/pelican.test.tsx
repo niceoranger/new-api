@@ -508,7 +508,7 @@ it('labels upstream results with their source and never shows a failed or change
   ).toBeVisible()
   expect(failed.queryByText('Upstream request rejected')).not.toBeInTheDocument()
   expect(pro).toHaveTextContent('Matches baseline')
-  expect(pro).toHaveTextContent('Upstream check failed')
+  expect(pro).toHaveTextContent('Insufficient quota, generation failed.')
   expect(pro).toHaveTextContent('Differs from baseline')
   // A changed drawing is a warning and a failed one an error, as on the
   // upstream's own page; a check not compared yet is not called either.
@@ -520,7 +520,7 @@ it('labels upstream results with their source and never shows a failed or change
   ).toHaveClass('text-warning')
   expect(
     failed
-      .getByText('Upstream check failed')
+      .getByText('Insufficient quota, generation failed.')
       .closest('[data-slot="status-badge"]')
   ).toHaveClass('text-destructive')
   const pending = await latestUpstreamTile(pro, 'up-late · low')

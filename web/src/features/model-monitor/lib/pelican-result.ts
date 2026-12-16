@@ -100,7 +100,10 @@ export function upstreamStatus(
   t: TFunction
 ): CheckStatus {
   if (check.generation_status === 'failed') {
-    return { label: t('Upstream check failed'), variant: 'danger' }
+    return {
+      label: t('Insufficient quota, generation failed.'),
+      variant: 'danger',
+    }
   }
   if (check.generation_status === 'running') {
     return { label: t('Running'), variant: 'info' }
