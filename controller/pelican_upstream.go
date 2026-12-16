@@ -475,7 +475,7 @@ func GetPelicanUpstreamArt(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("No data available"))
 		return
 	}
-	art, err := loadPelicanUpstreamArt(id)
+	art, err := loadPelicanUpstreamArt(id, c.Query("animated") == "1")
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusBadGateway, common.NewMessage("Failed to load image"))
 		return
@@ -484,31 +484,35 @@ func GetPelicanUpstreamArt(c *gin.Context) {
 	c.Data(http.StatusOK, art.contentType, art.data)
 }
 
-// Concurrent callers for one screenshot share a single request to the source.
-// The result, a failure included, is the same for all of them.
-func loadPelicanUpstreamArt(id string) (pelicanUpstreamArt, error) {
+// Each screenshot variant uses its upstream URL suffix as the key for both
+// in-flight requests and cached results, including failures.
+func loadPelicanUpstreamArt(id string, animated bool) (pelicanUpstreamArt, error) {
+	key := url.PathEscape(id)
+	if animated {
+		key += "?animated=1"
+	}
 	pelicanUpstreamArts.Lock()
-	art, cached := pelicanUpstreamArts.items[id]
+	art, cached := pelicanUpstreamArts.items[key]
 	pelicanUpstreamArts.Unlock()
 	if !cached || time.Now().After(art.expiresAt) {
-		raw, _, _ := pelicanUpstreamArts.flight.Do(id, func() (any, error) {
+		raw, _, _ := pelicanUpstreamArts.flight.Do(key, func() (any, error) {
 			pelicanUpstreamArts.Lock()
-			art, cached := pelicanUpstreamArts.items[id]
+			art, cached := pelicanUpstreamArts.items[key]
 			pelicanUpstreamArts.Unlock()
 			if cached && time.Now().Before(art.expiresAt) {
 				return art, nil
 			}
-			return fetchPelicanUpstreamArt(id), nil
+			return fetchPelicanUpstreamArt(key), nil
 		})
 		art = raw.(pelicanUpstreamArt)
 	}
 	return art, art.err
 }
 
-func fetchPelicanUpstreamArt(id string) pelicanUpstreamArt {
+func fetchPelicanUpstreamArt(key string) pelicanUpstreamArt {
 	ctx, cancel := context.WithTimeout(context.Background(), pelicanUpstreamTimeout)
 	defer cancel()
-	resp, err := getPelicanUpstream(ctx, service.GetHttpClient(), "/screenshots/"+url.PathEscape(id), "image/webp,image/*;q=0.8")
+	resp, err := getPelicanUpstream(ctx, service.GetHttpClient(), "/screenshots/"+key, "image/webp,image/*;q=0.8")
 	art := pelicanUpstreamArt{expiresAt: time.Now().Add(pelicanUpstreamArtTTL)}
 	if err == nil {
 		defer resp.Body.Close()
@@ -530,7 +534,7 @@ func fetchPelicanUpstreamArt(id string) pelicanUpstreamArt {
 	if err != nil {
 		// Logged here, where it happens once, and not by every visitor who is
 		// then told about it. A missing screenshot is not asked for again at once.
-		common.SysError(common.LogText("failed to load pelican upstream screenshot %s: %v", id, err))
+		common.SysError(common.LogText("failed to load pelican upstream screenshot %s: %v", key, err))
 		art.err, art.data, art.contentType, art.expiresAt = err, nil, "", time.Now().Add(pelicanUpstreamArtRetryTTL)
 	}
 	pelicanUpstreamArts.Lock()
@@ -538,14 +542,14 @@ func fetchPelicanUpstreamArt(id string) pelicanUpstreamArt {
 	// within a minute, so the drawings on the first page are the last to go.
 	for len(pelicanUpstreamArts.items) >= pelicanUpstreamArtKeep {
 		oldest, oldestAt := "", time.Time{}
-		for key, item := range pelicanUpstreamArts.items {
+		for cachedKey, item := range pelicanUpstreamArts.items {
 			if oldest == "" || item.expiresAt.Before(oldestAt) {
-				oldest, oldestAt = key, item.expiresAt
+				oldest, oldestAt = cachedKey, item.expiresAt
 			}
 		}
 		delete(pelicanUpstreamArts.items, oldest)
 	}
-	pelicanUpstreamArts.items[id] = art
+	pelicanUpstreamArts.items[key] = art
 	pelicanUpstreamArts.Unlock()
 	return art
 }

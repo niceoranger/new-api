@@ -86,6 +86,7 @@ export function PelicanUpstreamCard(props: { monitor: UpstreamMonitor }) {
     <Card
       role='listitem'
       aria-label={`${monitor.group} · ${t('Pelican test')}`}
+      data-card-hover='false'
       className='@container/monitor min-w-0 rounded-none ring-0'
     >
       <ScrollArea

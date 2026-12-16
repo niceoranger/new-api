@@ -46,6 +46,7 @@ import type {
   UpstreamSnapshot,
 } from '../api'
 import { PelicanPanel } from '../components/PelicanPanel'
+import { PelicanUpstreamImage } from '../components/PelicanUpstreamImage'
 
 const auth = useAuthStore.getState().auth
 const checked = 1771776000
@@ -316,6 +317,7 @@ afterEach(() => {
   Reflect.deleteProperty(URL, 'revokeObjectURL')
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 it('shows only upstream results before and after switching to an admin', async () => {
@@ -486,6 +488,8 @@ it('labels upstream results with their source and never shows a failed or change
     name: /Pelican test/,
   })
   expect(pro).toHaveTextContent('relay-pro')
+  expect(pro).toHaveAttribute('data-card-hover', 'false')
+  expect(paused).toHaveAttribute('data-card-hover', 'false')
   expect(within(paused).queryByText('Paused')).not.toBeInTheDocument()
   const failed = await latestUpstreamTile(pro, 'up-sol · high')
   expect(
@@ -594,6 +598,73 @@ it('shows an upstream failure and loads results on retry', async () => {
   expect(
     (await within(panel).findAllByText('Matches baseline')).length
   ).toBeGreaterThan(0)
+})
+
+function renderUpstreamImage(reduceMotion = false) {
+  const matchMedia = window.matchMedia.bind(window)
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    ...matchMedia(query),
+    matches: query.includes('prefers-reduced-motion') && reduceMotion,
+  }))
+  render(
+    <QueryClientProvider client={client}>
+      <PelicanUpstreamImage check={upstreamSnapshot.monitors[0].models[0]} />
+    </QueryClientProvider>
+  )
+}
+
+it('loads the animation on first sight and falls back once if it cannot be decoded', async () => {
+  let reveal: () => void
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(
+        private notify: (
+          entries: { target: Element; isIntersecting: boolean }[]
+        ) => void
+      ) {}
+      observe(target: Element) {
+        reveal = () => this.notify([{ target, isIntersecting: true }])
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+  )
+  renderUpstreamImage()
+  expect(api.get).not.toHaveBeenCalled()
+  act(() => reveal())
+  const drawing = { name: 'Drawing · up-astra' }
+  const animation = await screen.findByRole('img', drawing)
+  expect(api.get).toHaveBeenCalledWith(
+    '/api/pelican/upstream/art/pc-astra',
+    expect.objectContaining({ params: { animated: 1 }, responseType: 'blob' })
+  )
+  fireEvent.error(animation)
+  const still = await screen.findByRole('img', drawing)
+  expect(vi.mocked(api.get).mock.calls[1][1]?.params).toBeUndefined()
+  fireEvent.error(still)
+  expect(await screen.findByText('Failed to load image')).toBeVisible()
+  expect(api.get).toHaveBeenCalledTimes(2)
+})
+
+it('uses the static screenshot directly when reduced motion is enabled', async () => {
+  renderUpstreamImage(true)
+  expect(
+    await screen.findByRole('img', { name: 'Drawing · up-astra' })
+  ).toBeVisible()
+  expect(api.get).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(api.get).mock.calls[0][1]?.params).toBeUndefined()
+})
+
+it('displays the static screenshot when the animated request fails', async () => {
+  vi.mocked(api.get).mockRejectedValueOnce(new Error('Animation unavailable'))
+  renderUpstreamImage()
+  expect(
+    await screen.findByRole('img', { name: 'Drawing · up-astra' })
+  ).toBeVisible()
+  expect(
+    vi.mocked(api.get).mock.calls.map(([, config]) => config?.params)
+  ).toEqual([{ animated: 1 }, undefined])
 })
 
 it('keeps a place for a drawing that cannot be loaded and never asks for the drawing of a failed check', async () => {

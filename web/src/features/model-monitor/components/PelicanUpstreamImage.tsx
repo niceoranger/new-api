@@ -18,10 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { ImageOff } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useInView } from 'motion/react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
+import { useMediaQuery } from '@/hooks/use-media-query'
 
 import { getPelicanUpstreamArt, type UpstreamCheck } from '../api'
 
@@ -31,11 +33,20 @@ export function PelicanUpstreamImage(props: { check: UpstreamCheck }) {
   const { t } = useTranslation()
   const check = props.check
   const id = check.generation_status === 'success' ? check.id : undefined
+  // Native image lazy loading alone cannot defer the authenticated Blob request.
+  const frame = useRef<HTMLDivElement>(null)
+  const inView = useInView(frame, {
+    once: true,
+    initial: typeof IntersectionObserver === 'undefined',
+  })
+  const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const [stillId, setStillId] = useState<string>()
+  const animated = !reduceMotion && id !== stillId
   const query = useQuery({
-    queryKey: ['pelican', 'upstream', 'art', id],
+    queryKey: ['pelican', 'upstream', 'art', id, animated],
     queryFn: async ({ signal }) =>
-      id ? getPelicanUpstreamArt(id, signal) : null,
-    enabled: !!id,
+      id ? getPelicanUpstreamArt(id, signal, animated) : null,
+    enabled: !!id && inView,
     // The drawing of a record never changes.
     staleTime: 60 * 60_000,
     retry: false,
@@ -48,26 +59,28 @@ export function PelicanUpstreamImage(props: { check: UpstreamCheck }) {
     setImage({ blob: query.data, src })
     return () => URL.revokeObjectURL(src)
   }, [query.data])
-  // The drawing the browser could not decode. One fetched later is given a
-  // fresh chance.
+  // A missing, oversized or undecodable animation can still have a valid poster.
   const [undecodable, setUndecodable] = useState<Blob | null>(null)
-  // A drawing already on screen stays until the next one is ready, so a
-  // refresh never flashes a placeholder.
-  const src = image && undecodable !== image.blob ? image.src : undefined
+  const failed =
+    query.isLoadingError || query.data === null || query.data === undecodable
+  useEffect(() => {
+    if (failed && animated) setStillId(id)
+  }, [failed, animated, id])
+
   let content: ReactNode
-  if (src) {
+  if (image && image.blob === query.data && !failed) {
     content = (
       <img
-        src={src}
+        src={image.src}
         alt={`${t('Drawing')} · ${check.model}`}
         loading='lazy'
         decoding='async'
         draggable={false}
-        onError={() => setUndecodable(image?.blob ?? null)}
+        onError={() => setUndecodable(image.blob)}
         className='size-full object-cover'
       />
     )
-  } else if (query.isLoading) {
+  } else if (id && (!failed || animated)) {
     content = <Skeleton className='size-full' aria-hidden='true' />
   } else {
     // A failed check has no drawing by design; only a drawing that should
@@ -85,7 +98,10 @@ export function PelicanUpstreamImage(props: { check: UpstreamCheck }) {
     )
   }
   return (
-    <div className='bg-muted/40 relative aspect-[3/2] shrink-0 overflow-hidden border-b'>
+    <div
+      ref={frame}
+      className='bg-muted/40 relative aspect-[3/2] shrink-0 overflow-hidden border-b'
+    >
       {content}
     </div>
   )
