@@ -345,12 +345,20 @@ type pelicanUpstreamFake struct {
 	rejecting atomic.Value // string: the path answered with an error code
 	mu        sync.Mutex
 	paths     []string
+	// queries holds the raw query string of every gallery page request.
+	queries []string
 }
 
 func (f *pelicanUpstreamFake) requested() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.paths)
+}
+
+func (f *pelicanUpstreamFake) galleryQueries() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.queries)
 }
 
 func (f *pelicanUpstreamFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -378,7 +386,29 @@ func (f *pelicanUpstreamFake) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			{"id":"pc_33333333333333333333333333333333","model":"m-a","reasoningEffort":"low","checksumStatus":"matched","generationStatus":"success","completedAt":"2026-12-15T09:30:00Z","durationMs":1500},
 			{"id":"pc_44444444444444444444444444444444","model":"m-b","reasoningEffort":"high","checksumStatus":"mismatched","generationStatus":"success","completedAt":"2026-12-15T09:35:00Z","durationMs":900},
 			{"id":"pc_55555555555555555555555555555555","model":"m-c","reasoningEffort":"low","checksumStatus":"pending","generationStatus":"success","completedAt":"yesterday","durationMs":500},
-			{"id":"pc_66666666666666666666666666666666","model":"m-e","reasoningEffort":"low","checksumStatus":"matched","generationStatus":"success","completedAt":"2026-12-15T10:10:00Z","durationMs":100}]}}`)
+			{"id":"pc_66666666666666666666666666666666","model":"m-e","reasoningEffort":"low","checksumStatus":"matched","generationStatus":"success","completedAt":"2026-12-15T10:10:00Z","durationMs":100}],"total":4041}}`)
+	case "/monitors/2/gallery-records":
+		f.mu.Lock()
+		f.queries = append(f.queries, r.URL.RawQuery)
+		f.mu.Unlock()
+		query := r.URL.Query()
+		switch {
+		case query.Get("model") == "m-b" && len(query) == 1:
+			_, _ = io.WriteString(w, `{"code":0,"data":{"hasMore":false,"items":[`+pelicanFakeB1+`]}}`)
+		case query.Get("model") == "m-c" && len(query) == 1:
+			// The source promises more but its cursor cannot be parsed.
+			_, _ = io.WriteString(w, `{"code":0,"data":{"hasMore":true,"items":[
+				{"id":"pc_55555555555555555555555555555555","model":"m-c","reasoningEffort":"low","checksumStatus":"pending","generationStatus":"success","createdAt":"yesterday","completedAt":"yesterday","durationMs":500}]}}`)
+		case query.Get("before.createdAt") == "2026-12-15T09:29:00Z" && query.Get("before.id") == "pc_33333333333333333333333333333333" && len(query) == 2:
+			_, _ = io.WriteString(w, `{"code":0,"data":{"hasMore":false,"items":[`+pelicanFakeB0+`]}}`)
+		case len(query) == 0:
+			_, _ = io.WriteString(w, `{"code":0,"data":{"hasMore":true,"items":[`+pelicanFakeA1+`,`+pelicanFakeB1+`,`+pelicanFakeA0+`]}}`)
+		default:
+			_, _ = io.WriteString(w, `{"code":400,"message":"bad cursor","data":null}`)
+		}
+	case "/screenshots/pc_44444444444444444444444444444444":
+		w.Header().Set("Content-Type", "image/webp")
+		_, _ = io.WriteString(w, "RIFF-older-screenshot")
 	case "/screenshots/pc_11111111111111111111111111111111":
 		w.Header().Set("Content-Type", "image/webp")
 		_, _ = io.WriteString(w, "RIFF-fake-screenshot")
@@ -413,9 +443,21 @@ func setupPelicanUpstream(t *testing.T) *pelicanUpstreamFake {
 		clear(pelicanUpstreamArts.items)
 		clear(pelicanUpstreamArts.published)
 		pelicanUpstreamArts.Unlock()
+		pelicanUpstreamRecordPages.Lock()
+		clear(pelicanUpstreamRecordPages.pages)
+		pelicanUpstreamRecordPages.Unlock()
 	})
 	return fake
 }
+
+// Gallery records as the source lists them. The cursor of a page is the
+// creation time and id of its last record.
+const (
+	pelicanFakeA1 = `{"id":"pc_11111111111111111111111111111111","model":"m-a","reasoningEffort":"low","checksumStatus":"matched","generationStatus":"success","createdAt":"2026-12-15T09:59:00Z","completedAt":"2026-12-15T10:00:00Z","durationMs":1000}`
+	pelicanFakeB1 = `{"id":"pc_22222222222222222222222222222222","model":"m-b","reasoningEffort":"high","checksumStatus":"pending","generationStatus":"failed","createdAt":"2026-12-15T10:04:00Z","completedAt":"2026-12-15T10:05:00Z","durationMs":2000,"error":"upstream request failed"}`
+	pelicanFakeA0 = `{"id":"pc_33333333333333333333333333333333","model":"m-a","reasoningEffort":"low","checksumStatus":"matched","generationStatus":"success","createdAt":"2026-12-15T09:29:00Z","completedAt":"2026-12-15T09:30:00Z","durationMs":1500}`
+	pelicanFakeB0 = `{"id":"pc_44444444444444444444444444444444","model":"m-b","reasoningEffort":"high","checksumStatus":"mismatched","generationStatus":"success","createdAt":"2026-12-15T09:34:00Z","completedAt":"2026-12-15T09:35:00Z","durationMs":900}`
+)
 
 func (f *pelicanUpstreamFake) requestedScreenshots() []string {
 	return slices.DeleteFunc(f.requested(), func(p string) bool { return !strings.HasPrefix(p, "/screenshots/") })
@@ -464,6 +506,7 @@ func TestGetPelicanUpstream(t *testing.T) {
 		assert.Equal(t, "Pro group", monitor.Group)
 		assert.Equal(t, "responses", monitor.Mode)
 		assert.True(t, monitor.Enabled)
+		assert.Equal(t, 4041, monitor.Total)
 		// m-a is listed twice in the source and keeps one row.
 		require.Len(t, monitor.Models, 3)
 		assert.Equal(t, "pc_11111111111111111111111111111111", monitor.Models[0].ID)
@@ -620,5 +663,116 @@ func TestGetPelicanUpstreamArt(t *testing.T) {
 		fake.failing.Store(false)
 		assert.Equal(t, http.StatusOK, pelicanUpstreamArtResponse(t, drawn).Code)
 		assert.Len(t, fake.requestedScreenshots(), 2)
+	})
+}
+
+func pelicanUpstreamRecordsResponse(t *testing.T, query string) (bool, string, pelicanUpstreamRecords) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/pelican/upstream/records?"+query, nil)
+	GetPelicanUpstreamRecords(c)
+	var body struct {
+		Success bool                   `json:"success"`
+		Message string                 `json:"message"`
+		Data    pelicanUpstreamRecords `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &body))
+	return body.Success, body.Message, body.Data
+}
+
+func TestGetPelicanUpstreamRecords(t *testing.T) {
+	const older = "monitor=2&before_at=2026-12-15T09%3A29%3A00Z&before_id=pc_33333333333333333333333333333333"
+
+	t.Run("lists the newest records of a group with the cursor for the rest", func(t *testing.T) {
+		fake := setupPelicanUpstreamArt(t)
+		success, _, page := pelicanUpstreamRecordsResponse(t, "monitor=2")
+		require.True(t, success)
+		require.Len(t, page.Items, 3)
+		assert.Equal(t, "pc_11111111111111111111111111111111", page.Items[0].ID)
+		assert.Equal(t, "m-b", page.Items[1].Model)
+		assert.Equal(t, "upstream request failed", page.Items[1].Error)
+		assert.True(t, page.HasMore)
+		assert.Equal(t, "2026-12-15T09:29:00Z", page.NextAt)
+		assert.Equal(t, "pc_33333333333333333333333333333333", page.NextID)
+		_, _, cached := pelicanUpstreamRecordsResponse(t, "monitor=2")
+		assert.Equal(t, page, cached)
+		assert.Equal(t, []string{""}, fake.galleryQueries())
+	})
+
+	t.Run("follows the cursor to older records and lets their screenshots be read", func(t *testing.T) {
+		fake := setupPelicanUpstreamArt(t)
+		success, _, page := pelicanUpstreamRecordsResponse(t, older)
+		require.True(t, success)
+		require.Len(t, page.Items, 1)
+		assert.Equal(t, "pc_44444444444444444444444444444444", page.Items[0].ID)
+		assert.False(t, page.HasMore)
+		assert.Empty(t, page.NextAt)
+		assert.Equal(t, []string{"before.createdAt=2026-12-15T09%3A29%3A00Z&before.id=pc_33333333333333333333333333333333"}, fake.galleryQueries())
+		// The older record is not in the feed; the gallery page published it.
+		olderArt := pelicanUpstreamArtResponse(t, page.Items[0].ID)
+		require.Equal(t, http.StatusOK, olderArt.Code)
+		assert.Equal(t, "RIFF-older-screenshot", olderArt.Body.String())
+	})
+
+	t.Run("filters by one of the group's models", func(t *testing.T) {
+		fake := setupPelicanUpstreamArt(t)
+		success, _, page := pelicanUpstreamRecordsResponse(t, "monitor=2&model=m-b")
+		require.True(t, success)
+		require.Len(t, page.Items, 1)
+		assert.Equal(t, "m-b", page.Items[0].Model)
+		assert.False(t, page.HasMore)
+		assert.Equal(t, []string{"model=m-b"}, fake.galleryQueries())
+	})
+
+	t.Run("does not offer a cursor this endpoint would refuse", func(t *testing.T) {
+		setupPelicanUpstreamArt(t)
+		success, _, page := pelicanUpstreamRecordsResponse(t, "monitor=2&model=m-c")
+		require.True(t, success)
+		require.Len(t, page.Items, 1)
+		assert.False(t, page.HasMore)
+		assert.Empty(t, page.NextAt)
+		assert.Empty(t, page.NextID)
+	})
+
+	for _, tc := range []struct{ name, query string }{
+		{"a group the feed does not list", "monitor=9"},
+		{"a model outside the group", "monitor=2&model=m-z"},
+		{"a cursor without its record", "monitor=2&before_id=pc_44444444444444444444444444444444"},
+		{"a cursor without its time", "monitor=2&before_at=2026-12-15T09%3A29%3A00Z"},
+		{"a cursor time that is not a time", "monitor=2&before_at=yesterday&before_id=pc_44444444444444444444444444444444"},
+		{"a cursor record that is not a record id", "monitor=2&before_at=2026-12-15T09%3A29%3A00Z&before_id=..%2Fx"},
+		{"a group that is not a number", "monitor=x"},
+	} {
+		t.Run("refuses "+tc.name+" without asking the source", func(t *testing.T) {
+			fake := setupPelicanUpstreamArt(t)
+			success, message, _ := pelicanUpstreamRecordsResponse(t, tc.query)
+			assert.False(t, success)
+			assert.NotEmpty(t, message)
+			assert.Empty(t, fake.galleryQueries())
+		})
+	}
+
+	t.Run("answers a failing source as a failure and asks again for the next visitor", func(t *testing.T) {
+		fake := setupPelicanUpstreamArt(t)
+		fake.failing.Store(true)
+		success, message, _ := pelicanUpstreamRecordsResponse(t, "monitor=2")
+		assert.False(t, success)
+		assert.Contains(t, message, "Failed to load")
+		fake.failing.Store(false)
+		success, _, _ = pelicanUpstreamRecordsResponse(t, "monitor=2")
+		assert.True(t, success)
+		assert.Len(t, fake.galleryQueries(), 1)
+	})
+
+	t.Run("does not ask for pages while the feed is failing", func(t *testing.T) {
+		fake := setupPelicanUpstreamArt(t)
+		pelicanUpstream.Lock()
+		pelicanUpstream.retryAt = time.Now().Add(time.Minute)
+		pelicanUpstream.Unlock()
+		success, message, _ := pelicanUpstreamRecordsResponse(t, "monitor=2")
+		assert.False(t, success)
+		assert.Contains(t, message, "Failed to load")
+		assert.Empty(t, fake.galleryQueries())
 	})
 }

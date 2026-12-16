@@ -260,6 +260,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/channels/model-status":            accessTokenScopeRule("usage:read"),
 	"GET /api/pelican":                          accessTokenScopeRule("usage:read"),
 	"GET /api/pelican/upstream":                 accessTokenScopeRule("usage:read"),
+	"GET /api/pelican/upstream/records":         accessTokenScopeRule("usage:read"),
 	"GET /api/pelican/upstream/art/:id":         accessTokenScopeRule("usage:read"),
 	"GET /api/pelican/art/:id":                  accessTokenScopeRule("usage:read"),
 	"GET /api/pelican/admin":                    accessTokenSessionRule,

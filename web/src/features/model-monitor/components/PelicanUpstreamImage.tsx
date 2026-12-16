@@ -51,10 +51,9 @@ export function PelicanUpstreamImage(props: { check: UpstreamCheck }) {
   // The drawing the browser could not decode. One fetched later is given a
   // fresh chance.
   const [undecodable, setUndecodable] = useState<Blob | null>(null)
-  const src =
-    image?.blob === query.data && undecodable !== query.data
-      ? image?.src
-      : undefined
+  // A drawing already on screen stays until the next one is ready, so a
+  // refresh never flashes a placeholder.
+  const src = image && undecodable !== image.blob ? image.src : undefined
   let content: ReactNode
   if (src) {
     content = (
@@ -64,7 +63,7 @@ export function PelicanUpstreamImage(props: { check: UpstreamCheck }) {
         loading='lazy'
         decoding='async'
         draggable={false}
-        onError={() => setUndecodable(query.data ?? null)}
+        onError={() => setUndecodable(image?.blob ?? null)}
         className='size-full object-cover'
       />
     )

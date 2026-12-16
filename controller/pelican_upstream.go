@@ -37,10 +37,18 @@ const (
 // A record's screenshot never changes, so one copy serves every visitor for an
 // hour. Only raster formats pass: an SVG would be active content on this origin.
 const (
-	pelicanUpstreamArtKeep     = 128
-	pelicanUpstreamArtSize     = 1 << 20
+	pelicanUpstreamArtKeep     = 256
+	pelicanUpstreamArtSize     = 512 << 10
 	pelicanUpstreamArtTTL      = time.Hour
 	pelicanUpstreamArtRetryTTL = time.Minute
+)
+
+// A page of the record gallery is kept for every visitor. New records only
+// appear in front, so pages behind a cursor stop changing and are kept longer.
+const (
+	pelicanUpstreamRecordsKeep    = 128
+	pelicanUpstreamRecordsTTL     = time.Minute
+	pelicanUpstreamRecordsDeepTTL = 10 * time.Minute
 )
 
 var (
@@ -71,11 +79,13 @@ type pelicanUpstreamCheck struct {
 }
 
 type pelicanUpstreamMonitor struct {
-	ID      int                    `json:"id"`
-	Group   string                 `json:"group"`
-	Mode    string                 `json:"mode"`
-	Enabled bool                   `json:"enabled"`
-	Models  []pelicanUpstreamCheck `json:"models"`
+	ID      int    `json:"id"`
+	Group   string `json:"group"`
+	Mode    string `json:"mode"`
+	Enabled bool   `json:"enabled"`
+	// Total is the number of records the source keeps for the group.
+	Total  int                    `json:"total"`
+	Models []pelicanUpstreamCheck `json:"models"`
 }
 
 type pelicanUpstreamArt struct {
@@ -83,6 +93,16 @@ type pelicanUpstreamArt struct {
 	data        []byte
 	// err is set when the source did not provide the screenshot.
 	err       error
+	expiresAt time.Time
+}
+
+// One page of a group's records, newest first, as the source's gallery lists them.
+type pelicanUpstreamRecords struct {
+	Items   []pelicanUpstreamCheck `json:"items"`
+	HasMore bool                   `json:"has_more"`
+	// NextAt and NextID ask for the records older than the ones in this page.
+	NextAt    string `json:"next_at,omitempty"`
+	NextID    string `json:"next_id,omitempty"`
 	expiresAt time.Time
 }
 
@@ -94,11 +114,18 @@ var (
 		sync.Mutex
 		flight singleflight.Group
 		items  map[string]pelicanUpstreamArt
-		// published remembers when each record was last seen in the feed. Only
-		// screenshots of these records can be asked for, so the endpoint cannot
-		// be used to pull arbitrary screenshots through this site.
+		// published remembers when each record was last seen in the feed or in
+		// the gallery. Only screenshots of these records can be asked for, so
+		// the endpoint cannot be used to pull arbitrary screenshots through
+		// this site.
 		published map[string]time.Time
 	}{items: map[string]pelicanUpstreamArt{}, published: map[string]time.Time{}}
+	// Gallery pages, keyed by group, model filter and cursor.
+	pelicanUpstreamRecordPages = struct {
+		sync.Mutex
+		flight singleflight.Group
+		pages  map[string]pelicanUpstreamRecords
+	}{pages: map[string]pelicanUpstreamRecords{}}
 )
 
 type pelicanUpstreamSnapshot struct {
@@ -115,6 +142,7 @@ type pelicanUpstreamFeedCheck struct {
 	ReasoningEffort  string  `json:"reasoningEffort"`
 	GenerationStatus string  `json:"generationStatus"`
 	ChecksumStatus   string  `json:"checksumStatus"`
+	CreatedAt        string  `json:"createdAt"`
 	CompletedAt      string  `json:"completedAt"`
 	DurationMS       int64   `json:"durationMs"`
 	Error            *string `json:"error"`
@@ -146,6 +174,15 @@ type pelicanUpstreamHistory struct {
 	pelicanUpstreamEnvelope
 	Data struct {
 		Items []pelicanUpstreamFeedCheck `json:"items"`
+		Total int                        `json:"total"`
+	} `json:"data"`
+}
+
+type pelicanUpstreamGallery struct {
+	pelicanUpstreamEnvelope
+	Data struct {
+		Items   []pelicanUpstreamFeedCheck `json:"items"`
+		HasMore bool                       `json:"hasMore"`
 	} `json:"data"`
 }
 
@@ -237,17 +274,7 @@ func fetchPelicanUpstream(ctx context.Context) (pelicanUpstreamSnapshot, error) 
 			if pelicanUpstreamArtID.MatchString(item.ID) {
 				published = append(published, item.ID)
 			}
-			check := pelicanUpstreamCheck{
-				ID: item.ID, Model: item.Model, ReasoningEffort: item.ReasoningEffort,
-				GenerationStatus: item.GenerationStatus, ChecksumStatus: item.ChecksumStatus, DurationMS: item.DurationMS,
-			}
-			if at, err := time.Parse(time.RFC3339, item.CompletedAt); err == nil {
-				check.CompletedAt = at.Unix()
-			}
-			if item.Error != nil {
-				check.Error = *item.Error
-			}
-			checks = append(checks, check)
+			checks = append(checks, newPelicanUpstreamCheck(item))
 		}
 		slices.SortStableFunc(checks, func(a, b pelicanUpstreamCheck) int {
 			return cmp.Compare(b.CompletedAt, a.CompletedAt)
@@ -270,21 +297,172 @@ func fetchPelicanUpstream(ctx context.Context) (pelicanUpstreamSnapshot, error) 
 		}
 		snapshot.Monitors = append(snapshot.Monitors, pelicanUpstreamMonitor{
 			ID: monitor.ID, Group: monitor.Group.Name, Mode: monitor.Protocol, Enabled: monitor.Enabled,
-			Models: models,
+			Total: histories[i].Data.Total, Models: models,
 		})
 	}
-	now := time.Now()
+	publishPelicanUpstreamArts(published)
+	return snapshot, nil
+}
+
+func newPelicanUpstreamCheck(item pelicanUpstreamFeedCheck) pelicanUpstreamCheck {
+	check := pelicanUpstreamCheck{
+		ID: item.ID, Model: item.Model, ReasoningEffort: item.ReasoningEffort,
+		GenerationStatus: item.GenerationStatus, ChecksumStatus: item.ChecksumStatus, DurationMS: item.DurationMS,
+	}
+	// A time the source cannot express is left empty, not turned into a date.
+	if at, err := time.Parse(time.RFC3339, item.CompletedAt); err == nil {
+		check.CompletedAt = at.Unix()
+	}
+	if item.Error != nil {
+		check.Error = *item.Error
+	}
+	return check
+}
+
+// Remember which records the source published, so only their screenshots can
+// be asked for, and forget them once their copies expire.
+func publishPelicanUpstreamArts(ids []string) {
 	pelicanUpstreamArts.Lock()
+	now := time.Now()
 	for key, seen := range pelicanUpstreamArts.published {
 		if now.Sub(seen) > pelicanUpstreamArtTTL {
 			delete(pelicanUpstreamArts.published, key)
 		}
 	}
-	for _, id := range published {
+	for _, id := range ids {
 		pelicanUpstreamArts.published[id] = now
 	}
 	pelicanUpstreamArts.Unlock()
-	return snapshot, nil
+}
+
+func GetPelicanUpstreamRecords(c *gin.Context) {
+	var request struct {
+		Monitor  int    `form:"monitor"`
+		Model    string `form:"model"`
+		BeforeAt string `form:"before_at"`
+		BeforeID string `form:"before_id"`
+	}
+	if c.ShouldBindQuery(&request) != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	pelicanUpstream.Lock()
+	// Only a group the feed lists is read, and only filtered by one of its models.
+	known := slices.ContainsFunc(pelicanUpstream.snapshot.Monitors, func(monitor pelicanUpstreamMonitor) bool {
+		return monitor.ID == request.Monitor && (request.Model == "" ||
+			slices.ContainsFunc(monitor.Models, func(check pelicanUpstreamCheck) bool { return check.Model == request.Model }))
+	})
+	// A source that just failed the feed is not asked for gallery pages at once.
+	failing := time.Now().Before(pelicanUpstream.retryAt)
+	pelicanUpstream.Unlock()
+	if !known {
+		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("No data available"))
+		return
+	}
+	// A cursor is the creation time and id of the last record of the previous page.
+	_, cursorErr := time.Parse(time.RFC3339, request.BeforeAt)
+	if (request.BeforeAt == "") != (request.BeforeID == "") ||
+		(request.BeforeAt != "" && (cursorErr != nil || !pelicanUpstreamArtID.MatchString(request.BeforeID))) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	// A source that just failed the feed is not asked for gallery pages at once.
+	if failing {
+		common.ApiErrorT(c, "Failed to load")
+		return
+	}
+	records, err := loadPelicanUpstreamRecords(request.Monitor, request.Model, request.BeforeAt, request.BeforeID)
+	if err != nil {
+		common.SysError(common.LogText("failed to load pelican upstream records: %v", err))
+		common.ApiErrorT(c, "Failed to load")
+		return
+	}
+	common.ApiSuccess(c, records)
+}
+
+// Concurrent callers for one page share a single request to the source.
+func loadPelicanUpstreamRecords(monitor int, model, beforeAt, beforeID string) (pelicanUpstreamRecords, error) {
+	key := fmt.Sprintf("%d|%s|%s|%s", monitor, model, beforeAt, beforeID)
+	pelicanUpstreamRecordPages.Lock()
+	records, cached := pelicanUpstreamRecordPages.pages[key]
+	pelicanUpstreamRecordPages.Unlock()
+	if !cached || time.Now().After(records.expiresAt) {
+		raw, err, _ := pelicanUpstreamRecordPages.flight.Do(key, func() (any, error) {
+			pelicanUpstreamRecordPages.Lock()
+			records, cached := pelicanUpstreamRecordPages.pages[key]
+			pelicanUpstreamRecordPages.Unlock()
+			if cached && time.Now().Before(records.expiresAt) {
+				return records, nil
+			}
+			records, err := fetchPelicanUpstreamRecords(monitor, model, beforeAt, beforeID)
+			if err != nil {
+				return records, err
+			}
+			records.expiresAt = time.Now().Add(pelicanUpstreamRecordsTTL)
+			if beforeAt != "" {
+				records.expiresAt = time.Now().Add(pelicanUpstreamRecordsDeepTTL)
+			}
+			pelicanUpstreamRecordPages.Lock()
+			if len(pelicanUpstreamRecordPages.pages) >= pelicanUpstreamRecordsKeep {
+				for page, item := range pelicanUpstreamRecordPages.pages {
+					if time.Now().After(item.expiresAt) {
+						delete(pelicanUpstreamRecordPages.pages, page)
+					}
+				}
+				if len(pelicanUpstreamRecordPages.pages) >= pelicanUpstreamRecordsKeep {
+					clear(pelicanUpstreamRecordPages.pages)
+				}
+			}
+			pelicanUpstreamRecordPages.pages[key] = records
+			pelicanUpstreamRecordPages.Unlock()
+			return records, nil
+		})
+		if err != nil {
+			return pelicanUpstreamRecords{}, err
+		}
+		records = raw.(pelicanUpstreamRecords)
+	}
+	return records, nil
+}
+
+func fetchPelicanUpstreamRecords(monitor int, model, beforeAt, beforeID string) (pelicanUpstreamRecords, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), pelicanUpstreamTimeout)
+	defer cancel()
+	query := url.Values{}
+	if model != "" {
+		query.Set("model", model)
+	}
+	if beforeAt != "" {
+		query.Set("before.createdAt", beforeAt)
+		query.Set("before.id", beforeID)
+	}
+	var gallery pelicanUpstreamGallery
+	path := fmt.Sprintf("/monitors/%d/gallery-records?%s", monitor, query.Encode())
+	if err := getPelicanUpstreamJSON(ctx, service.GetHttpClient(), path, &gallery); err != nil {
+		return pelicanUpstreamRecords{}, err
+	}
+	if gallery.Code != 0 {
+		return pelicanUpstreamRecords{}, fmt.Errorf("upstream returned code %d", gallery.Code)
+	}
+	records := pelicanUpstreamRecords{Items: make([]pelicanUpstreamCheck, 0, len(gallery.Data.Items))}
+	ids := make([]string, 0, len(gallery.Data.Items))
+	for _, item := range gallery.Data.Items {
+		if pelicanUpstreamArtID.MatchString(item.ID) {
+			ids = append(ids, item.ID)
+		}
+		records.Items = append(records.Items, newPelicanUpstreamCheck(item))
+	}
+	// The source pages by when its last record was created, not finished. A
+	// cursor this endpoint would refuse is not offered, so the visitor is never
+	// sent on to a page that cannot be read.
+	if gallery.Data.HasMore && len(gallery.Data.Items) > 0 {
+		last := gallery.Data.Items[len(gallery.Data.Items)-1]
+		if _, err := time.Parse(time.RFC3339, last.CreatedAt); err == nil && pelicanUpstreamArtID.MatchString(last.ID) {
+			records.NextAt, records.NextID, records.HasMore = last.CreatedAt, last.ID, true
+		}
+	}
+	publishPelicanUpstreamArts(ids)
+	return records, nil
 }
 
 func GetPelicanUpstreamArt(c *gin.Context) {
@@ -356,15 +534,16 @@ func fetchPelicanUpstreamArt(id string) pelicanUpstreamArt {
 		art.err, art.data, art.contentType, art.expiresAt = err, nil, "", time.Now().Add(pelicanUpstreamArtRetryTTL)
 	}
 	pelicanUpstreamArts.Lock()
-	if len(pelicanUpstreamArts.items) >= pelicanUpstreamArtKeep {
+	// At the limit the copy closest to expiring makes room. A failure expires
+	// within a minute, so the drawings on the first page are the last to go.
+	for len(pelicanUpstreamArts.items) >= pelicanUpstreamArtKeep {
+		oldest, oldestAt := "", time.Time{}
 		for key, item := range pelicanUpstreamArts.items {
-			if time.Now().After(item.expiresAt) {
-				delete(pelicanUpstreamArts.items, key)
+			if oldest == "" || item.expiresAt.Before(oldestAt) {
+				oldest, oldestAt = key, item.expiresAt
 			}
 		}
-		if len(pelicanUpstreamArts.items) >= pelicanUpstreamArtKeep {
-			clear(pelicanUpstreamArts.items)
-		}
+		delete(pelicanUpstreamArts.items, oldest)
 	}
 	pelicanUpstreamArts.items[id] = art
 	pelicanUpstreamArts.Unlock()

@@ -23,6 +23,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -35,7 +36,13 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ModelMonitor } from '..'
-import type { PelicanRow, Snapshot, UpstreamSnapshot } from '../api'
+import type {
+  PelicanRow,
+  Snapshot,
+  UpstreamCheck,
+  UpstreamRecordsCursor,
+  UpstreamSnapshot,
+} from '../api'
 
 const auth = useAuthStore.getState().auth
 const checked = 1771776000
@@ -109,19 +116,44 @@ const upstreamSnapshot: UpstreamSnapshot = {
           duration_ms: 5678,
         },
       ],
+      total: 4041,
     },
     {
       id: 7,
       group: 'relay-paused',
       mode: 'responses',
       enabled: false,
+      total: 44,
       models: [],
     },
   ],
 }
+// The source lists the records of a group newest first, a few at a time, and
+// answers each request for older ones with the next cursor.
+const olderRecord = (
+  id: string,
+  model: string,
+  minutes: number
+): UpstreamCheck => ({
+  id,
+  model,
+  reasoning_effort: 'low',
+  generation_status: 'success',
+  checksum_status: 'matched',
+  completed_at: upstreamChecked - minutes * 60,
+  duration_ms: 1500,
+})
+const recordsPage = (
+  items: UpstreamCheck[],
+  hasMore = false,
+  next?: [string, string]
+) => ({ items, has_more: hasMore, next_at: next?.[0], next_id: next?.[1] })
 let client: QueryClient
 let snapshot: Snapshot
 let upstream: UpstreamSnapshot | 'error'
+let recordsError: boolean
+// Whether the second page of the first group fails in the current test.
+let failCursorPage: boolean
 // Record ids whose drawing cannot be loaded in the current test.
 let brokenArt: Set<string>
 const createObjectURL = vi.fn((_blob: Blob) => 'blob:drawing')
@@ -147,6 +179,8 @@ beforeEach(() => {
   })
   snapshot = { running: false, rows: [row] }
   upstream = upstreamSnapshot
+  recordsError = false
+  failCursorPage = false
   brokenArt = new Set()
   Object.defineProperty(URL, 'createObjectURL', {
     configurable: true,
@@ -163,7 +197,7 @@ beforeEach(() => {
   vi.spyOn(api, 'put').mockRejectedValue(
     new Error('Unexpected configuration change')
   )
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     if (url === '/api/pelican') {
       return { data: { success: true, data: snapshot } }
     }
@@ -172,6 +206,60 @@ beforeEach(() => {
         return { data: { success: false, message: 'Upstream unavailable' } }
       }
       return { data: { success: true, data: upstream } }
+    }
+    if (url === '/api/pelican/upstream/records') {
+      if (recordsError) {
+        return { data: { success: false, message: 'Records unavailable' } }
+      }
+      const params = (config?.params ?? {}) as UpstreamRecordsCursor & {
+        monitor: number
+        model?: string
+      }
+      const { monitor, model, before_at } = params
+      if (monitor === 7) {
+        return { data: { success: true, data: recordsPage([], false) } }
+      }
+      const newest = upstreamSnapshot.monitors[0].models
+      if (model) {
+        return {
+          data: {
+            success: true,
+            data: recordsPage(newest.filter((check) => check.model === model)),
+          },
+        }
+      }
+      if (before_at === 'cursor-2') {
+        return {
+          data: {
+            success: true,
+            data: recordsPage([olderRecord('pc-late-old', 'up-late', 30)]),
+          },
+        }
+      }
+      if (before_at === 'cursor-1') {
+        if (failCursorPage) {
+          return { data: { success: false, message: 'Records unavailable' } }
+        }
+        return {
+          data: {
+            success: true,
+            data: recordsPage(
+              [
+                olderRecord('pc-astra-old', 'up-astra', 10),
+                olderRecord('pc-mid-old', 'up-mid', 20),
+              ],
+              true,
+              ['cursor-2', 'pc-mid-old']
+            ),
+          },
+        }
+      }
+      return {
+        data: {
+          success: true,
+          data: recordsPage(newest, true, ['cursor-1', 'pc-late']),
+        },
+      }
     }
     if (url.startsWith('/api/pelican/upstream/art/')) {
       const id = decodeURIComponent(
@@ -389,21 +477,25 @@ it('labels upstream results with their source and never shows a failed or change
   expect(paused).toHaveTextContent('Paused')
   // A changed drawing is a warning and a failed one an error, as on the
   // upstream's own page; a check not compared yet is not called either.
-  const rows = within(within(pro).getByRole('list', { name: 'Models' }))
+  const tile = (title: string) => {
+    const found = within(pro).getAllByTitle(title)[0].closest('li')
+    if (!found) throw new Error(`no record titled ${title}`)
+    return within(found)
+  }
   expect(
-    rows
+    tile('up-mid · medium')
       .getByText('Differs from baseline')
       .closest('[data-slot="status-badge"]')
   ).toHaveClass('text-warning')
   expect(
-    rows
+    tile('up-sol · high')
       .getByText('Upstream check failed')
       .closest('[data-slot="status-badge"]')
   ).toHaveClass('text-destructive')
-  expect(rows.getByText('Pending')).toBeVisible()
-  // Every model shows the drawing of its latest check, loaded only when it
-  // scrolls into view.
-  const drawing = await within(pro).findByRole('img', {
+  expect(tile('up-late · low').getByText('Pending')).toBeVisible()
+  expect(pro).toHaveTextContent('4041 records')
+  // Every record shows its drawing, loaded only when it scrolls into view.
+  const [drawing] = await within(pro).findAllByRole('img', {
     name: 'Drawing · up-astra',
   })
   expect(drawing).toHaveAttribute('src', 'blob:drawing')
@@ -441,7 +533,9 @@ it('shows an upstream failure apart from this site’s own checks and retries it
   ).toBeVisible()
   upstream = upstreamSnapshot
   await userEvent.click(within(panel).getByRole('button', { name: 'Retry' }))
-  expect(await within(panel).findByText('Matches baseline')).toBeVisible()
+  expect(
+    (await within(panel).findAllByText('Matches baseline')).length
+  ).toBeGreaterThan(0)
 })
 
 it('keeps a place for a drawing that cannot be loaded and never asks for the drawing of a failed check', async () => {
@@ -449,14 +543,16 @@ it('keeps a place for a drawing that cannot be loaded and never asks for the dra
   render(page())
   const panel = await screen.findByRole('region', { name: 'Upstream checks' })
   expect(
-    await within(panel).findByRole('img', { name: 'Failed to load image' })
-  ).toBeVisible()
+    (await within(panel).findAllByRole('img', { name: 'Failed to load image' }))
+      .length
+  ).toBeGreaterThan(0)
   expect(
     within(panel).queryByRole('img', { name: 'Drawing · up-astra' })
   ).not.toBeInTheDocument()
   expect(
-    await within(panel).findByRole('img', { name: 'Drawing · up-mid' })
-  ).toBeVisible()
+    (await within(panel).findAllByRole('img', { name: 'Drawing · up-mid' }))
+      .length
+  ).toBeGreaterThan(0)
   const requested = vi.mocked(api.get).mock.calls.map(([url]) => url)
   expect(requested).not.toContain('/api/pelican/upstream/art/pc-sol')
 })
@@ -464,7 +560,7 @@ it('keeps a place for a drawing that cannot be loaded and never asks for the dra
 it('shows a drawing again when a newly fetched one arrives after a decode failure', async () => {
   render(page())
   const panel = await screen.findByRole('region', { name: 'Upstream checks' })
-  const drawing = await within(panel).findByRole('img', {
+  const [drawing] = await within(panel).findAllByRole('img', {
     name: 'Drawing · up-astra',
   })
   fireEvent.error(drawing)
@@ -475,8 +571,9 @@ it('shows a drawing again when a newly fetched one arrives after a decode failur
     await client.invalidateQueries({ queryKey: ['pelican', 'upstream', 'art'] })
   })
   expect(
-    await within(panel).findByRole('img', { name: 'Drawing · up-astra' })
-  ).toBeVisible()
+    (await within(panel).findAllByRole('img', { name: 'Drawing · up-astra' }))
+      .length
+  ).toBeGreaterThan(0)
   expect(
     within(panel).queryByRole('img', { name: 'Failed to load image' })
   ).not.toBeInTheDocument()
@@ -489,6 +586,118 @@ it('releases the drawings when the page is closed', async () => {
   expect(revokeObjectURL).not.toHaveBeenCalled()
   unmount()
   expect(revokeObjectURL).toHaveBeenCalledWith('blob:drawing')
+})
+
+type RecordRequestParams = UpstreamRecordsCursor & {
+  monitor: number
+  model?: string
+}
+const recordRequests = () =>
+  vi
+    .mocked(api.get)
+    .mock.calls.filter(([url]) => url === '/api/pelican/upstream/records')
+    .map(([, config]) => (config?.params ?? {}) as RecordRequestParams)
+
+it('reads two pages of a group on its own and the rest only when asked', async () => {
+  const user = userEvent.setup()
+  render(page())
+  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  // Page one holds four records; the second page is read without being asked.
+  await waitFor(() =>
+    expect(within(panel).getAllByTitle('up-astra · low')).toHaveLength(2)
+  )
+  expect(recordRequests()).toHaveLength(3)
+  expect(recordRequests()).toEqual(
+    expect.arrayContaining([
+      { monitor: 2, model: undefined },
+      {
+        monitor: 2,
+        model: undefined,
+        before_at: 'cursor-1',
+        before_id: 'pc-late',
+      },
+      { monitor: 7, model: undefined },
+    ])
+  )
+  expect(within(panel).queryByText('No more records')).not.toBeInTheDocument()
+  await user.click(within(panel).getByRole('button', { name: 'Load more' }))
+  await waitFor(() =>
+    expect(within(panel).getAllByTitle('up-late · low')).toHaveLength(2)
+  )
+  expect(await within(panel).findByText('No more records')).toBeVisible()
+  expect(
+    within(panel).queryByRole('button', { name: 'Load more' })
+  ).not.toBeInTheDocument()
+  expect(recordRequests().at(-1)).toEqual({
+    monitor: 2,
+    model: undefined,
+    before_at: 'cursor-2',
+    before_id: 'pc-mid-old',
+  })
+})
+
+it('narrows a group to one model and asks the source for that model only', async () => {
+  const user = userEvent.setup()
+  render(page())
+  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  await within(panel).findAllByTitle('up-sol · high')
+  await user.selectOptions(
+    within(panel).getByRole('combobox', { name: 'Model' }),
+    'up-astra'
+  )
+  await waitFor(() =>
+    expect(within(panel).getAllByTitle('up-astra · low')).toHaveLength(1)
+  )
+  expect(within(panel).queryByTitle('up-sol · high')).not.toBeInTheDocument()
+  expect(recordRequests().at(-1)).toEqual({ monitor: 2, model: 'up-astra' })
+})
+
+it('shows a failed record page apart from the rest and retries it', async () => {
+  recordsError = true
+  render(page())
+  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  expect(
+    await within(panel).findAllByText('Records unavailable')
+  ).not.toHaveLength(0)
+  expect(
+    await screen.findByRole('article', { name: 'alpha · main · chat' })
+  ).toBeVisible()
+  recordsError = false
+  await userEvent.click(
+    within(panel).getAllByRole('button', { name: 'Retry' })[0]
+  )
+  expect(
+    (await within(panel).findAllByTitle('up-sol · high')).length
+  ).toBeGreaterThan(0)
+})
+
+it('does not keep retrying a failed second page on its own', async () => {
+  const user = userEvent.setup()
+  failCursorPage = true
+  render(page())
+  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  expect(await within(panel).findByText('Records unavailable')).toBeVisible()
+  // The first page is shown and only one automatic attempt was made for the
+  // second one; the visitor decides whether to try again.
+  expect(
+    (await within(panel).findAllByTitle('up-astra · low')).length
+  ).toBeGreaterThan(0)
+  await waitFor(() =>
+    expect(
+      recordRequests().filter((params) => params?.before_at === 'cursor-1')
+    ).toHaveLength(1)
+  )
+  expect(recordRequests()).toHaveLength(3)
+  failCursorPage = false
+  await user.click(within(panel).getByRole('button', { name: 'Load more' }))
+  expect(
+    (await within(panel).findAllByTitle('up-astra · low')).length
+  ).toBeGreaterThan(0)
+  await waitFor(() =>
+    expect(
+      recordRequests().filter((params) => params?.before_at === 'cursor-1')
+    ).toHaveLength(2)
+  )
 })
 
 it('reformats the latency and check time when the interface language changes', async () => {

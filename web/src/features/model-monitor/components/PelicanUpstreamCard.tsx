@@ -16,27 +16,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
-import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 import type { UpstreamMonitor } from '../api'
-import {
-  checkTime,
-  upstreamMonitorStatus,
-  upstreamStatus,
-} from '../lib/pelican-result'
-import { PelicanUpstreamImage } from './PelicanUpstreamImage'
+import { upstreamMonitorStatus } from '../lib/pelican-result'
+import { PelicanUpstreamGallery } from './PelicanUpstreamGallery'
 
-// One group of the upstream: a wall of the latest drawing of every model it
-// checks, arranged like the gallery on the upstream's own page.
+// One group of the upstream: how its models are doing right now, and the
+// gallery of every record it kept, arranged like the upstream's own page.
 export function PelicanUpstreamCard(props: { monitor: UpstreamMonitor }) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const { t } = useTranslation()
   const monitor = props.monitor
+  const [model, setModel] = useState('')
   return (
     <Card
       size='sm'
@@ -54,48 +50,35 @@ export function PelicanUpstreamCard(props: { monitor: UpstreamMonitor }) {
             {...upstreamMonitorStatus(monitor, t)}
           />
         </div>
-        <p className='text-muted-foreground text-xs'>{monitor.mode}</p>
+        <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
+          <p>{monitor.mode}</p>
+          <p className='tabular-nums'>
+            {t('{{count}} records', { count: monitor.total })}
+          </p>
+        </div>
       </CardHeader>
-      <CardContent>
-        <ul
-          className='grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-3'
-          aria-label={t('Models')}
-        >
-          {monitor.models.map((check) => (
-            <li
-              key={check.id ?? `${check.model}/${check.completed_at}`}
-              className='flex min-w-0 flex-col gap-1.5'
-            >
-              <PelicanUpstreamImage check={check} />
-              <p
-                className='truncate font-mono text-xs'
-                title={`${check.model} · ${check.reasoning_effort}`}
-              >
+      <CardContent className='flex min-w-0 flex-col gap-3'>
+        {monitor.models.length > 1 && (
+          <NativeSelect
+            aria-label={t('Model')}
+            className='w-60 max-w-full'
+            value={model}
+            onChange={(event) => setModel(event.target.value)}
+          >
+            <NativeSelectOption value=''>{t('All')}</NativeSelectOption>
+            {monitor.models.map((check) => (
+              <NativeSelectOption key={check.model} value={check.model}>
                 {check.model}
-                <span className='text-muted-foreground'>
-                  {' '}
-                  · {check.reasoning_effort}
-                </span>
-              </p>
-              <StatusBadge
-                type='text'
-                showDot
-                copyable={false}
-                {...upstreamStatus(check, t)}
-              />
-              <p className='text-muted-foreground text-xs tabular-nums'>
-                {checkTime(check.completed_at, locale)}
-                {' · '}
-                {formatNumber(check.duration_ms / 1000, locale)} s
-              </p>
-              {check.error && (
-                <p className='text-destructive text-xs wrap-anywhere'>
-                  {check.error}
-                </p>
-              )}
-            </li>
-          ))}
-        </ul>
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        )}
+        {/* A new filter starts a new gallery, which reads its first pages afresh. */}
+        <PelicanUpstreamGallery
+          key={`${monitor.id}/${model}`}
+          monitor={monitor.id}
+          model={model}
+        />
       </CardContent>
     </Card>
   )

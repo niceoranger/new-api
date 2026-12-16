@@ -71,6 +71,8 @@ export type UpstreamMonitor = {
   group: string
   mode: string
   enabled: boolean
+  // How many records the upstream keeps for the group.
+  total: number
   models: UpstreamCheck[]
 }
 
@@ -79,6 +81,20 @@ export type UpstreamSnapshot = {
   fetched_at: number
   stale: boolean
   monitors: UpstreamMonitor[]
+}
+
+// One page of a group's records, newest first. The cursor asks for the records
+// older than this page.
+export type UpstreamRecordsPage = {
+  items: UpstreamCheck[]
+  has_more: boolean
+  next_at?: string
+  next_id?: string
+}
+
+export type UpstreamRecordsCursor = {
+  before_at?: string
+  before_id?: string
 }
 
 export type RetryRound = {
@@ -135,6 +151,17 @@ export async function getPelicanUpstreamArt(
     }
   )
   return response.data.type.startsWith('image/') ? response.data : null
+}
+
+export async function getPelicanUpstreamRecords(
+  params: UpstreamRecordsCursor & { monitor: number; model?: string },
+  signal: AbortSignal
+): Promise<UpstreamRecordsPage> {
+  const { data } = await api.get<Result<UpstreamRecordsPage>>(
+    '/api/pelican/upstream/records',
+    { params, signal, disableDuplicate: true }
+  )
+  return requireServerSuccess(data).data
 }
 
 export async function updatePelican(request: PelicanAction): Promise<void> {

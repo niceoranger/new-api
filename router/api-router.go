@@ -375,6 +375,7 @@ func SetApiRouter(router *gin.Engine) {
 		pelican := apiRouter.Group("/pelican", middleware.DisableCache())
 		pelican.GET("", middleware.UserAuth(), controller.GetPelicanChecks)
 		pelican.GET("/upstream", middleware.UserAuth(), controller.GetPelicanUpstream)
+		pelican.GET("/upstream/records", middleware.UserAuth(), controller.GetPelicanUpstreamRecords)
 		pelican.GET("/upstream/art/:id", middleware.UserAuth(), controller.GetPelicanUpstreamArt)
 		pelican.GET("/art/:id", middleware.UserAuth(), controller.GetPelicanArt)
 		pelican.GET("/admin", middleware.RootAuth(), controller.GetPelicanAdmin)
