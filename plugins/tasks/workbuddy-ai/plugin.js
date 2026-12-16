@@ -513,3 +513,249 @@ export function signRequest(ctx, request) {
   });
   return { headers: headers };
 }
+const SUMMARY_PATH = "/billing/meter/get-user-resource-summary";
+const BALANCE_REFRESH_SECONDS = 300;
+const MAX_WINDOWS = 32;
+
+function localized(en, zh) {
+  return { en: en, zh: zh };
+}
+
+function numeric(value) {
+  if (typeof value === "string" && value.trim() !== "") value = Number(value);
+  return typeof value === "number" && isFinite(value) ? value : undefined;
+}
+
+function nonNegative(value) {
+  const number = numeric(value);
+  return number !== undefined && number >= 0 ? number : undefined;
+}
+
+function summaryData(env) {
+  let data = env && env.data !== undefined ? env.data : env;
+  if (data && data.Response && data.Response.Data && typeof data.Response.Data === "object") {
+    data = data.Response.Data;
+  }
+  return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+}
+
+function packageValues(item) {
+  if (!item || typeof item !== "object") return null;
+  let size = nonNegative(item.CycleTotalCapacity);
+  if (size === undefined || size <= 0) size = nonNegative(item.CycleCapacitySize);
+  if (size === undefined || size <= 0) size = nonNegative(item.CapacitySize);
+  let remain = nonNegative(item.CycleRemainCapacity);
+  if (remain === undefined) remain = nonNegative(item.CycleCapacityRemain);
+  if (remain === undefined) remain = nonNegative(item.CapacityRemain);
+  let used = nonNegative(item.CycleUsedCapacity);
+  if (used === undefined) used = nonNegative(item.CycleCapacityUsed);
+  if (used === undefined) used = nonNegative(item.CapacityUsed);
+  if (size === undefined && remain === undefined && used === undefined) return null;
+  if (size === undefined && remain !== undefined && used !== undefined) size = remain + used;
+  if (remain === undefined && size !== undefined && used !== undefined) remain = Math.max(0, size - used);
+  if (used === undefined && size !== undefined && remain !== undefined) used = Math.max(0, size - remain);
+  if (used === undefined && size !== undefined) used = 0;
+  if (size === undefined) return null;
+  return {
+    size: size,
+    remain: remain === undefined ? Math.max(0, size - used) : Math.min(size, remain),
+    used: Math.min(size, Math.max(used, size - (remain === undefined ? size : remain))),
+  };
+}
+
+function remainingWindow(remaining) {
+  if (remaining > 0) {
+    return {
+      name: localized("Remaining credits", "剩余积分"),
+      used: 0,
+      limit: remaining,
+      unit: "credits",
+    };
+  }
+  return { name: localized("Credits", "积分"), used: 1, limit: 1, unit: "credits" };
+}
+
+function summaryBalance(data) {
+  if (!data) return null;
+  const windows = [];
+  let remaining = 0;
+  let found = false;
+  const packages = Array.isArray(data.Packages) ? data.Packages : [];
+  for (let index = 0; index < packages.length && windows.length < MAX_WINDOWS; index++) {
+    const values = packageValues(packages[index]);
+    if (!values) continue;
+    found = true;
+    remaining += values.remain;
+  }
+  if (found) {
+    let limit = 0;
+    let used = 0;
+    for (let index = 0; index < packages.length; index++) {
+      const values = packageValues(packages[index]);
+      if (!values) continue;
+      limit += values.size;
+      used += values.used;
+    }
+    if (limit > 0) {
+      windows.push({
+        name: localized("Credits", "积分"),
+        used: Math.max(0, Math.min(limit, Math.max(used, limit - remaining))),
+        limit: limit,
+        unit: "credits",
+      });
+    }
+  }
+  const groups = data.CreditGroups;
+  if (windows.length === 0 && Array.isArray(groups)) {
+    const names = {
+      plan_base: localized("Plan credits", "套餐额度"),
+      plan_bonus: localized("Bonus credits", "赠送额度"),
+      addon: localized("Add-on credits", "加购额度"),
+      benefit: localized("Benefit credits", "福利额度"),
+    };
+    remaining = 0;
+    found = false;
+    for (let index = 0; index < groups.length && windows.length < MAX_WINDOWS; index++) {
+      const group = groups[index];
+      const values = packageValues(group);
+      if (!values) continue;
+      found = true;
+      remaining += values.remain;
+      if (values.size > 0) {
+        const kind = String((group && group.Kind) || "").trim();
+        windows.push({
+          name: names[kind] || localized(kind || "Credits", kind || "积分"),
+          used: values.used,
+          limit: values.size,
+          unit: "credits",
+        });
+      }
+    }
+  }
+  if (windows.length === 0 && groups && typeof groups === "object" && !Array.isArray(groups)) {
+    remaining = 0;
+    found = false;
+    Object.keys(groups).forEach(function (kind) {
+      const value = nonNegative(groups[kind]);
+      if (value === undefined) return;
+      remaining += value;
+      found = true;
+    });
+  }
+  if (!found) {
+    const total = nonNegative(data.TotalCredits);
+    if (total === undefined) return null;
+    remaining = total;
+  }
+  if (windows.length === 0) windows.push(remainingWindow(remaining));
+  return { remaining: remaining, windows: windows };
+}
+
+function parseSummaryResponse(response) {
+  if (response.status !== 200) {
+    return { error: "WorkBuddy billing request failed with status " + response.status };
+  }
+  const env = parseBody(response.body);
+  if (!env || Object.keys(env).length === 0) {
+    return { error: "WorkBuddy billing response is empty" };
+  }
+  const code = env.code === undefined ? undefined : parseCode(env.code);
+  if (code !== undefined && code !== 0 && code !== 200 && !env.data) {
+    return { error: "WorkBuddy billing request failed: " + String(env.msg || "code " + code) };
+  }
+  const balance = summaryBalance(summaryData(env));
+  if (!balance) return { error: "WorkBuddy billing response has no readable credits" };
+  return balance;
+}
+
+export function buildBalanceRequest(ctx) {
+  const data = (ctx && ctx.credential) || {};
+  const headers = { Accept: "application/json" };
+  const uid = String(data.uid || "").trim();
+  if (uid) headers["X-Account-Uid"] = uid;
+  return { method: "POST", path: SUMMARY_PATH, headers: headers, body: "{}" };
+}
+
+export function parseBalance(ctx, response) {
+  const parsed = parseSummaryResponse(response);
+  if (parsed.error) return { error: parsed.error };
+  return { windows: parsed.windows };
+}
+
+function scheduledHeaders(ctx) {
+  const data = ctx.credential || {};
+  const headers = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    "User-Agent": "WorkBuddy/" + APP_VERSION + " " + APP_NAME + "/" + APP_VERSION + " CLI/" + CLI_VERSION,
+    "X-Product": "SaaS",
+    "X-IDE-Type": "WorkBuddy",
+    "X-Requested-With": "XMLHttpRequest",
+    "X-Agent-Intent": "craft",
+    "X-Agent-Purpose": "conversation",
+    "X-IDE-Name": "WorkBuddy",
+    "X-IDE-Version": APP_VERSION,
+  };
+  const key = credentialKey(ctx);
+  if (key) {
+    headers.Authorization = "Bearer " + key;
+    headers["X-API-Key"] = key;
+    headers["X-User-Id"] = "anonymous_" + key.slice(-8);
+    return headers;
+  }
+  const access = String(data.access_token || "").trim();
+  if (!access) return null;
+  headers.Authorization = "Bearer " + access;
+  const uid = String(data.uid || "").trim();
+  if (uid) {
+    headers["X-User-Id"] = uid;
+    headers["X-Account-Uid"] = uid;
+  }
+  const domain = String(data.domain || "").trim() || requestHost(ctx.baseUrl) || BASE_HOST;
+  headers["X-Domain"] = domain;
+  const enterprise = enterpriseHeaders(data);
+  Object.keys(enterprise).forEach(function (name) {
+    headers[name] = enterprise[name];
+  });
+  return headers;
+}
+
+export function scheduled(ctx) {
+  const headers = scheduledHeaders(ctx);
+  if (!headers) return { next: BALANCE_REFRESH_SECONDS };
+  const response = utils.fetch({
+    url: ctx.baseUrl + SUMMARY_PATH,
+    method: "POST",
+    headers: headers,
+    body: "{}",
+  });
+  if (response.status === 401 || response.status === 403) {
+    if (ctx.keyStatus !== "enabled") return { next: BALANCE_REFRESH_SECONDS };
+    return {
+      next: BALANCE_REFRESH_SECONDS,
+      keyStatus: "auto_disabled",
+      notify: localized("WorkBuddy AI account sign-in was rejected", "WorkBuddy AI 账号登录已失效"),
+    };
+  }
+  const parsed = parseSummaryResponse(response);
+  if (parsed.error) return { next: BALANCE_REFRESH_SECONDS };
+  const result = { next: BALANCE_REFRESH_SECONDS, balance: { windows: parsed.windows } };
+  if (parsed.remaining <= 0) {
+    if (ctx.keyStatus === "enabled") {
+      result.keyStatus = "auto_disabled";
+      result.notify = localized(
+        "WorkBuddy AI account credits are used up",
+        "WorkBuddy AI 账号积分已用尽"
+      );
+    }
+    return result;
+  }
+  if (ctx.keyStatus === "auto_disabled" && ctx.reason !== "disabled") {
+    result.keyStatus = "enabled";
+    result.notify = localized(
+      "WorkBuddy AI account credits are available again",
+      "WorkBuddy AI 账号积分已恢复"
+    );
+  }
+  return result;
+}

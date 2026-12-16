@@ -86,3 +86,128 @@ export function signRequest(ctx, request) {
   if (!host || (host !== baseHost && host !== "api.x.ai")) return {};
   return { headers: { Authorization: "Bearer " + key } };
 }
+const KEY_INFO_PATH = "/v1/api-key";
+const BALANCE_REFRESH_SECONDS = 300;
+
+function localized(en, zh) {
+  return { en: en, zh: zh };
+}
+
+function parseBody(raw) {
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (error) {
+      return {};
+    }
+  }
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+}
+
+function numeric(value) {
+  if (typeof value === "string" && value.trim() !== "") value = Number(value);
+  return typeof value === "number" && isFinite(value) ? value : undefined;
+}
+
+function nonNegative(value) {
+  const number = numeric(value);
+  return number !== undefined && number >= 0 ? number : undefined;
+}
+
+function parseKeyResponse(response) {
+  if (response.status === 401 || response.status === 403) {
+    return { error: "xAI API key was rejected with status " + response.status, auth: true };
+  }
+  if (response.status !== 200) {
+    return { error: "xAI balance request failed with status " + response.status };
+  }
+  const payload = parseBody(response.body);
+  if (!payload || Object.keys(payload).length === 0) {
+    return { error: "xAI balance response is empty" };
+  }
+  let remaining = nonNegative(payload.remaining_balance);
+  const spent = nonNegative(payload.spent_balance);
+  const granted = nonNegative(payload.total_granted);
+  if (remaining === undefined && spent === undefined && granted === undefined) {
+    return { error: "xAI balance response has no readable credits" };
+  }
+  let limit = granted;
+  if (limit === undefined) {
+    if (remaining !== undefined && spent !== undefined) limit = remaining + spent;
+    else if (remaining !== undefined) limit = remaining;
+    else if (spent !== undefined) limit = spent;
+  }
+  let used = spent;
+  if (used === undefined && limit !== undefined && remaining !== undefined) {
+    used = Math.max(0, limit - remaining);
+  }
+  if (remaining === undefined && limit !== undefined && used !== undefined) {
+    remaining = Math.max(0, limit - used);
+  }
+  if (used === undefined) used = 0;
+  const balance = { windows: [] };
+  if (limit !== undefined && limit > 0) {
+    if (remaining !== undefined) {
+      balance.amount = remaining;
+      balance.currency = "USD";
+    }
+    balance.windows.push({
+      name: localized("Credits", "额度"),
+      used: Math.max(0, Math.min(limit, used)),
+      limit: limit,
+      unit: "USD",
+    });
+  } else if (remaining !== undefined) {
+    balance.windows.push({
+      name: remaining > 0 ? localized("Remaining credits", "剩余额度") : localized("Credits", "额度"),
+      used: remaining > 0 ? 0 : 1,
+      limit: remaining > 0 ? remaining : 1,
+      unit: "USD",
+    });
+  }
+  return { payload: payload, remaining: remaining, balance: balance };
+}
+
+export function buildBalanceRequest() {
+  return { method: "GET", path: KEY_INFO_PATH, headers: { Accept: "application/json" } };
+}
+
+export function parseBalance(ctx, response) {
+  const parsed = parseKeyResponse(response);
+  if (parsed.error) return { error: parsed.error };
+  return parsed.balance;
+}
+
+export function scheduled(ctx) {
+  const key = credentialKey(ctx);
+  if (!key) return { next: BALANCE_REFRESH_SECONDS };
+  const response = utils.fetch({
+    url: ctx.baseUrl + KEY_INFO_PATH,
+    method: "GET",
+    headers: { Accept: "application/json", Authorization: "Bearer " + key },
+  });
+  if (response.status === 401 || response.status === 403) {
+    if (ctx.keyStatus !== "enabled") return { next: BALANCE_REFRESH_SECONDS };
+    return {
+      next: BALANCE_REFRESH_SECONDS,
+      keyStatus: "auto_disabled",
+      notify: localized("xAI API key was rejected", "xAI API 密钥被拒绝"),
+    };
+  }
+  const parsed = parseKeyResponse(response);
+  if (parsed.error) return { next: BALANCE_REFRESH_SECONDS };
+  const result = { next: BALANCE_REFRESH_SECONDS, balance: parsed.balance };
+  if (parsed.remaining !== undefined && parsed.remaining <= 0) {
+    if (ctx.keyStatus === "enabled") {
+      result.keyStatus = "auto_disabled";
+      result.notify = localized("xAI account credits are used up", "xAI 账号额度已用尽");
+    }
+    return result;
+  }
+  if (ctx.keyStatus === "auto_disabled" && ctx.reason !== "disabled") {
+    result.keyStatus = "enabled";
+    result.notify = localized("xAI account credits are available again", "xAI 账号额度已恢复");
+  }
+  return result;
+}

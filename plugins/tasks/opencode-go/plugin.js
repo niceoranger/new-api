@@ -101,3 +101,163 @@ export function signRequest(ctx, request) {
   }
   return { headers: headers };
 }
+const USAGE_PATH = "/zen/go/v1/usage";
+const BALANCE_REFRESH_SECONDS = 300;
+
+function localized(en, zh) {
+  return { en: en, zh: zh };
+}
+
+function parseBody(raw) {
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (error) {
+      return {};
+    }
+  }
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+}
+
+function numeric(value) {
+  if (typeof value === "string" && value.trim() !== "") value = Number(value);
+  return typeof value === "number" && isFinite(value) ? value : undefined;
+}
+
+function resetTime(value) {
+  if (typeof value !== "string" || !value.trim()) return 0;
+  const parsed = Date.parse(value.trim());
+  return isNaN(parsed) ? 0 : Math.round(parsed / 1000);
+}
+
+function usageEntries(payload) {
+  const usage = payload && payload.usage && typeof payload.usage === "object" ? payload.usage : null;
+  if (!usage) return [];
+  const entries = [];
+  const definitions = [
+    ["rolling", "Session (5 hours)", "5 小时额度"],
+    ["weekly", "Weekly", "每周额度"],
+    ["monthly", "Monthly", "每月额度"],
+  ];
+  for (let index = 0; index < definitions.length; index++) {
+    const definition = definitions[index];
+    const window = usage[definition[0]];
+    if (!window || typeof window !== "object") continue;
+    const percent = numeric(window.percent);
+    if (percent === undefined) continue;
+    entries.push({
+      key: definition[0],
+      name: localized(definition[1], definition[2]),
+      percent: Math.max(0, Math.min(100, percent)),
+      status: String(window.status || "ok"),
+      resetAt: resetTime(window.resetsAt),
+    });
+  }
+  return entries;
+}
+
+function usageWindows(payload) {
+  const entries = usageEntries(payload);
+  const windows = [];
+  for (let index = 0; index < entries.length && windows.length < 32; index++) {
+    const entry = entries[index];
+    const window = {
+      name: entry.name,
+      used: entry.percent,
+      limit: 100,
+      unit: "%",
+    };
+    if (entry.resetAt > 0) window.resetAt = entry.resetAt;
+    windows.push(window);
+  }
+  return windows;
+}
+
+function parseUsageResponse(response) {
+  if (response.status !== 200) {
+    return { error: "OpenCode Go usage request failed with status " + response.status };
+  }
+  const payload = parseBody(response.body);
+  if (!payload || Object.keys(payload).length === 0) {
+    return { error: "OpenCode Go usage response is empty" };
+  }
+  const entries = usageEntries(payload);
+  if (entries.length === 0) {
+    return { error: "OpenCode Go usage response has no readable windows" };
+  }
+  return { payload: payload, entries: entries, windows: usageWindows(payload) };
+}
+
+export function buildBalanceRequest() {
+  return { method: "GET", path: USAGE_PATH, headers: { Accept: "application/json" } };
+}
+
+export function parseBalance(ctx, response) {
+  const parsed = parseUsageResponse(response);
+  if (parsed.error) return { error: parsed.error };
+  return { windows: parsed.windows };
+}
+
+function exhausted(entries) {
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    if (entry.status === "rate-limited" || entry.percent >= 100) return true;
+  }
+  return false;
+}
+
+function secondsUntilReset(entries) {
+  const now = utils.unixNow();
+  let soonest = 0;
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    if (entry.status !== "rate-limited" && entry.percent < 100) continue;
+    if (entry.resetAt > now && (soonest === 0 || entry.resetAt < soonest)) soonest = entry.resetAt;
+  }
+  if (soonest === 0) return BALANCE_REFRESH_SECONDS;
+  return Math.max(60, Math.min(86400, Math.round(soonest - now)));
+}
+
+export function scheduled(ctx) {
+  const key = credentialKey(ctx);
+  if (!key) return { next: BALANCE_REFRESH_SECONDS };
+  const response = utils.fetch({
+    url: ctx.baseUrl + USAGE_PATH,
+    method: "GET",
+    headers: { Accept: "application/json", Authorization: "Bearer " + key },
+  });
+  if (response.status === 401 || response.status === 403) {
+    if (ctx.keyStatus !== "enabled") return { next: BALANCE_REFRESH_SECONDS };
+    return {
+      next: BALANCE_REFRESH_SECONDS,
+      keyStatus: "auto_disabled",
+      notify: localized(
+        "OpenCode Go API key was rejected",
+        "OpenCode Go API 密钥被拒绝"
+      ),
+    };
+  }
+  const parsed = parseUsageResponse(response);
+  if (parsed.error) return { next: BALANCE_REFRESH_SECONDS };
+  const result = { next: BALANCE_REFRESH_SECONDS, balance: { windows: parsed.windows } };
+  if (exhausted(parsed.entries)) {
+    result.next = secondsUntilReset(parsed.entries);
+    if (ctx.keyStatus === "enabled") {
+      result.keyStatus = "auto_disabled";
+      result.notify = localized(
+        "OpenCode Go quota is used up",
+        "OpenCode Go 额度已用尽"
+      );
+    }
+    return result;
+  }
+  if (ctx.keyStatus === "auto_disabled" && ctx.reason !== "disabled") {
+    result.keyStatus = "enabled";
+    result.notify = localized(
+      "OpenCode Go quota is available again",
+      "OpenCode Go 额度已恢复"
+    );
+  }
+  return result;
+}

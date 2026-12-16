@@ -1055,3 +1055,397 @@ func mustBuiltinSource(t *testing.T, key string) string {
 	require.NoError(t, err)
 	return source
 }
+
+func TestAPIKeyProviderPluginsBalanceAndScheduled(t *testing.T) {
+	t.Run("opencode-go", func(t *testing.T) {
+		plugin := compileBuiltinTestPlugin(t, "opencode-go")
+		credential, err := common.Marshal(map[string]any{"api_key": "sk-key-12345678"})
+		require.NoError(t, err)
+		hookCtx := jsplugin.CredentialContext{BaseURL: "https://opencode.ai", Credential: credential}
+		ctx := jsplugin.WithFetcher(context.Background(), codexHTTPFetcher())
+
+		assert.True(t, plugin.HasProviderHook("buildBalanceRequest"))
+		assert.True(t, plugin.HasProviderHook("parseBalance"))
+		assert.True(t, plugin.HasProviderHook("scheduled"))
+		request, err := plugin.CallBuildBalanceRequest(ctx, hookCtx)
+		require.NoError(t, err)
+		assert.Equal(t, "GET", request.Method)
+		assert.Equal(t, "/zen/go/v1/usage", request.Path)
+
+		reset := time.Now().Add(90 * time.Second).UTC().Format(time.RFC3339)
+		body, err := common.Marshal(map[string]any{
+			"usage": map[string]any{
+				"rolling": map[string]any{"status": "ok", "percent": 12.5, "resetsAt": reset},
+				"weekly":  map[string]any{"status": "ok", "percent": 40, "resetsAt": reset},
+				"monthly": map[string]any{"status": "ok", "percent": 7, "resetsAt": reset},
+			},
+		})
+		require.NoError(t, err)
+		step, err := plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: body})
+		require.NoError(t, err)
+		require.NotNil(t, step.Balance)
+		require.Len(t, step.Balance.Windows, 3)
+		assert.Equal(t, 12.5, step.Balance.Windows[0].Used)
+		assert.Equal(t, 100.0, step.Balance.Windows[0].Limit)
+		assert.Equal(t, "%", step.Balance.Windows[0].Unit)
+		assert.Equal(t, "Session (5 hours)", step.Balance.Windows[0].Name["en"])
+		assert.Equal(t, "5 小时额度", step.Balance.Windows[0].Name["zh"])
+		parsedReset, err := time.Parse(time.RFC3339, reset)
+		require.NoError(t, err)
+		assert.Equal(t, parsedReset.Unix(), step.Balance.Windows[0].ResetAt)
+		_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 500, Body: []byte("oops")})
+		require.ErrorContains(t, err, "status 500")
+		_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: []byte(`{}`)})
+		require.ErrorContains(t, err, "is empty")
+
+		mode := "exhausted"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/zen/go/v1/usage" ||
+				r.Header.Get("Authorization") != "Bearer sk-key-12345678" {
+				http.Error(w, "bad usage request", http.StatusBadRequest)
+				return
+			}
+			switch mode {
+			case "auth":
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			case "exhausted":
+				writeTestJSON(w, http.StatusOK, map[string]any{
+					"usage": map[string]any{
+						"rolling": map[string]any{"status": "rate-limited", "percent": 80, "resetsAt": time.Now().Add(90 * time.Second).UTC().Format(time.RFC3339)},
+						"weekly":  map[string]any{"status": "ok", "percent": 10, "resetsAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
+					},
+				})
+			default:
+				writeTestJSON(w, http.StatusOK, map[string]any{
+					"usage": map[string]any{
+						"rolling": map[string]any{"status": "ok", "percent": 0, "resetsAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
+						"weekly":  map[string]any{"status": "ok", "percent": 0, "resetsAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
+					},
+				})
+			}
+		}))
+		t.Cleanup(server.Close)
+		hookCtx.BaseURL = server.URL
+
+		exhausted, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "enabled"})
+		require.NoError(t, err)
+		assert.Equal(t, "auto_disabled", exhausted.KeyStatus)
+		assert.Equal(t, "OpenCode Go quota is used up", exhausted.Notify["en"])
+		assert.Equal(t, "OpenCode Go 额度已用尽", exhausted.Notify["zh"])
+		assert.InDelta(t, 90, exhausted.Next.Seconds(), 5)
+		require.NotNil(t, exhausted.Balance)
+
+		mode = "ok"
+		restored, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "auto_disabled"})
+		require.NoError(t, err)
+		assert.Equal(t, "enabled", restored.KeyStatus)
+		assert.Equal(t, "OpenCode Go quota is available again", restored.Notify["en"])
+		kept, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "disabled", KeyStatus: "auto_disabled"})
+		require.NoError(t, err)
+		assert.Empty(t, kept.KeyStatus)
+
+		mode = "auth"
+		rejected, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "enabled"})
+		require.NoError(t, err)
+		assert.Equal(t, "auto_disabled", rejected.KeyStatus)
+		assert.Equal(t, "OpenCode Go API key was rejected", rejected.Notify["en"])
+	})
+
+	t.Run("zhipu-glm", func(t *testing.T) {
+		plugin := compileBuiltinTestPlugin(t, "zhipu-glm")
+		credential, err := common.Marshal(map[string]any{"api_key": "sk-key-12345678"})
+		require.NoError(t, err)
+		hookCtx := jsplugin.CredentialContext{BaseURL: "https://open.bigmodel.cn", Credential: credential}
+		ctx := jsplugin.WithFetcher(context.Background(), codexHTTPFetcher())
+
+		assert.True(t, plugin.HasProviderHook("scheduled"))
+		request, err := plugin.CallBuildBalanceRequest(ctx, hookCtx)
+		require.NoError(t, err)
+		assert.Equal(t, "GET", request.Method)
+		assert.Equal(t, "/api/monitor/usage/quota/limit", request.Path)
+		signed, err := plugin.CallSignRequest(ctx, hookCtx, "GET", "https://open.bigmodel.cn/api/monitor/usage/quota/limit", map[string]string{}, "")
+		require.NoError(t, err)
+		assert.Equal(t, "sk-key-12345678", signed.Headers["Authorization"])
+		assert.Empty(t, signed.Headers["x-api-key"])
+
+		resetMs := time.Now().Add(90 * time.Second).Truncate(time.Second).UnixMilli()
+		body, err := common.Marshal(map[string]any{
+			"code":    200,
+			"success": true,
+			"data": map[string]any{
+				"level": "pro",
+				"limits": []map[string]any{
+					{"type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 42.5, "nextResetTime": resetMs},
+					{"type": "TOKENS_LIMIT", "unit": 6, "number": 1, "percentage": 10},
+					{"type": "TIME_LIMIT", "unit": 5, "number": 1, "percentage": 0, "usage": 100, "remaining": 100},
+					{"type": "UNKNOWN", "unit": 3, "number": 5, "percentage": 100},
+				},
+			},
+		})
+		require.NoError(t, err)
+		step, err := plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: body})
+		require.NoError(t, err)
+		require.NotNil(t, step.Balance)
+		require.Len(t, step.Balance.Windows, 3)
+		assert.Equal(t, "5-hour prompt quota", step.Balance.Windows[0].Name["en"])
+		assert.Equal(t, "5 小时提示词额度", step.Balance.Windows[0].Name["zh"])
+		assert.Equal(t, 42.5, step.Balance.Windows[0].Used)
+		assert.Equal(t, 100.0, step.Balance.Windows[0].Limit)
+		assert.Equal(t, "%", step.Balance.Windows[0].Unit)
+		assert.Equal(t, resetMs/1000, step.Balance.Windows[0].ResetAt)
+		assert.Equal(t, "Weekly prompt quota", step.Balance.Windows[1].Name["en"])
+		assert.Equal(t, "Monthly tool quota", step.Balance.Windows[2].Name["en"])
+		_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: []byte(`{"code":401,"msg":"bad key","success":false}`)})
+		require.ErrorContains(t, err, "bad key")
+		_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: []byte(`{"code":200,"data":{"limits":[]}}`)})
+		require.ErrorContains(t, err, "no readable limits")
+
+		mode := "exhausted"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/monitor/usage/quota/limit" ||
+				r.Header.Get("Authorization") != "sk-key-12345678" {
+				http.Error(w, "bad quota request", http.StatusBadRequest)
+				return
+			}
+			switch mode {
+			case "auth":
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			case "exhausted":
+				writeTestJSON(w, http.StatusOK, map[string]any{
+					"code": 200, "success": true,
+					"data": map[string]any{"limits": []map[string]any{
+						{"type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 100, "nextResetTime": time.Now().Add(90 * time.Second).UnixMilli()},
+					}},
+				})
+			default:
+				writeTestJSON(w, http.StatusOK, map[string]any{
+					"code": 200, "success": true,
+					"data": map[string]any{"limits": []map[string]any{
+						{"type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 0, "nextResetTime": time.Now().Add(time.Hour).UnixMilli()},
+					}},
+				})
+			}
+		}))
+		t.Cleanup(server.Close)
+		hookCtx.BaseURL = server.URL
+
+		exhausted, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "enabled"})
+		require.NoError(t, err)
+		assert.Equal(t, "auto_disabled", exhausted.KeyStatus)
+		assert.Equal(t, "Zhipu GLM account quota is used up", exhausted.Notify["en"])
+		assert.Equal(t, "智谱 GLM 账号额度已用尽", exhausted.Notify["zh"])
+		assert.InDelta(t, 90, exhausted.Next.Seconds(), 5)
+
+		mode = "ok"
+		restored, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "auto_disabled"})
+		require.NoError(t, err)
+		assert.Equal(t, "enabled", restored.KeyStatus)
+		assert.Equal(t, "Zhipu GLM account quota is available again", restored.Notify["en"])
+
+		mode = "auth"
+		rejected, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "enabled"})
+		require.NoError(t, err)
+		assert.Equal(t, "auto_disabled", rejected.KeyStatus)
+		assert.Equal(t, "Zhipu GLM API key was rejected", rejected.Notify["en"])
+	})
+
+	t.Run("xai-api", func(t *testing.T) {
+		plugin := compileBuiltinTestPlugin(t, "xai-api")
+		credential, err := common.Marshal(map[string]any{"api_key": "sk-key-12345678"})
+		require.NoError(t, err)
+		hookCtx := jsplugin.CredentialContext{BaseURL: "https://api.x.ai", Credential: credential}
+		ctx := jsplugin.WithFetcher(context.Background(), codexHTTPFetcher())
+
+		assert.True(t, plugin.HasProviderHook("scheduled"))
+		request, err := plugin.CallBuildBalanceRequest(ctx, hookCtx)
+		require.NoError(t, err)
+		assert.Equal(t, "GET", request.Method)
+		assert.Equal(t, "/v1/api-key", request.Path)
+
+		body, err := common.Marshal(map[string]any{
+			"id":                "key-1",
+			"name":              "test",
+			"remaining_balance": 42.5,
+			"spent_balance":     7.5,
+			"total_granted":     50.0,
+			"allowed_models":    []string{"grok-4"},
+		})
+		require.NoError(t, err)
+		step, err := plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: body})
+		require.NoError(t, err)
+		require.NotNil(t, step.Balance)
+		require.NotNil(t, step.Balance.Amount)
+		assert.Equal(t, 42.5, *step.Balance.Amount)
+		assert.Equal(t, "USD", step.Balance.Currency)
+		require.Len(t, step.Balance.Windows, 1)
+		assert.Equal(t, 7.5, step.Balance.Windows[0].Used)
+		assert.Equal(t, 50.0, step.Balance.Windows[0].Limit)
+		assert.Equal(t, "USD", step.Balance.Windows[0].Unit)
+		assert.Equal(t, "Credits", step.Balance.Windows[0].Name["en"])
+		_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 500, Body: []byte("oops")})
+		require.ErrorContains(t, err, "status 500")
+		_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: []byte(`{}`)})
+		require.ErrorContains(t, err, "is empty")
+
+		mode := "exhausted"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/v1/api-key" ||
+				r.Header.Get("Authorization") != "Bearer sk-key-12345678" {
+				http.Error(w, "bad key request", http.StatusBadRequest)
+				return
+			}
+			switch mode {
+			case "auth":
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			case "exhausted":
+				writeTestJSON(w, http.StatusOK, map[string]any{"remaining_balance": 0, "spent_balance": 50, "total_granted": 50})
+			default:
+				writeTestJSON(w, http.StatusOK, map[string]any{"remaining_balance": 50, "spent_balance": 0, "total_granted": 50})
+			}
+		}))
+		t.Cleanup(server.Close)
+		hookCtx.BaseURL = server.URL
+
+		exhausted, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "enabled"})
+		require.NoError(t, err)
+		assert.Equal(t, "auto_disabled", exhausted.KeyStatus)
+		assert.Equal(t, "xAI account credits are used up", exhausted.Notify["en"])
+		assert.Equal(t, "xAI 账号额度已用尽", exhausted.Notify["zh"])
+
+		mode = "ok"
+		restored, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "auto_disabled"})
+		require.NoError(t, err)
+		assert.Equal(t, "enabled", restored.KeyStatus)
+		assert.Equal(t, "xAI account credits are available again", restored.Notify["en"])
+
+		mode = "auth"
+		rejected, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "enabled"})
+		require.NoError(t, err)
+		assert.Equal(t, "auto_disabled", rejected.KeyStatus)
+		assert.Equal(t, "xAI API key was rejected", rejected.Notify["en"])
+	})
+}
+
+func TestWorkBuddyProviderPluginsBalanceAndScheduled(t *testing.T) {
+	for _, tc := range []struct {
+		key            string
+		domain         string
+		useUpNotify    string
+		rejectedNotify string
+	}{
+		{"workbuddy", "copilot.tencent.com", "WorkBuddy account credits are used up", "WorkBuddy account sign-in was rejected"},
+		{"workbuddy-ai", "www.workbuddy.ai", "WorkBuddy AI account credits are used up", "WorkBuddy AI account sign-in was rejected"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			plugin := compileBuiltinTestPlugin(t, tc.key)
+			credential, err := common.Marshal(map[string]any{
+				"access_token":  "wb-access-1",
+				"refresh_token": "wb-refresh-1",
+				"expires_at":    1900000000,
+				"uid":           "wb-uid",
+				"enterprise_id": "ent-1",
+				"domain":        tc.domain,
+				"account_id":    tc.key + ":wb-uid:ent-1",
+				"label":         "tester · Team",
+			})
+			require.NoError(t, err)
+			hookCtx := jsplugin.CredentialContext{BaseURL: "https://" + tc.domain, Credential: credential}
+			ctx := jsplugin.WithFetcher(context.Background(), codexHTTPFetcher())
+
+			assert.True(t, plugin.HasProviderHook("buildBalanceRequest"))
+			assert.True(t, plugin.HasProviderHook("parseBalance"))
+			assert.True(t, plugin.HasProviderHook("scheduled"))
+			request, err := plugin.CallBuildBalanceRequest(ctx, hookCtx)
+			require.NoError(t, err)
+			assert.Equal(t, "POST", request.Method)
+			assert.Equal(t, "/billing/meter/get-user-resource-summary", request.Path)
+			assert.Equal(t, "{}", string(request.Body))
+			assert.Equal(t, "wb-uid", request.Headers["X-Account-Uid"])
+
+			body, err := common.Marshal(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"Packages": []map[string]any{
+						{"CycleTotalCapacity": 1000, "CycleRemainCapacity": 250, "CycleUsedCapacity": 750, "CapacityUnit": "credits"},
+					},
+					"SubscriptionPackageName": "Pro",
+					"IsPaidUser":              true,
+				},
+			})
+			require.NoError(t, err)
+			step, err := plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: body})
+			require.NoError(t, err)
+			require.NotNil(t, step.Balance)
+			require.Len(t, step.Balance.Windows, 1)
+			assert.Equal(t, "Credits", step.Balance.Windows[0].Name["en"])
+			assert.Equal(t, "积分", step.Balance.Windows[0].Name["zh"])
+			assert.Equal(t, 750.0, step.Balance.Windows[0].Used)
+			assert.Equal(t, 1000.0, step.Balance.Windows[0].Limit)
+			assert.Equal(t, "credits", step.Balance.Windows[0].Unit)
+
+			fallbackBody, err := common.Marshal(map[string]any{
+				"TotalCredits": "120",
+				"CreditGroups": map[string]any{"plan_base": 100, "plan_bonus": 20},
+			})
+			require.NoError(t, err)
+			step, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: fallbackBody})
+			require.NoError(t, err)
+			require.NotNil(t, step.Balance)
+			require.Len(t, step.Balance.Windows, 1)
+			assert.Equal(t, "Remaining credits", step.Balance.Windows[0].Name["en"])
+			assert.Equal(t, 120.0, step.Balance.Windows[0].Limit)
+			_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 500, Body: []byte("oops")})
+			require.ErrorContains(t, err, "status 500")
+			_, err = plugin.CallParseBalance(ctx, hookCtx, nil, jsplugin.UpstreamResponse{Status: 200, Body: []byte(`{}`)})
+			require.ErrorContains(t, err, "is empty")
+
+			mode := "exhausted"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/billing/meter/get-user-resource-summary" ||
+					r.Header.Get("Authorization") != "Bearer wb-access-1" ||
+					r.Header.Get("X-Domain") != tc.domain || r.Header.Get("X-User-Id") != "wb-uid" ||
+					r.Header.Get("X-Account-Uid") != "wb-uid" || r.Header.Get("X-Enterprise-Id") != "ent-1" {
+					http.Error(w, "bad billing request", http.StatusBadRequest)
+					return
+				}
+				switch mode {
+				case "auth":
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+				case "exhausted":
+					writeTestJSON(w, http.StatusOK, map[string]any{
+						"code": 0,
+						"data": map[string]any{"Packages": []map[string]any{
+							{"CycleTotalCapacity": 1000, "CycleRemainCapacity": 0, "CycleUsedCapacity": 1000},
+						}},
+					})
+				default:
+					writeTestJSON(w, http.StatusOK, map[string]any{
+						"code": 0,
+						"data": map[string]any{"Packages": []map[string]any{
+							{"CycleTotalCapacity": 1000, "CycleRemainCapacity": 250, "CycleUsedCapacity": 750},
+						}},
+					})
+				}
+			}))
+			t.Cleanup(server.Close)
+			hookCtx.BaseURL = server.URL
+
+			exhausted, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "enabled"})
+			require.NoError(t, err)
+			assert.Equal(t, "auto_disabled", exhausted.KeyStatus)
+			assert.Equal(t, tc.useUpNotify, exhausted.Notify["en"])
+			require.NotNil(t, exhausted.Balance)
+
+			mode = "ok"
+			restored, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "auto_disabled"})
+			require.NoError(t, err)
+			assert.Equal(t, "enabled", restored.KeyStatus)
+
+			mode = "auth"
+			rejected, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "enabled"})
+			require.NoError(t, err)
+			assert.Equal(t, "auto_disabled", rejected.KeyStatus)
+			assert.Equal(t, tc.rejectedNotify, rejected.Notify["en"])
+		})
+	}
+}
