@@ -28,6 +28,10 @@ type pluginLoginCallbackRequest struct {
 	Params map[string]string `json:"params"`
 }
 
+type pluginImportRequest struct {
+	Content string `json:"content"`
+}
+
 // pluginLoginIdentity is the administrator session a login flow belongs to:
 // a browser session, or a scoped access token with its own session.
 func pluginLoginIdentity(c *gin.Context) (service.PluginLoginIdentity, bool) {
@@ -130,6 +134,39 @@ func CompletePluginLoginCallback(c *gin.Context) {
 		return
 	}
 	finishPluginLogin(c, result, gin.H{"channel_id": result.ChannelID})
+}
+
+// ImportPluginCredentials adds accounts from a pasted batch of credentials.
+func ImportPluginCredentials(c *gin.Context) {
+	if _, ok := pluginLoginIdentity(c); !ok {
+		return
+	}
+	channelID, ok := pluginLoginChannelID(c)
+	if !ok {
+		return
+	}
+	var request pluginImportRequest
+	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	result, err := service.ImportPluginCredentials(c.Request.Context(), channelID, request.Content)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if result.Created > 0 {
+		model.InitChannelCache()
+		recordManageAudit(c, "channel.update", map[string]any{
+			"id":             result.ChannelID,
+			"name":           result.ChannelName,
+			"changed_fields": []string{"key"},
+			"source":         "plugin_import",
+			"created":        result.Created,
+			"failed":         result.Failed,
+		})
+	}
+	common.ApiSuccess(c, result)
 }
 
 // GetPluginCredentials lists a channel's credentials without their secrets.

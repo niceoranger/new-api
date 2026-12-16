@@ -85,14 +85,14 @@ function jwtClaims(token) {
 }
 
 function identityFromTokens(tokens) {
-  const claims = jwtClaims(tokens.id_token);
-  const auth = claims["https://api.openai.com/auth"] || {};
-  const profile = claims["https://api.openai.com/profile"] || {};
   const accessClaims = jwtClaims(tokens.access_token);
+  const claims = jwtClaims(tokens.id_token);
+  const auth = claims["https://api.openai.com/auth"] || accessClaims["https://api.openai.com/auth"] || {};
+  const profile = claims["https://api.openai.com/profile"] || accessClaims["https://api.openai.com/profile"] || {};
   const exp = Number(accessClaims.exp);
   return {
     accountId: String(auth.chatgpt_account_id || ""),
-    email: String(claims.email || profile.email || ""),
+    email: String(claims.email || profile.email || accessClaims.email || ""),
     plan: String(auth.chatgpt_plan_type || ""),
     expiresAt: isFinite(exp) && exp > 0 ? Math.round(exp) : 0,
   };
@@ -153,6 +153,139 @@ function exchangeAuthorizationCode(code, codeVerifier, redirectUri) {
     throw new Error("ChatGPT token exchange returned an incomplete response");
   }
   return body;
+}
+
+function firstEntryValue(object, names) {
+  if (!object || typeof object !== "object" || Array.isArray(object)) return "";
+  for (let index = 0; index < names.length; index++) {
+    const value = object[names[index]];
+    if (value != null && String(value).trim() !== "") return String(value).trim();
+  }
+  return "";
+}
+
+function parseCodexEntry(entry) {
+  if (typeof entry === "string") return { access_token: entry.trim() };
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error("Unsupported Codex credential");
+  }
+  const tokens = entry.tokens && typeof entry.tokens === "object" ? entry.tokens : {};
+  return {
+    access_token: firstEntryValue(tokens, ["access_token", "accessToken"]) || firstEntryValue(entry, ["access_token", "accessToken"]),
+    refresh_token: firstEntryValue(tokens, ["refresh_token", "refreshToken"]) || firstEntryValue(entry, ["refresh_token", "refreshToken"]),
+    id_token: firstEntryValue(tokens, ["id_token", "idToken"]) || firstEntryValue(entry, ["id_token", "idToken"]),
+    account_id:
+      firstEntryValue(tokens, ["account_id", "accountId"]) || firstEntryValue(entry, ["account_id", "accountId", "chatgpt_account_id", "chatgptAccountId"]),
+    email: firstEntryValue(entry, ["email"]) || firstEntryValue(tokens, ["email"]),
+    plan_type: firstEntryValue(entry, ["plan_type", "planType"]) || firstEntryValue(tokens, ["plan_type", "planType"]),
+  };
+}
+
+function looksLikeAccessToken(value) {
+  const text = String(value || "");
+  if (text.split(".").length !== 3) return false;
+  const claims = jwtClaims(text);
+  return Boolean(claims.exp || claims.sub || claims["https://api.openai.com/auth"]);
+}
+
+function exchangeImportRefreshToken(refreshToken) {
+  const response = fetchJSON(AUTH_BASE + "/oauth/token", {
+    grant_type: "refresh_token",
+    refresh_token: refreshToken,
+    client_id: CLIENT_ID,
+  });
+  if (response.status !== 200) {
+    const code = errorCode(response.body);
+    const safeCode = /^[A-Za-z0-9_.-]{1,64}$/.test(code) ? code : "";
+    throw new Error("ChatGPT refresh token was rejected with status " + response.status + (safeCode ? ": " + safeCode : ""));
+  }
+  const body = response.body || {};
+  if (!body.access_token) {
+    throw new Error("ChatGPT refresh returned no access token");
+  }
+  return {
+    access_token: String(body.access_token),
+    refresh_token: String(body.refresh_token || refreshToken),
+    id_token: String(body.id_token || ""),
+  };
+}
+
+function buildImportedCredential(tokens, previous) {
+  const base = previous || {};
+  const identity = identityFromTokens(tokens);
+  const accountId = String(identity.accountId || base.account_id || "");
+  if (!accountId) {
+    throw new Error("Codex credential is missing a ChatGPT account id");
+  }
+  const accessToken = String(tokens.access_token || "");
+  if (!accessToken) {
+    throw new Error("Codex credential is missing an access token");
+  }
+  const refreshToken = String(tokens.refresh_token || base.refresh_token || "");
+  const expiresAt = identity.expiresAt || 0;
+  if (!refreshToken && expiresAt > 0 && expiresAt <= utils.unixNow()) {
+    throw new Error("Codex access token has expired and has no refresh token");
+  }
+  const data = {
+    access_token: accessToken,
+    refresh_token: refreshToken,
+    id_token: String(tokens.id_token || base.id_token || ""),
+    account_id: accountId,
+    email: identity.email || String(base.email || ""),
+    plan_type: identity.plan || String(base.plan_type || ""),
+    expires_at: expiresAt,
+  };
+  const result = {
+    credential: data,
+    headers: {
+      Authorization: "Bearer " + data.access_token,
+      "chatgpt-account-id": accountId,
+    },
+    accountId: accountId,
+    label: data.email || accountId,
+  };
+  if (expiresAt > 0) result.expiresAt = expiresAt;
+  return result;
+}
+
+function importCodexObject(entry) {
+  const item = parseCodexEntry(entry);
+  const tokens = {
+    access_token: item.access_token,
+    refresh_token: item.refresh_token,
+    id_token: item.id_token,
+    account_id: item.account_id,
+    email: item.email,
+    plan_type: item.plan_type,
+  };
+  const identity = identityFromTokens(tokens);
+  const accountId = identity.accountId || item.account_id;
+  const expired = identity.expiresAt > 0 && identity.expiresAt <= utils.unixNow() + 60;
+  if (tokens.refresh_token && (!tokens.access_token || expired || !accountId)) {
+    const fresh = exchangeImportRefreshToken(tokens.refresh_token);
+    return buildImportedCredential(fresh, {
+      account_id: item.account_id,
+      email: item.email,
+      plan_type: item.plan_type,
+      refresh_token: tokens.refresh_token,
+    });
+  }
+  if (!tokens.access_token && !tokens.refresh_token) {
+    throw new Error("Codex credential is missing an access token or refresh token");
+  }
+  return buildImportedCredential(tokens, item);
+}
+
+export function importCredential(ctx, entry) {
+  if (typeof entry === "string") {
+    const text = entry.trim();
+    if (!text) throw new Error("Codex credential is empty");
+    if (looksLikeAccessToken(text)) {
+      return buildImportedCredential({ access_token: text });
+    }
+    return buildImportedCredential(exchangeImportRefreshToken(text));
+  }
+  return importCodexObject(entry);
 }
 
 function parseInterval(raw) {
@@ -243,18 +376,12 @@ export function login(ctx, input) {
     if (!code || !codeVerifier) {
       throw new Error("ChatGPT device authorization response is incomplete");
     }
-    return doneStep(
-      exchangeAuthorizationCode(code, codeVerifier, DEVICE_REDIRECT_URI),
-      ctx.credential
-    );
+    return doneStep(exchangeAuthorizationCode(code, codeVerifier, DEVICE_REDIRECT_URI), ctx.credential);
   }
   if (input.callback) {
     const code = String(input.callback.code || "");
     if (!code) throw new Error("The sign-in redirect has no authorization code");
-    return doneStep(
-      exchangeAuthorizationCode(code, ctx.login.codeVerifier, LOCAL_REDIRECT_URI),
-      ctx.credential
-    );
+    return doneStep(exchangeAuthorizationCode(code, ctx.login.codeVerifier, LOCAL_REDIRECT_URI), ctx.credential);
   }
   throw new Error("Unsupported sign-in input");
 }
@@ -270,13 +397,7 @@ export function refresh(ctx) {
   });
   if (response.status === 400 || response.status === 401 || response.status === 403) {
     const code = errorCode(response.body);
-    if (
-      response.status === 401 ||
-      code === "invalid_grant" ||
-      code === "invalid_token" ||
-      code === "refresh_token_reused" ||
-      code === "unauthorized"
-    ) {
+    if (response.status === 401 || code === "invalid_grant" || code === "invalid_token" || code === "refresh_token_reused" || code === "unauthorized") {
       return { relogin: true };
     }
     throw new Error("ChatGPT refresh failed with status " + response.status);
@@ -365,9 +486,7 @@ function collectWindows(windows, rateLimit, prefix, prefixZh) {
     const used = Number(window.used_percent);
     if (!isFinite(used)) continue;
     const label = windowName(window.limit_window_seconds, entry[1], entry[2]);
-    const name = prefix
-      ? localized(prefix + " " + label.en, (prefixZh || prefix) + " " + label.zh)
-      : label;
+    const name = prefix ? localized(prefix + " " + label.en, (prefixZh || prefix) + " " + label.zh) : label;
     const windowResult = {
       name: name,
       used: Math.max(0, used),
@@ -383,14 +502,11 @@ function collectWindows(windows, rateLimit, prefix, prefixZh) {
 function usageWindows(payload) {
   const windows = [];
   collectWindows(windows, payload.rate_limit, "", "");
-  const additional = Array.isArray(payload.additional_rate_limits)
-    ? payload.additional_rate_limits
-    : [];
+  const additional = Array.isArray(payload.additional_rate_limits) ? payload.additional_rate_limits : [];
   for (let index = 0; index < additional.length && windows.length < MAX_WINDOWS; index++) {
     const item = additional[index] || {};
     const label = String(item.limit_name || "").trim();
-    const rateLimit =
-      item.rate_limit && typeof item.rate_limit === "object" ? item.rate_limit : item;
+    const rateLimit = item.rate_limit && typeof item.rate_limit === "object" ? item.rate_limit : item;
     collectWindows(windows, rateLimit, label, label);
   }
   return windows;
@@ -486,14 +602,9 @@ export function scheduled(ctx) {
   const payload = parsed.payload;
   const result = { next: BALANCE_REFRESH_SECONDS, balance: parsed.balance };
 
-  const planType = String(
-    payload.plan_type || (payload.rate_limit && payload.rate_limit.plan_type) || ""
-  );
+  const planType = String(payload.plan_type || (payload.rate_limit && payload.rate_limit.plan_type) || "");
   const email = String(payload.email || "");
-  if (
-    (planType && planType !== String(data.plan_type || "")) ||
-    (email && email !== String(data.email || ""))
-  ) {
+  if ((planType && planType !== String(data.plan_type || "")) || (email && email !== String(data.email || ""))) {
     const updated = {};
     Object.keys(data).forEach(function (key) {
       updated[key] = data[key];

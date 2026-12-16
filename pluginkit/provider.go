@@ -323,6 +323,28 @@ func (p *LoadedPlugin) CallLogin(ctx context.Context, baseURL string, login Logi
 	return step, nil
 }
 
+// CallImportCredential runs importCredential(ctx, entry) for one credential
+// of a batch import. It returns the same credential result a finished login
+// would, and the caller stores it like a login.
+func (p *LoadedPlugin) CallImportCredential(ctx context.Context, baseURL string, config json.RawMessage, entry any) (CredentialResult, error) {
+	result, err := p.Engine.Call(ctx, "importCredential", map[string]any{
+		"baseUrl": baseURL,
+		"config":  configValue(config),
+	}, entry)
+	if err != nil {
+		return CredentialResult{}, err
+	}
+	object, err := resultObject(result, "import result")
+	if err != nil {
+		return CredentialResult{}, fmt.Errorf("plugin %s %w", p.Meta.Key, err)
+	}
+	credential, err := decodeCredentialResult(object, "import result")
+	if err != nil {
+		return CredentialResult{}, fmt.Errorf("plugin %s %w", p.Meta.Key, err)
+	}
+	return credential, nil
+}
+
 // CallRefresh runs refresh(ctx).
 func (p *LoadedPlugin) CallRefresh(ctx context.Context, hookCtx CredentialContext) (CredentialResult, error) {
 	result, err := p.Engine.Call(ctx, "refresh", hookCtx.value())

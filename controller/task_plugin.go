@@ -240,6 +240,7 @@ type taskPluginParts struct {
 	TransformHooks []string `json:"transform_hooks"`
 	Login          bool     `json:"login"`
 	Refresh        bool     `json:"refresh"`
+	Import         bool     `json:"import"`
 }
 
 // loadedTaskPluginParts reads the parts of a plugin the runtime holds from its
@@ -252,6 +253,7 @@ func loadedTaskPluginParts(plugin *jsplugin.LoadedPlugin) taskPluginParts {
 		TransformHooks: append([]string{}, plugin.TransformHooks()...),
 		Login:          plugin.HasProviderHook("login"),
 		Refresh:        plugin.HasProviderHook("refresh"),
+		Import:         plugin.HasProviderHook("importCredential"),
 	}
 }
 
@@ -966,7 +968,7 @@ func GetTaskPluginOptions(c *gin.Context) {
 			}
 			parts := loadedTaskPluginParts(loaded)
 			if switchedOff {
-				parts.Task, parts.Provider, parts.Login, parts.Refresh = false, false, false, false
+				parts.Task, parts.Provider, parts.Login, parts.Refresh, parts.Import = false, false, false, false, false
 			}
 			seen[meta.Key] = true
 			hasIcon := false
@@ -1001,6 +1003,7 @@ func GetTaskPluginOptions(c *gin.Context) {
 				"scope":           meta.Scope,
 				"login":           parts.Login,
 				"refresh":         parts.Refresh,
+				"import":          parts.Import,
 
 				// The channel form of a provider or task channel.
 				"channelConfig":      loaded.Meta.ChannelConfig,

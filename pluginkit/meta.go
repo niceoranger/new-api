@@ -774,7 +774,7 @@ var taskOnlyMetaFields = []string{"routes", "protocols", "fetchMode", "submitRes
 
 // ProviderHooks are the optional credential, relay and channel exports of a
 // plugin.
-var ProviderHooks = []string{"login", "refresh", "revoke", "signRequest", "prepareRequest", "credentialRejected", "convertRequest", "convertResponse", "convertStreamEvent", "exchangeKey", "checkKey", "buildBalanceRequest", "parseBalance", "scheduled"}
+var ProviderHooks = []string{"login", "refresh", "revoke", "importCredential", "signRequest", "prepareRequest", "credentialRejected", "convertRequest", "convertResponse", "convertStreamEvent", "exchangeKey", "checkKey", "buildBalanceRequest", "parseBalance", "scheduled"}
 
 var providerConvertHooks = []string{"convertRequest", "convertResponse", "convertStreamEvent"}
 

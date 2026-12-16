@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { LogIn, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { LogIn, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -61,6 +61,7 @@ import {
   parseChannelStatusReason,
 } from '../lib/pool-accounts'
 import type { PoolAccount, PoolLoginTarget } from '../types'
+import { BatchImportDialog } from './batch-import-dialog'
 import { PoolAccountQuota } from './pool-account-quota'
 
 type PoolChannelCardProps = {
@@ -68,6 +69,7 @@ type PoolChannelCardProps = {
   plugin: PluginIconInput
   canOperate: boolean
   canWriteSensitive: boolean
+  canImport: boolean
   onLogin: (target: PoolLoginTarget) => void
 }
 
@@ -102,6 +104,7 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
   const isMultiKey = props.channel.channel_info?.is_multi_key === true
   const [deleteAccount, setDeleteAccount] = useState<PoolAccount | null>(null)
   const [deletePoolOpen, setDeletePoolOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
 
   const credentialsQuery = useQuery({
     queryKey: poolQueryKeys.credentials(props.channel.id),
@@ -391,6 +394,17 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
             <Plus aria-hidden='true' />
             {t('Add account')}
           </Button>
+          {props.canImport && (
+            <Button
+              variant='outline'
+              size='sm'
+              disabled={!props.canWriteSensitive || loading}
+              onClick={() => setImportOpen(true)}
+            >
+              <Upload aria-hidden='true' />
+              {t('Batch import')}
+            </Button>
+          )}
           <Button
             variant='outline'
             size='sm'
@@ -437,6 +451,15 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
           }
         }}
       />
+      {props.canImport && (
+        <BatchImportDialog
+          open={importOpen}
+          onOpenChange={setImportOpen}
+          channelId={props.channel.id}
+          pluginName={props.plugin.name || props.plugin.key}
+          onDone={invalidate}
+        />
+      )}
       <ConfirmDialog
         open={deletePoolOpen}
         onOpenChange={setDeletePoolOpen}

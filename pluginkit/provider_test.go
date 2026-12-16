@@ -95,7 +95,7 @@ func TestPluginWithoutTaskPartRejectsTaskFields(t *testing.T) {
 }
 
 func TestOnlyRelayHooksNeedRelayRoutes(t *testing.T) {
-	credentialHooks := []string{"login", "refresh", "revoke", "signRequest", "exchangeKey", "checkKey", "scheduled"}
+	credentialHooks := []string{"login", "refresh", "revoke", "importCredential", "signRequest", "exchangeKey", "checkKey", "scheduled"}
 	balanceHooks := []string{"buildBalanceRequest", "parseBalance"}
 	for _, hook := range ProviderHooks {
 		t.Run(hook, func(t *testing.T) {
@@ -833,11 +833,34 @@ export function report() {}`, Options{})
 	assert.Equal(t, []string{ReportHook}, reporter.TransformHooks())
 }
 
+func TestImportCredentialResult(t *testing.T) {
+	plugin := compileProviderPlugin(t, simpleRelay, `
+export function importCredential(ctx, entry) {
+  if (entry === "bad") throw new Error("bad credential");
+  return {credential: {entry: entry, baseUrl: ctx.baseUrl, config: ctx.config}, headers: {"X-Entry": "1"}, expiresAt: 1730000000, accountId: "acct-1", label: "Test"};
+}`)
+	result, err := plugin.CallImportCredential(context.Background(), "https://api.vendor.example", json.RawMessage(`{"region":"us"}`), "good")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"entry":"good","baseUrl":"https://api.vendor.example","config":{"region":"us"}}`, string(result.Credential))
+	assert.Equal(t, map[string]string{"X-Entry": "1"}, result.Headers)
+	assert.EqualValues(t, 1730000000, result.ExpiresAt)
+	assert.Equal(t, "acct-1", result.AccountID)
+	assert.Equal(t, "Test", result.Label)
+	_, err = plugin.CallImportCredential(context.Background(), "https://api.vendor.example", nil, "bad")
+	var hookErr *HookError
+	require.ErrorAs(t, err, &hookErr)
+	assert.Equal(t, "bad credential", hookErr.Message)
+	bad := compileProviderPlugin(t, simpleRelay, `export function importCredential() { return {relogin: true}; }`)
+	_, err = bad.CallImportCredential(context.Background(), "b", nil, "x")
+	require.ErrorContains(t, err, `unknown member "relogin"`)
+}
+
 func TestFetchPostInCredentialHooks(t *testing.T) {
 	const post = `utils.fetch({url: "https://auth.example/token", method: "POST", headers: {"Content-Type": "application/x-www-form-urlencoded"}, body: "grant_type=refresh_token"})`
 	plugin := compileProviderPlugin(t, `[{incoming_path: "/v1/chat/completions", upstream_path: "/g", converter: "plugin"}]`, `
 export function login() { return {type: "done", credential: `+post+`.body}; }
 export function refresh() { return {credential: `+post+`.body}; }
+export function importCredential() { return {credential: `+post+`.body}; }
 export function scheduled() { return {credential: `+post+`.body}; }
 export function revoke() { `+post+`; }
 export function signRequest() { `+post+`; return {}; }
@@ -859,11 +882,14 @@ export function convertStreamEvent() { `+post+`; return {}; }
 	result, err := plugin.CallRefresh(ctx, CredentialContext{})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"ok":true}`, string(result.Credential))
+	imported, err := plugin.CallImportCredential(ctx, "b", nil, "entry")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"ok":true}`, string(imported.Credential))
 	require.NoError(t, plugin.CallRevoke(ctx, CredentialContext{}))
 	scheduled, err := plugin.CallScheduled(ctx, ScheduledContext{CredentialContext: CredentialContext{Credential: json.RawMessage(`{}`)}})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"ok":true}`, string(scheduled.Credential))
-	require.Len(t, requests, 4)
+	require.Len(t, requests, 5)
 	assert.Equal(t, "POST", requests[0].Method)
 	assert.Equal(t, "grant_type=refresh_token", requests[0].Body)
 
@@ -897,7 +923,7 @@ export function convertStreamEvent() { `+post+`; return {}; }
 			require.ErrorContains(t, call(), "utils.fetch")
 		})
 	}
-	assert.Len(t, requests, 4, "no other hook reached the network")
+	assert.Len(t, requests, 5, "no other hook reached the network")
 }
 
 func TestFetchBodyRules(t *testing.T) {

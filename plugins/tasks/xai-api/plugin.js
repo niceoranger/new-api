@@ -45,6 +45,24 @@ function credentialKey(ctx) {
   return String(data.api_key || ctx.apiKey || "").trim();
 }
 
+function apiKeyCredential(raw, message) {
+  const key = String(raw == null ? "" : raw).trim();
+  if (!key || /\s/.test(key)) throw new Error(message);
+  return {
+    credential: { api_key: key },
+    accountId: "xai-api-" + keyId(key),
+    label: "API key ••••" + key.slice(-4),
+  };
+}
+
+export function importCredential(ctx, entry) {
+  let raw = entry;
+  if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+    raw = entry.api_key != null ? entry.api_key : entry.key;
+  }
+  return apiKeyCredential(raw, "Enter a valid xAI API key");
+}
+
 export function login(ctx, input) {
   if (input === null) {
     return {
@@ -66,13 +84,9 @@ export function login(ctx, input) {
     };
   }
   if (input.fields) {
-    const key = String(input.fields.api_key || "").trim();
-    if (!key || /\s/.test(key)) throw new Error("Enter a valid xAI API key");
     return {
       type: "done",
-      credential: { api_key: key },
-      accountId: "xai-api-" + keyId(key),
-      label: "API key ••••" + key.slice(-4),
+      ...apiKeyCredential(input.fields.api_key, "Enter a valid xAI API key"),
     };
   }
   throw new Error("Unsupported sign-in input");

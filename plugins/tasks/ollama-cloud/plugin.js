@@ -53,6 +53,24 @@ function credentialKey(ctx) {
   return String(data.api_key || ctx.apiKey || "").trim();
 }
 
+function apiKeyCredential(raw, message) {
+  const key = String(raw == null ? "" : raw).trim();
+  if (!key || /\s/.test(key)) throw new Error(message);
+  return {
+    credential: { api_key: key },
+    accountId: "ollama-cloud-" + keyId(key),
+    label: "API key ••••" + key.slice(-4),
+  };
+}
+
+export function importCredential(ctx, entry) {
+  let raw = entry;
+  if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+    raw = entry.api_key != null ? entry.api_key : entry.key;
+  }
+  return apiKeyCredential(raw, "Enter a valid Ollama Cloud API key");
+}
+
 function localized(en, zh) {
   return { en: en, zh: zh };
 }
@@ -106,13 +124,9 @@ export function login(ctx, input) {
     };
   }
   if (input.fields) {
-    const key = String(input.fields.api_key || "").trim();
-    if (!key || /\s/.test(key)) throw new Error("Enter a valid Ollama Cloud API key");
     return {
       type: "done",
-      credential: { api_key: key },
-      accountId: "ollama-cloud-" + keyId(key),
-      label: "API key ••••" + key.slice(-4),
+      ...apiKeyCredential(input.fields.api_key, "Enter a valid Ollama Cloud API key"),
     };
   }
   throw new Error("Unsupported sign-in input");
@@ -129,8 +143,7 @@ export function signRequest(ctx, request) {
 
 function usageWindows(payload) {
   const windows = [];
-  const included =
-    payload.included && typeof payload.included === "object" ? payload.included : null;
+  const included = payload.included && typeof payload.included === "object" ? payload.included : null;
   if (included) {
     const entries = [
       ["session", "Session limit", "会话额度"],
@@ -173,8 +186,7 @@ function usageWindows(payload) {
 }
 
 function purchasedBalance(payload) {
-  const purchased =
-    payload.purchased && typeof payload.purchased === "object" ? payload.purchased : null;
+  const purchased = payload.purchased && typeof payload.purchased === "object" ? payload.purchased : null;
   if (!purchased) return undefined;
   return nonNegative(purchased.balance_usd);
 }
@@ -261,19 +273,13 @@ export function scheduled(ctx) {
     result.next = secondsUntilReset(parsed.payload);
     if (ctx.keyStatus === "enabled") {
       result.keyStatus = "auto_disabled";
-      result.notify = localized(
-        "Ollama Cloud account quota is used up",
-        "Ollama Cloud 账号额度已用尽"
-      );
+      result.notify = localized("Ollama Cloud account quota is used up", "Ollama Cloud 账号额度已用尽");
     }
     return result;
   }
   if (ctx.keyStatus === "auto_disabled" && ctx.reason !== "disabled") {
     result.keyStatus = "enabled";
-    result.notify = localized(
-      "Ollama Cloud account quota is available again",
-      "Ollama Cloud 账号额度已恢复"
-    );
+    result.notify = localized("Ollama Cloud account quota is available again", "Ollama Cloud 账号额度已恢复");
   }
   return result;
 }

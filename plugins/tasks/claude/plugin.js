@@ -22,12 +22,8 @@ export const meta = {
 const CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 const AUTHORIZE_URL = "https://claude.ai/oauth/authorize";
 const REDIRECT_URI = "https://platform.claude.com/oauth/code/callback";
-const TOKEN_URLS = [
-  "https://platform.claude.com/v1/oauth/token",
-  "https://console.anthropic.com/v1/oauth/token",
-];
-const SCOPE =
-  "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
+const TOKEN_URLS = ["https://platform.claude.com/v1/oauth/token", "https://console.anthropic.com/v1/oauth/token"];
+const SCOPE = "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
 const OAUTH_BETA = "oauth-2025-04-20";
 const CLAUDE_VERSION = "2.1.34";
 const BALANCE_REFRESH_SECONDS = 300;
@@ -161,17 +157,13 @@ function buildCredential(tokens, previous) {
   data.access_token = accessToken;
   data.refresh_token = refreshToken;
   data.expires_at = expiresAt;
-  const accountId = String(
-    account.uuid || account.id || base.account_id || account.email_address || base.email || ""
-  );
+  const accountId = String(account.uuid || account.id || base.account_id || account.email_address || base.email || "");
   const email = String(account.email_address || account.email || base.email || "");
   const organizationId = String(organization.uuid || organization.id || base.organization_id || "");
   if (accountId) data.account_id = accountId;
   if (email) data.email = email;
   if (organizationId) data.organization_id = organizationId;
-  const plan = String(
-    account.subscription_type || body.subscription_type || base.subscription_type || ""
-  );
+  const plan = String(account.subscription_type || body.subscription_type || base.subscription_type || "");
   if (plan) data.subscription_type = plan;
   return { data: data, expiresAt: expiresAt, email: email, accountId: accountId };
 }
@@ -211,6 +203,69 @@ export function login(ctx, input) {
   throw new Error("Unsupported sign-in input");
 }
 
+function exchangeImportedRefreshToken(refreshToken) {
+  const response = postToken({
+    grant_type: "refresh_token",
+    client_id: CLIENT_ID,
+    refresh_token: refreshToken,
+  });
+  if (response.status !== 200) {
+    const code = errorCode(response.body);
+    const safeCode = /^[A-Za-z0-9_.-]{1,64}$/.test(code) ? code : "";
+    throw new Error("Claude refresh token was rejected with status " + response.status + (safeCode ? ": " + safeCode : ""));
+  }
+  return response.body;
+}
+
+function importedResult(credential) {
+  const result = {
+    credential: credential.data,
+    label: credential.email || credential.accountId || "Claude",
+  };
+  if (credential.accountId) result.accountId = credential.accountId;
+  if (credential.expiresAt > 0) result.expiresAt = credential.expiresAt;
+  return result;
+}
+
+export function importCredential(ctx, entry) {
+  if (typeof entry === "string") {
+    const token = entry.trim();
+    if (!token) throw new Error("Claude credential is empty");
+    return importedResult(
+      buildCredential(exchangeImportedRefreshToken(token), {
+        refresh_token: token,
+      })
+    );
+  }
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error("Unsupported Claude credential");
+  }
+  const data = entry.credential && typeof entry.credential === "object" ? entry.credential : entry;
+  const refreshToken = String(data.refresh_token || "").trim();
+  const accessToken = String(data.access_token || "").trim();
+  let expiresAt = Number(data.expires_at);
+  if (!isFinite(expiresAt) || expiresAt <= 0) {
+    const parsed = Date.parse(String(data.expires_at || ""));
+    expiresAt = isNaN(parsed) ? 0 : Math.round(parsed / 1000);
+  }
+  const previous = {
+    refresh_token: refreshToken,
+    expires_at: expiresAt > 0 ? expiresAt : 0,
+    account_id: String(data.account_id || ""),
+    email: String(data.email || ""),
+    organization_id: String(data.organization_id || ""),
+    subscription_type: String(data.subscription_type || ""),
+  };
+  if (!refreshToken && !accessToken) {
+    throw new Error("Claude credential is missing an access token or refresh token");
+  }
+  if (refreshToken && (!accessToken || (expiresAt > 0 && expiresAt <= utils.unixNow()))) {
+    const tokens = exchangeImportedRefreshToken(refreshToken);
+    return importedResult(buildCredential(tokens, previous));
+  }
+  return importedResult(buildCredential(data, previous));
+}
+
 export function refresh(ctx) {
   const data = ctx.credential || {};
   const refreshToken = String(data.refresh_token || "");
@@ -222,12 +277,7 @@ export function refresh(ctx) {
   });
   if (response.status === 400 || response.status === 401 || response.status === 403) {
     const code = errorCode(response.body);
-    if (
-      response.status === 401 ||
-      code === "invalid_grant" ||
-      code === "invalid_token" ||
-      code === "unauthorized"
-    ) {
+    if (response.status === 401 || code === "invalid_grant" || code === "invalid_token" || code === "unauthorized") {
       return { relogin: true };
     }
   }
@@ -250,11 +300,7 @@ export function signRequest(ctx, request) {
   const host = requestHost(request.url);
   if (!host) return {};
   const baseHost = requestHost(ctx.baseUrl);
-  if (
-    host !== baseHost &&
-    host !== "api.anthropic.com" &&
-    !host.endsWith(".anthropic.com")
-  ) {
+  if (host !== baseHost && host !== "api.anthropic.com" && !host.endsWith(".anthropic.com")) {
     return {};
   }
   const headers = {};
@@ -409,19 +455,13 @@ export function scheduled(ctx) {
     result.next = secondsUntilReset(parsed.payload);
     if (ctx.keyStatus === "enabled") {
       result.keyStatus = "auto_disabled";
-      result.notify = localized(
-        "Claude account quota is used up",
-        "Claude 账号额度已用尽"
-      );
+      result.notify = localized("Claude account quota is used up", "Claude 账号额度已用尽");
     }
     return result;
   }
   if (ctx.keyStatus === "auto_disabled" && ctx.reason !== "disabled") {
     result.keyStatus = "enabled";
-    result.notify = localized(
-      "Claude account quota is available again",
-      "Claude 账号额度已恢复"
-    );
+    result.notify = localized("Claude account quota is available again", "Claude 账号额度已恢复");
   }
   return result;
 }

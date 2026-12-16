@@ -50,7 +50,7 @@ func TestCopilotProviderPluginDeclaresLoginAndBalance(t *testing.T) {
 		"/v1/embeddings":       "/embeddings",
 		"/v1/models":           "/models",
 	}, upstreams)
-	for _, hook := range []string{"login", "refresh", "signRequest", "buildBalanceRequest", "parseBalance", "scheduled"} {
+	for _, hook := range []string{"login", "refresh", "importCredential", "signRequest", "buildBalanceRequest", "parseBalance", "scheduled"} {
 		assert.True(t, plugin.HasProviderHook(hook), hook)
 	}
 }
@@ -235,6 +235,16 @@ func TestCopilotProviderPluginLoginRefreshAndSign(t *testing.T) {
 	assert.Equal(t, 2, servers.devicePolls)
 	assert.Equal(t, 1, servers.tokenExchanges)
 
+	imported, err := plugin.CallImportCredential(ctx, "https://api.githubcopilot.com", nil, "gho-copilot-test")
+	require.NoError(t, err)
+	assert.Equal(t, "octocat", imported.AccountID)
+	assert.Equal(t, "octo@example.com", imported.Label)
+	assert.EqualValues(t, 1900000000, imported.ExpiresAt)
+	var importedCredential map[string]any
+	require.NoError(t, common.Unmarshal(imported.Credential, &importedCredential))
+	assert.Equal(t, servers.sessionToken, importedCredential["access_token"])
+	assert.Equal(t, "gho-copilot-test", importedCredential["refresh_token"])
+
 	servers.mu.Lock()
 	servers.sessionToken = "copilot-token-2"
 	servers.sessionExpiresAt = 1900003600
@@ -377,7 +387,7 @@ func TestClaudeProviderPluginDeclaresLoginAndBalance(t *testing.T) {
 		"/v1/messages":              "/v1/messages",
 		"/v1/messages/count_tokens": "/v1/messages/count_tokens",
 	}, upstreams)
-	for _, hook := range []string{"login", "refresh", "signRequest", "buildBalanceRequest", "parseBalance", "scheduled"} {
+	for _, hook := range []string{"login", "refresh", "importCredential", "signRequest", "buildBalanceRequest", "parseBalance", "scheduled"} {
 		assert.True(t, plugin.HasProviderHook(hook), hook)
 	}
 }
@@ -545,6 +555,36 @@ func TestClaudeProviderPluginLoginRefreshAndSign(t *testing.T) {
 	_, err = plugin.CallRefresh(ctx, jsplugin.CredentialContext{Credential: refreshed.Credential})
 	require.ErrorContains(t, err, "status 502")
 
+	server.mu.Lock()
+	server.tokenStatus = http.StatusOK
+	server.mu.Unlock()
+	imported, err := plugin.CallImportCredential(ctx, "https://api.anthropic.com", nil, "refresh-claude-import")
+	require.NoError(t, err)
+	assert.False(t, imported.Relogin)
+	assert.Equal(t, "Claude", imported.Label)
+	assert.Greater(t, imported.ExpiresAt, time.Now().Unix()+7000)
+	var importedCredential map[string]any
+	require.NoError(t, common.Unmarshal(imported.Credential, &importedCredential))
+	assert.Equal(t, "claude-access-2", importedCredential["access_token"])
+	assert.Equal(t, "claude-refresh-2", importedCredential["refresh_token"])
+	server.mu.Lock()
+	require.NotEmpty(t, server.tokenRequests)
+	lastGrant := server.tokenRequests[len(server.tokenRequests)-1]
+	server.mu.Unlock()
+	assert.Equal(t, "refresh_token", lastGrant["grant_type"])
+	assert.Equal(t, "refresh-claude-import", lastGrant["refresh_token"])
+
+	importedObject, err := plugin.CallImportCredential(ctx, "https://api.anthropic.com", nil, map[string]any{
+		"access_token": "claude-access-object", "refresh_token": "refresh-object",
+		"expires_at": time.Now().Add(time.Hour).Unix(), "account_id": "acct-object", "email": "object@example.com",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "acct-object", importedObject.AccountID)
+	assert.Equal(t, "object@example.com", importedObject.Label)
+	require.NoError(t, common.Unmarshal(importedObject.Credential, &importedCredential))
+	assert.Equal(t, "claude-access-object", importedCredential["access_token"])
+	assert.Equal(t, "refresh-object", importedCredential["refresh_token"])
+
 	signed, err := plugin.CallSignRequest(ctx, jsplugin.CredentialContext{Credential: refreshed.Credential}, "POST", "https://api.anthropic.com/v1/messages", map[string]string{
 		"anthropic-beta": "claude-code-20250219",
 	}, "")
@@ -698,7 +738,7 @@ func TestAPIKeyProviderPluginsLoginAndSign(t *testing.T) {
 			for path, upstream := range tc.upstreams {
 				assert.Equal(t, upstream, upstreams[path], path)
 			}
-			for _, hook := range []string{"login", "signRequest"} {
+			for _, hook := range []string{"login", "importCredential", "signRequest"} {
 				assert.True(t, plugin.HasProviderHook(hook), hook)
 			}
 
@@ -722,6 +762,19 @@ func TestAPIKeyProviderPluginsLoginAndSign(t *testing.T) {
 			var credential map[string]any
 			require.NoError(t, common.Unmarshal(done.Result.Credential, &credential))
 			assert.Equal(t, "sk-key-12345678", credential["api_key"])
+
+			imported, err := plugin.CallImportCredential(ctx, tc.baseURL, nil, "  imported-key-5678  ")
+			require.NoError(t, err)
+			assert.Contains(t, imported.AccountID, tc.key+"-")
+			assert.Equal(t, "API key ••••5678", imported.Label)
+			var importedCredential map[string]any
+			require.NoError(t, common.Unmarshal(imported.Credential, &importedCredential))
+			assert.Equal(t, "imported-key-5678", importedCredential["api_key"])
+			importedObject, err := plugin.CallImportCredential(ctx, tc.baseURL, nil, map[string]any{"api_key": "object-key-9012"})
+			require.NoError(t, err)
+			assert.Equal(t, "API key ••••9012", importedObject.Label)
+			_, err = plugin.CallImportCredential(ctx, tc.baseURL, nil, "bad key")
+			require.Error(t, err)
 
 			signed, err := plugin.CallSignRequest(ctx, jsplugin.CredentialContext{
 				BaseURL:    tc.baseURL,

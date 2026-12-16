@@ -8458,6 +8458,24 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Batch import": "Nhập hàng loạt",
+    "Batch import accounts": "Nhập tài khoản hàng loạt",
+    "Import": "Nhập",
+    "Importing...": "Đang nhập...",
+    "Import failed": "Nhập thất bại",
+    "Paste credentials for {{name}}. One credential per line, or JSON values.": "Dán thông tin xác thực cho {{name}}. Mỗi dòng một thông tin, hoặc giá trị JSON.",
+    "Paste one credential per line, or paste JSON objects": "Dán mỗi dòng một thông tin xác thực, hoặc dán đối tượng JSON",
+    "Each line or JSON value is imported as one account. The provider decides which credential formats it accepts.": "Mỗi dòng hoặc giá trị JSON được nhập thành một tài khoản. Nhà cung cấp quyết định định dạng thông tin xác thực được hỗ trợ.",
+    "Imported {{count}} accounts": "Đã nhập {{count}} tài khoản",
+    "Imported {{created}} accounts, {{failed}} failed": "Đã nhập {{created}} tài khoản, thất bại {{failed}}",
+    "Imported {{created}} of {{total}} accounts": "Đã nhập {{created}}/{{total}} tài khoản",
+    "This channel's plugin does not support batch import": "Plugin của kênh này không hỗ trợ nhập hàng loạt",
+    "Paste at least one credential": "Hãy dán ít nhất một thông tin xác thực",
+    "Import content is too large": "Nội dung nhập quá lớn",
+    "Import content contains invalid JSON": "Nội dung nhập chứa JSON không hợp lệ",
+    "Import supports at most {{max}} credentials": "Mỗi lần nhập tối đa {{max}} thông tin xác thực",
+    "Import timed out": "Nhập quá thời gian",
+    "The plugin returned an invalid credential": "Plugin đã trả về thông tin xác thực không hợp lệ"
   }
 }

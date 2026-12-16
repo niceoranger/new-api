@@ -55,6 +55,7 @@ const codexOption: TaskPluginOption = {
   models: [],
   provider: true,
   login: true,
+  import: true,
 }
 const claudeOption: TaskPluginOption = {
   key: 'claude',
@@ -76,6 +77,17 @@ const copilotOption: TaskPluginOption = {
 let channels: Channel[]
 let credentials: Record<number, PluginCredentialSummary[]>
 let keyStatuses: Record<number, KeyStatus[]>
+let importResult: {
+  total: number
+  created: number
+  failed: number
+  items: Array<{
+    index: number
+    label?: string
+    account_id?: string
+    error?: string
+  }>
+}
 let client: QueryClient
 
 function findAccountRow(text: string): HTMLElement {
@@ -170,6 +182,16 @@ beforeEach(() => {
       },
     ],
   }
+  importResult = {
+    total: 3,
+    created: 2,
+    failed: 1,
+    items: [
+      { index: 1, label: 'first@example.com', account_id: 'acct-first' },
+      { index: 2, error: 'invalid credential' },
+      { index: 3, label: 'second@example.com', account_id: 'acct-second' },
+    ],
+  }
   client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
@@ -237,6 +259,9 @@ beforeEach(() => {
     }
     if (url === '/api/channel') {
       return { data: { success: true, data: { ids: [9] } } }
+    }
+    if (url === '/api/channel/7/plugin_import') {
+      return { data: { success: true, data: importResult } }
     }
     if (/^\/api\/channel\/\d+\/plugin_login$/.test(url)) {
       return {
@@ -402,6 +427,7 @@ test('shows a pool channel for every login provider plugin', async () => {
   expect(await screen.findByText('Claude Pool')).toBeVisible()
   expect(await screen.findByText('max@example.com')).toBeVisible()
   expect(screen.getByRole('heading', { name: 'Account pool' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Batch import' })).toBeNull()
 
   await user.click(screen.getAllByRole('button', { name: 'Add account' })[0])
   expect(
@@ -447,5 +473,66 @@ test('creates a pool for the selected login provider', async () => {
       },
       expect.anything()
     )
+  )
+})
+
+test('batch import posts pasted credentials and shows failed entries', async () => {
+  const user = userEvent.setup()
+  await renderPool()
+  await screen.findByText('dev-a@example.com')
+
+  await user.click(screen.getByRole('button', { name: 'Batch import' }))
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Batch import accounts',
+  })
+  await user.type(
+    within(dialog).getByLabelText('Credentials'),
+    'first\nbad\nsecond'
+  )
+  await user.click(within(dialog).getByRole('button', { name: 'Import' }))
+
+  await waitFor(() =>
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/channel/7/plugin_import',
+      { content: 'first\nbad\nsecond' },
+      expect.anything()
+    )
+  )
+  expect(
+    await within(dialog).findByText('Imported 2 of 3 accounts')
+  ).toBeVisible()
+  expect(within(dialog).getByText('#2: invalid credential')).toBeVisible()
+  expect(
+    screen.getByRole('dialog', { name: 'Batch import accounts' })
+  ).toBeVisible()
+})
+
+test('a fully successful batch import closes the dialog and refreshes the pool', async () => {
+  importResult = {
+    total: 1,
+    created: 1,
+    failed: 0,
+    items: [{ index: 1, label: 'new@example.com', account_id: 'acct-new' }],
+  }
+  vi.mocked(api.get).mockClear()
+  const user = userEvent.setup()
+  await renderPool()
+  await screen.findByText('dev-a@example.com')
+  vi.mocked(api.get).mockClear()
+
+  await user.click(screen.getByRole('button', { name: 'Batch import' }))
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Batch import accounts',
+  })
+  await user.type(within(dialog).getByLabelText('Credentials'), 'new')
+  await user.click(within(dialog).getByRole('button', { name: 'Import' }))
+
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Batch import accounts' })
+    ).toBeNull()
+  )
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith('/api/channel/', expect.anything())
   )
 })

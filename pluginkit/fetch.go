@@ -64,7 +64,7 @@ type fetcherContextKey struct{}
 
 // postFetchHooks may POST through utils.fetch for credential exchanges,
 // scheduled account maintenance and calls to request processing services.
-var postFetchHooks = map[string]bool{"login": true, "refresh": true, "revoke": true, "exchangeKey": true, "scheduled": true, "ingress": true, "egress": true, ReplyHook: true, ReportHook: true}
+var postFetchHooks = map[string]bool{"login": true, "refresh": true, "revoke": true, "importCredential": true, "exchangeKey": true, "scheduled": true, "ingress": true, "egress": true, ReplyHook: true, ReportHook: true}
 
 // WithFetcher makes utils.fetch available to the hook called with ctx.
 func WithFetcher(ctx context.Context, fetcher Fetcher) context.Context {

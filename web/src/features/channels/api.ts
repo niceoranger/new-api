@@ -112,6 +112,8 @@ export type TaskPluginOption = {
   /** The plugin logs in to get its credentials; task-only plugins can too. */
   login?: boolean
   refresh?: boolean
+  /** The plugin can import pasted credentials in batches. */
+  import?: boolean
   /** The plugin processes requests; a plugin with only this part has no channel. */
   transform?: boolean
   /** A failure of the plugin is skipped instead of refusing the request. */
@@ -524,6 +526,36 @@ export async function continuePluginLogin(
     channelActionConfig()
   )
   return requireServerSuccess(res.data).data.step
+}
+
+export type PluginImportItem = {
+  index: number
+  label?: string
+  account_id?: string
+  error?: string
+}
+
+export type PluginImportResult = {
+  total: number
+  created: number
+  failed: number
+  items?: PluginImportItem[]
+}
+
+/** Imports pasted credentials into a pool channel in one request. */
+export async function importPluginCredentials(
+  channelId: number,
+  content: string
+): Promise<PluginImportResult> {
+  const res = await api.post<{
+    success: boolean
+    data: PluginImportResult
+  }>(
+    `/api/channel/${channelId}/plugin_import`,
+    { content },
+    channelActionConfig({ timeout: 300000 })
+  )
+  return requireServerSuccess(res.data).data
 }
 
 /** params holds every query parameter the vendor redirected back with. */

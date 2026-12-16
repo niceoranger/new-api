@@ -668,7 +668,7 @@ export function parseTaskResult() { return {}; }
 		key, version, manifest, exports string
 		enabled                         bool
 	}{
-		{"parts-task", "1.0.0", task, taskPart + "export function login() {}\nexport function refresh() {}", true},
+		{"parts-task", "1.0.0", task, taskPart + "export function login() {}\nexport function refresh() {}\nexport function importCredential() {}", true},
 		{"parts-relay", "1.0.0", relay, "export function login() {}", true},
 		{"parts-both", "1.0.0", task + ", " + relay, taskPart, true},
 		{"parts-both", "2.0.0", task + ", " + relay, taskPart + "export function login() {}", true},
@@ -689,6 +689,7 @@ export function parseTaskResult() { return {}; }
 		TransformHooks []string `json:"transform_hooks"`
 		Login          bool     `json:"login"`
 		Refresh        bool     `json:"refresh"`
+		Import         bool     `json:"import"`
 	}
 	noStages := []string{}
 	transformFlags := flags{Transform: true, TransformHooks: []string{"ingress", "egress"}}
@@ -745,7 +746,7 @@ export function parseTaskResult() { return {}; }
 		}
 	}
 	for key, want := range map[string]flags{
-		"parts-task":      {Task: true, TransformHooks: noStages, Login: true, Refresh: true},
+		"parts-task":      {Task: true, TransformHooks: noStages, Login: true, Refresh: true, Import: true},
 		"parts-relay":     {Provider: true, TransformHooks: noStages, Login: true},
 		"parts-both":      {Task: true, Provider: true, TransformHooks: noStages},
 		"parts-transform": transformFlags,

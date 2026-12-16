@@ -53,6 +53,24 @@ function credentialKey(ctx) {
   return String(data.api_key || ctx.apiKey || "").trim();
 }
 
+function apiKeyCredential(raw, message) {
+  const key = String(raw == null ? "" : raw).trim();
+  if (!key || /\s/.test(key)) throw new Error(message);
+  return {
+    credential: { api_key: key },
+    accountId: "opencode-go-" + keyId(key),
+    label: "API key ••••" + key.slice(-4),
+  };
+}
+
+export function importCredential(ctx, entry) {
+  let raw = entry;
+  if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+    raw = entry.api_key != null ? entry.api_key : entry.key;
+  }
+  return apiKeyCredential(raw, "Enter a valid OpenCode Go API key");
+}
+
 export function login(ctx, input) {
   if (input === null) {
     return {
@@ -74,13 +92,9 @@ export function login(ctx, input) {
     };
   }
   if (input.fields) {
-    const key = String(input.fields.api_key || "").trim();
-    if (!key || /\s/.test(key)) throw new Error("Enter a valid OpenCode Go API key");
     return {
       type: "done",
-      credential: { api_key: key },
-      accountId: "opencode-go-" + keyId(key),
-      label: "API key ••••" + key.slice(-4),
+      ...apiKeyCredential(input.fields.api_key, "Enter a valid OpenCode Go API key"),
     };
   }
   throw new Error("Unsupported sign-in input");
@@ -232,10 +246,7 @@ export function scheduled(ctx) {
     return {
       next: BALANCE_REFRESH_SECONDS,
       keyStatus: "auto_disabled",
-      notify: localized(
-        "OpenCode Go API key was rejected",
-        "OpenCode Go API 密钥被拒绝"
-      ),
+      notify: localized("OpenCode Go API key was rejected", "OpenCode Go API 密钥被拒绝"),
     };
   }
   const parsed = parseUsageResponse(response);
@@ -245,19 +256,13 @@ export function scheduled(ctx) {
     result.next = secondsUntilReset(parsed.entries);
     if (ctx.keyStatus === "enabled") {
       result.keyStatus = "auto_disabled";
-      result.notify = localized(
-        "OpenCode Go quota is used up",
-        "OpenCode Go 额度已用尽"
-      );
+      result.notify = localized("OpenCode Go quota is used up", "OpenCode Go 额度已用尽");
     }
     return result;
   }
   if (ctx.keyStatus === "auto_disabled" && ctx.reason !== "disabled") {
     result.keyStatus = "enabled";
-    result.notify = localized(
-      "OpenCode Go quota is available again",
-      "OpenCode Go 额度已恢复"
-    );
+    result.notify = localized("OpenCode Go quota is available again", "OpenCode Go 额度已恢复");
   }
   return result;
 }

@@ -364,6 +364,76 @@ func TestCodexPluginRefresh(t *testing.T) {
 	require.ErrorContains(t, err, "status 502")
 }
 
+func TestCodexPluginImportCredential(t *testing.T) {
+	server := newCodexTestAuthServer(t)
+	plugin := compileTestCodexPlugin(t, server.URL)
+	ctx := jsplugin.WithFetcher(context.Background(), codexHTTPFetcher())
+
+	tokens := codexTestTokens(1900000000, "refresh-import")
+	authJSON := map[string]any{"tokens": map[string]any{
+		"access_token":  tokens["access_token"],
+		"refresh_token": tokens["refresh_token"],
+		"id_token":      tokens["id_token"],
+		"account_id":    "acct-dev",
+	}}
+	result, err := plugin.CallImportCredential(ctx, "https://chatgpt.com", nil, authJSON)
+	require.NoError(t, err)
+	assert.Equal(t, "acct-dev", result.AccountID)
+	assert.Equal(t, "dev@example.com", result.Label)
+	assert.EqualValues(t, 1900000000, result.ExpiresAt)
+	assert.Equal(t, "Bearer "+tokens["access_token"].(string), result.Headers["Authorization"])
+	assert.Equal(t, "acct-dev", result.Headers["chatgpt-account-id"])
+	var credential map[string]any
+	require.NoError(t, common.Unmarshal(result.Credential, &credential))
+	assert.Equal(t, tokens["access_token"], credential["access_token"])
+	assert.Equal(t, tokens["refresh_token"], credential["refresh_token"])
+	assert.Equal(t, "acct-dev", credential["account_id"])
+	assert.Equal(t, "dev@example.com", credential["email"])
+	assert.Equal(t, "plus", credential["plan_type"])
+
+	accessToken := codexJWT(map[string]any{
+		"exp": 1900000000,
+		"https://api.openai.com/auth": map[string]any{
+			"chatgpt_account_id": "acct-access",
+		},
+	})
+	accessOnly, err := plugin.CallImportCredential(ctx, "https://chatgpt.com", nil, accessToken)
+	require.NoError(t, err)
+	assert.Equal(t, "acct-access", accessOnly.AccountID)
+	assert.EqualValues(t, 1900000000, accessOnly.ExpiresAt)
+	require.NoError(t, common.Unmarshal(accessOnly.Credential, &credential))
+	assert.Equal(t, accessToken, credential["access_token"])
+	assert.Equal(t, "", credential["refresh_token"])
+
+	refreshed, err := plugin.CallImportCredential(ctx, "https://chatgpt.com", nil, "refresh-import")
+	require.NoError(t, err)
+	assert.Equal(t, "acct-dev", refreshed.AccountID)
+	assert.Equal(t, "dev@example.com", refreshed.Label)
+	require.NoError(t, common.Unmarshal(refreshed.Credential, &credential))
+	assert.Equal(t, "refresh-2", credential["refresh_token"])
+	server.mu.Lock()
+	require.NotEmpty(t, server.tokenGrants)
+	grant := server.tokenGrants[len(server.tokenGrants)-1]
+	server.mu.Unlock()
+	assert.Equal(t, "refresh_token", grant["grant_type"])
+	assert.Equal(t, "refresh-import", grant["refresh_token"])
+	assert.Equal(t, codexTestClientID, grant["client_id"])
+
+	onlyRefresh, err := plugin.CallImportCredential(ctx, "https://chatgpt.com", nil, map[string]any{"refresh_token": "refresh-only"})
+	require.NoError(t, err)
+	assert.Equal(t, "acct-dev", onlyRefresh.AccountID)
+
+	_, err = plugin.CallImportCredential(ctx, "https://chatgpt.com", nil, map[string]any{"tokens": map[string]any{}})
+	var hookErr *jsplugin.HookError
+	require.ErrorAs(t, err, &hookErr)
+	assert.Equal(t, "Codex credential is missing an access token or refresh token", hookErr.Message)
+
+	expired := codexJWT(map[string]any{"exp": time.Now().Add(-time.Hour).Unix()})
+	_, err = plugin.CallImportCredential(ctx, "https://chatgpt.com", nil, expired)
+	require.ErrorAs(t, err, &hookErr)
+	assert.Contains(t, hookErr.Message, "account id")
+}
+
 func TestCodexPluginPrepareAndSignRequest(t *testing.T) {
 	plugin := compileTestCodexPlugin(t, "")
 	ctx := context.Background()

@@ -8458,6 +8458,24 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Batch import": "一括インポート",
+    "Batch import accounts": "アカウントを一括インポート",
+    "Import": "インポート",
+    "Importing...": "インポート中...",
+    "Import failed": "インポートに失敗しました",
+    "Paste credentials for {{name}}. One credential per line, or JSON values.": "{{name}} の認証情報を貼り付けてください。1行に1つ、または JSON 値。",
+    "Paste one credential per line, or paste JSON objects": "1行に1つの認証情報、または JSON オブジェクトを貼り付け",
+    "Each line or JSON value is imported as one account. The provider decides which credential formats it accepts.": "各行または JSON 値が1つのアカウントとしてインポートされます。対応する認証情報形式はプロバイダーが決めます。",
+    "Imported {{count}} accounts": "{{count}} 個のアカウントをインポートしました",
+    "Imported {{created}} accounts, {{failed}} failed": "{{created}} 個インポート、{{failed}} 個失敗",
+    "Imported {{created}} of {{total}} accounts": "{{total}} 個中 {{created}} 個のアカウントをインポートしました",
+    "This channel's plugin does not support batch import": "このチャネルのプラグインは一括インポートに対応していません",
+    "Paste at least one credential": "認証情報を1つ以上貼り付けてください",
+    "Import content is too large": "インポート内容が大きすぎます",
+    "Import content contains invalid JSON": "インポート内容に無効な JSON が含まれています",
+    "Import supports at most {{max}} credentials": "一度にインポートできる認証情報は最大 {{max}} 個です",
+    "Import timed out": "インポートがタイムアウトしました",
+    "The plugin returned an invalid credential": "プラグインが無効な認証情報を返しました"
   }
 }

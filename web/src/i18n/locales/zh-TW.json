@@ -8458,6 +8458,24 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Batch import": "批次匯入",
+    "Batch import accounts": "批次匯入帳號",
+    "Import": "匯入",
+    "Importing...": "匯入中...",
+    "Import failed": "匯入失敗",
+    "Paste credentials for {{name}}. One credential per line, or JSON values.": "貼上 {{name}} 的憑證。每行一個憑證，或使用 JSON 值。",
+    "Paste one credential per line, or paste JSON objects": "每行貼上一個憑證，或貼上 JSON 物件",
+    "Each line or JSON value is imported as one account. The provider decides which credential formats it accepts.": "每行或每個 JSON 值會作為一個帳號匯入。支援哪些憑證格式由供應商決定。",
+    "Imported {{count}} accounts": "已匯入 {{count}} 個帳號",
+    "Imported {{created}} accounts, {{failed}} failed": "已匯入 {{created}} 個帳號，失敗 {{failed}} 個",
+    "Imported {{created}} of {{total}} accounts": "已匯入 {{created}} / {{total}} 個帳號",
+    "This channel's plugin does not support batch import": "此頻道的插件不支援批次匯入",
+    "Paste at least one credential": "請貼上至少一個憑證",
+    "Import content is too large": "匯入內容過大",
+    "Import content contains invalid JSON": "匯入內容包含無效的 JSON",
+    "Import supports at most {{max}} credentials": "單次最多匯入 {{max}} 個憑證",
+    "Import timed out": "匯入逾時",
+    "The plugin returned an invalid credential": "插件回傳了無效的憑證"
   }
 }

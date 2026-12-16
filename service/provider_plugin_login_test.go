@@ -770,3 +770,106 @@ func TestPluginLoginFlowFollowsTheChannel(t *testing.T) {
 	_, err = ContinuePluginLogin(context.Background(), loginAdmin, f.channel.Id, started.Flow, PluginLoginInput{Fields: map[string]string{"api_token": "t"}})
 	require.ErrorContains(t, err, "Login flow is invalid or has expired")
 }
+
+func TestImportPluginCredentials(t *testing.T) {
+	useProviderPluginDatabase(t)
+	server := newFakeAuthServer(t)
+	const key = "import-plugin"
+	source := `
+export const meta = {apiVersion: 1, key: "` + key + `", name: "Batch", version: "1.0.0", author: {name: "Test"},
+  relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/chat"}]};
+export function login() { return {type: "done", credential: {token: "login"}, accountId: "login-account", label: "login@example.com"}; }
+export function importCredential(ctx, entry) {
+  const text = typeof entry === "string" ? entry : String(entry.token || "");
+  if (text === "bad") throw new Error("invalid credential");
+  if (text.indexOf("refresh:") === 0) {
+    const response = utils.fetch({url: ctx.baseUrl + "/oauth/token", method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({grant_type: "refresh_token", refresh_token: text.slice(8)})});
+    if (response.status !== 200) throw new Error("token rejected with status " + response.status);
+    const body = response.body;
+    return {credential: {access: body.access_token, refresh: body.refresh_token}, headers: {Authorization: "Bearer " + body.access_token}, accountId: body.account, label: body.account + "@example.com"};
+  }
+  return {credential: {token: text}, accountId: "acct-" + text, label: text + "@example.com"};
+}`
+	_, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(key)) })
+	channel := createProviderChannel(t, key, server.URL, "", false)
+
+	imported, err := ImportPluginCredentials(context.Background(), channel.Id, `["first", {"token":"second"}]`)
+	require.NoError(t, err)
+	assert.Equal(t, 2, imported.Total)
+	assert.Equal(t, 2, imported.Created)
+	assert.Equal(t, 0, imported.Failed)
+	require.Len(t, imported.Items, 2)
+	assert.Equal(t, "first@example.com", imported.Items[0].Label)
+	assert.Equal(t, "acct-first", imported.Items[0].AccountID)
+	assert.Equal(t, "second@example.com", imported.Items[1].Label)
+	stored := storedChannel(t, channel.Id)
+	assert.True(t, stored.ChannelInfo.IsMultiKey)
+	assert.Equal(t, 2, stored.ChannelInfo.MultiKeySize)
+	lines := pluginCredentialKeyLines(stored)
+	require.Len(t, lines, 2)
+	first, ok := jsplugin.ParseCredential(lines[0])
+	require.True(t, ok)
+	assert.Equal(t, key, first.Plugin)
+	assert.Equal(t, "acct-first", first.AccountID)
+	assert.JSONEq(t, `{"token":"first"}`, string(first.Data))
+	second, ok := jsplugin.ParseCredential(lines[1])
+	require.True(t, ok)
+	assert.Equal(t, "acct-second", second.AccountID)
+
+	prettyChannel := createProviderChannel(t, key, server.URL, "", false)
+	pretty, err := ImportPluginCredentials(context.Background(), prettyChannel.Id, "{\n  \"token\": \"pretty-one\"\n}\n{\n  \"token\": \"pretty-two\"\n}")
+	require.NoError(t, err)
+	assert.Equal(t, 2, pretty.Total)
+	assert.Equal(t, 2, pretty.Created)
+	assert.Equal(t, "pretty-one@example.com", pretty.Items[0].Label)
+	assert.Equal(t, "pretty-two@example.com", pretty.Items[1].Label)
+
+	server.newRefreshToken("refresh-1")
+	partial, err := ImportPluginCredentials(context.Background(), channel.Id, "bad\nrefresh:refresh-1\nfirst")
+	require.NoError(t, err)
+	assert.Equal(t, 3, partial.Total)
+	assert.Equal(t, 1, partial.Created)
+	assert.Equal(t, 2, partial.Failed)
+	require.Len(t, partial.Items, 3)
+	assert.Equal(t, "invalid credential", partial.Items[0].Error)
+	assert.Equal(t, "acct-1@example.com", partial.Items[1].Label)
+	assert.Equal(t, "acct-1", partial.Items[1].AccountID)
+	assert.Equal(t, "This account is already logged in on another credential of this plugin", partial.Items[2].Error)
+	encoded, err := common.Marshal(partial)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "refresh-1")
+	assert.NotContains(t, string(encoded), "access-1")
+	stored = storedChannel(t, channel.Id)
+	lines = pluginCredentialKeyLines(stored)
+	require.Len(t, lines, 3)
+	third, ok := jsplugin.ParseCredential(lines[2])
+	require.True(t, ok)
+	assert.Equal(t, "acct-1", third.AccountID)
+	assert.Equal(t, "Bearer access-1", third.Headers["Authorization"])
+	assert.JSONEq(t, `{"access":"access-1","refresh":"refresh-1"}`, string(third.Data))
+
+	for name, tc := range map[string]struct{ content, message string }{
+		"empty":                   {"  ", "Paste at least one credential"},
+		"invalid json":            {"{ bad", "invalid JSON"},
+		"invalid json array line": {"{}\n{bad}", "invalid JSON"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ImportPluginCredentials(context.Background(), channel.Id, tc.content)
+			require.ErrorContains(t, err, tc.message)
+		})
+	}
+	many := make([]string, maxPluginImportEntries+1)
+	for index := range many {
+		many[index] = "entry"
+	}
+	_, err = ImportPluginCredentials(context.Background(), channel.Id, strings.Join(many, "\n"))
+	require.ErrorContains(t, err, "at most 200")
+
+	otherKey := "import-unsupported"
+	registerProviderPlugin(t, otherKey, "fields")
+	other := createProviderChannel(t, otherKey, server.URL, "", false)
+	_, err = ImportPluginCredentials(context.Background(), other.Id, "entry")
+	require.ErrorContains(t, err, "does not support batch import")
+}

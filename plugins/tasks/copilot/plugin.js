@@ -254,6 +254,18 @@ export function login(ctx, input) {
   throw new Error("Unsupported sign-in input");
 }
 
+export function importCredential(ctx, entry) {
+  let token = entry;
+  if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+    token = entry.token || entry.access_token || entry.github_token || entry.refresh_token || "";
+  }
+  const raw = String(token == null ? "" : token).trim();
+  if (!raw || /\s/.test(raw)) {
+    throw new Error("Enter a valid GitHub OAuth token");
+  }
+  return finishLogin(raw, null);
+}
+
 export function refresh(ctx) {
   const data = ctx.credential || {};
   const githubToken = String(data.refresh_token || "");
@@ -495,19 +507,13 @@ export function scheduled(ctx) {
     result.next = secondsUntilReset(parsed.payload);
     if (ctx.keyStatus === "enabled") {
       result.keyStatus = "auto_disabled";
-      result.notify = localized(
-        "GitHub Copilot account quota is used up",
-        "GitHub Copilot 账号额度已用尽"
-      );
+      result.notify = localized("GitHub Copilot account quota is used up", "GitHub Copilot 账号额度已用尽");
     }
     return result;
   }
   if (ctx.keyStatus === "auto_disabled" && ctx.reason !== "disabled") {
     result.keyStatus = "enabled";
-    result.notify = localized(
-      "GitHub Copilot account quota is available again",
-      "GitHub Copilot 账号额度已恢复"
-    );
+    result.notify = localized("GitHub Copilot account quota is available again", "GitHub Copilot 账号额度已恢复");
   }
   return result;
 }

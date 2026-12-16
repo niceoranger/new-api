@@ -43,6 +43,11 @@ export function refresh(ctx) {
 export function revoke(ctx) {
   utils.fetch({url: ctx.baseUrl + "/revoke", method: "POST", body: ctx.credential.token});
 }
+export function importCredential(ctx, entry) {
+  if (entry === "bad") throw new Error("bad credential");
+  const token = String(entry);
+  return {credential: {token: token}, headers: {Authorization: "Bearer " + token}, accountId: "imp-" + token, label: token + "@example.com"};
+}
 `
 
 // revokeServer records the tokens the plugin revokes.
@@ -792,4 +797,62 @@ func TestProviderChannelManagementDatabaseMatrix(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPluginImportAPI(t *testing.T) {
+	setupProviderPluginControllerTest(t, "ctl-import")
+	channel := insertPluginChannel(t, "ctl-import", "https://vendor.example", "", false)
+
+	response, raw := callChannelAPI(t, ImportPluginCredentials, http.MethodPost, "/api/channel/plugin_import", `{"content":"alpha\nbad\nbeta"}`, idParam(channel.Id))
+	require.True(t, response.Success, raw)
+	var result service.PluginImportResult
+	require.NoError(t, json.Unmarshal(response.Data, &result))
+	assert.Equal(t, 3, result.Total)
+	assert.Equal(t, 2, result.Created)
+	assert.Equal(t, 1, result.Failed)
+	require.Len(t, result.Items, 3)
+	assert.Equal(t, "alpha@example.com", result.Items[0].Label)
+	assert.Equal(t, "bad credential", result.Items[1].Error)
+	assert.Equal(t, "beta@example.com", result.Items[2].Label)
+
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.True(t, stored.ChannelInfo.IsMultiKey)
+	assert.Equal(t, 2, stored.ChannelInfo.MultiKeySize)
+	lines := strings.Split(stored.Key, "\n")
+	require.Len(t, lines, 2)
+	first, ok := jsplugin.ParseCredential(lines[0])
+	require.True(t, ok)
+	assert.Equal(t, "imp-alpha", first.AccountID)
+	assert.JSONEq(t, `{"token":"alpha"}`, string(first.Data))
+
+	var audits []model.AuditLog
+	require.NoError(t, model.DB.Find(&audits).Error)
+	require.Len(t, audits, 1)
+	assert.Equal(t, "channel.update", audits[0].Other.Op.Action)
+	params, err := json.Marshal(audits[0].Other.Op.Params)
+	require.NoError(t, err)
+	assert.Contains(t, string(params), `"source":"plugin_import"`)
+	assert.Contains(t, string(params), `"created":2`)
+	assert.Contains(t, string(params), `"failed":1`)
+	encoded, err := json.Marshal(audits[0])
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "alpha")
+
+	t.Run("empty content", func(t *testing.T) {
+		response, raw := callChannelAPI(t, ImportPluginCredentials, http.MethodPost, "/api/channel/plugin_import", `{"content":"   "}`, idParam(channel.Id))
+		assert.False(t, response.Success, raw)
+		assert.Equal(t, "Paste at least one credential", response.Message)
+	})
+
+	t.Run("a legacy access token cannot import", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Set("id", 1)
+		c.Set("role", common.RoleRootUser)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/plugin_import", strings.NewReader(`{"content":"alpha"}`))
+		c.Params = gin.Params{idParam(channel.Id)}
+		ImportPluginCredentials(c)
+		assert.Contains(t, recorder.Body.String(), `"success":false`)
+	})
 }

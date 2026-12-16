@@ -137,7 +137,8 @@ export function PoolPage() {
       <div className='flex flex-col gap-4'>
         {channels.map((channel) => {
           const pluginKey = poolChannelPluginKey(channel) ?? ''
-          const plugin: PluginIconInput = pluginByKey.get(pluginKey) ?? {
+          const option = pluginByKey.get(pluginKey)
+          const plugin: PluginIconInput = option ?? {
             key: pluginKey,
             name: pluginKey,
           }
@@ -148,6 +149,7 @@ export function PoolPage() {
               plugin={plugin}
               canOperate={canOperate}
               canWriteSensitive={canWriteSensitive}
+              canImport={option?.import === true}
               onLogin={setLoginTarget}
             />
           )

@@ -178,6 +178,8 @@ export type LoginStep =
   | {type: "fields"; fields: readonly LoginField[]; session?: JSONValue}
   | ({type: "done"} & CredentialResult);
 export declare function login(ctx: PluginLoginContext, input: LoginInput): LoginStep;
+/** Converts one pasted credential entry (a trimmed line or a JSON value) into a credential, without a browser login flow; a throw reports that entry's failure. The host runs one call per entry with login's timeout and fetch rules. */
+export declare function importCredential(ctx: {baseUrl: string; config: Readonly<Record<string, JSONValue>>}, entry: JSONValue): CredentialResult;
 /** {relogin: true} marks the credential as needing a new login and disables it; a throw is a temporary failure. */
 export declare function refresh(ctx: CredentialHookContext): CredentialResult | {relogin: true};
 export declare function revoke(ctx: CredentialHookContext): unknown;

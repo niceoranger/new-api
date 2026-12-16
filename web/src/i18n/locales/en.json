@@ -8458,6 +8458,24 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Batch import": "Batch import",
+    "Batch import accounts": "Batch import accounts",
+    "Import": "Import",
+    "Importing...": "Importing...",
+    "Import failed": "Import failed",
+    "Paste credentials for {{name}}. One credential per line, or JSON values.": "Paste credentials for {{name}}. One credential per line, or JSON values.",
+    "Paste one credential per line, or paste JSON objects": "Paste one credential per line, or paste JSON objects",
+    "Each line or JSON value is imported as one account. The provider decides which credential formats it accepts.": "Each line or JSON value is imported as one account. The provider decides which credential formats it accepts.",
+    "Imported {{count}} accounts": "Imported {{count}} accounts",
+    "Imported {{created}} accounts, {{failed}} failed": "Imported {{created}} accounts, {{failed}} failed",
+    "Imported {{created}} of {{total}} accounts": "Imported {{created}} of {{total}} accounts",
+    "This channel's plugin does not support batch import": "This channel's plugin does not support batch import",
+    "Paste at least one credential": "Paste at least one credential",
+    "Import content is too large": "Import content is too large",
+    "Import content contains invalid JSON": "Import content contains invalid JSON",
+    "Import supports at most {{max}} credentials": "Import supports at most {{max}} credentials",
+    "Import timed out": "Import timed out",
+    "The plugin returned an invalid credential": "The plugin returned an invalid credential"
   }
 }

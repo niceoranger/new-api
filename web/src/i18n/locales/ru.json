@@ -8458,6 +8458,24 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Batch import": "Пакетный импорт",
+    "Batch import accounts": "Пакетный импорт аккаунтов",
+    "Import": "Импортировать",
+    "Importing...": "Импорт...",
+    "Import failed": "Импорт не удался",
+    "Paste credentials for {{name}}. One credential per line, or JSON values.": "Вставьте учетные данные для {{name}}. По одному на строку или значения JSON.",
+    "Paste one credential per line, or paste JSON objects": "Вставьте по одному учетному данным на строку или объекты JSON",
+    "Each line or JSON value is imported as one account. The provider decides which credential formats it accepts.": "Каждая строка или значение JSON импортируются как одна учетная запись. Поддерживаемые форматы определяет провайдер.",
+    "Imported {{count}} accounts": "Импортировано аккаунтов: {{count}}",
+    "Imported {{created}} accounts, {{failed}} failed": "Импортировано: {{created}}, не удалось: {{failed}}",
+    "Imported {{created}} of {{total}} accounts": "Импортировано {{created}} из {{total}} аккаунтов",
+    "This channel's plugin does not support batch import": "Плагин этого канала не поддерживает пакетный импорт",
+    "Paste at least one credential": "Вставьте хотя бы одни учетные данные",
+    "Import content is too large": "Содержимое для импорта слишком велико",
+    "Import content contains invalid JSON": "Содержимое импорта содержит некорректный JSON",
+    "Import supports at most {{max}} credentials": "За один раз можно импортировать не более {{max}} учетных данных",
+    "Import timed out": "Импорт превысил время ожидания",
+    "The plugin returned an invalid credential": "Плагин вернул некорректные учетные данные"
   }
 }

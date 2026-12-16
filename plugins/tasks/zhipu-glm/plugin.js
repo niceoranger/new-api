@@ -51,6 +51,24 @@ function credentialKey(ctx) {
   return String(data.api_key || ctx.apiKey || "").trim();
 }
 
+function apiKeyCredential(raw, message) {
+  const key = String(raw == null ? "" : raw).trim();
+  if (!key || /\s/.test(key)) throw new Error(message);
+  return {
+    credential: { api_key: key },
+    accountId: "zhipu-glm-" + keyId(key),
+    label: "API key ••••" + key.slice(-4),
+  };
+}
+
+export function importCredential(ctx, entry) {
+  let raw = entry;
+  if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+    raw = entry.api_key != null ? entry.api_key : entry.key;
+  }
+  return apiKeyCredential(raw, "Enter a valid Zhipu GLM API key");
+}
+
 export function login(ctx, input) {
   if (input === null) {
     return {
@@ -72,13 +90,9 @@ export function login(ctx, input) {
     };
   }
   if (input.fields) {
-    const key = String(input.fields.api_key || "").trim();
-    if (!key || /\s/.test(key)) throw new Error("Enter a valid Zhipu GLM API key");
     return {
       type: "done",
-      credential: { api_key: key },
-      accountId: "zhipu-glm-" + keyId(key),
-      label: "API key ••••" + key.slice(-4),
+      ...apiKeyCredential(input.fields.api_key, "Enter a valid Zhipu GLM API key"),
     };
   }
   throw new Error("Unsupported sign-in input");
@@ -230,10 +244,7 @@ export function scheduled(ctx) {
     return {
       next: BALANCE_REFRESH_SECONDS,
       keyStatus: "auto_disabled",
-      notify: localized(
-        "Zhipu GLM API key was rejected",
-        "智谱 GLM API 密钥被拒绝"
-      ),
+      notify: localized("Zhipu GLM API key was rejected", "智谱 GLM API 密钥被拒绝"),
     };
   }
   const parsed = parseQuotaResponse(response);
@@ -243,19 +254,13 @@ export function scheduled(ctx) {
     result.next = secondsUntilReset(parsed.windows);
     if (ctx.keyStatus === "enabled") {
       result.keyStatus = "auto_disabled";
-      result.notify = localized(
-        "Zhipu GLM account quota is used up",
-        "智谱 GLM 账号额度已用尽"
-      );
+      result.notify = localized("Zhipu GLM account quota is used up", "智谱 GLM 账号额度已用尽");
     }
     return result;
   }
   if (ctx.keyStatus === "auto_disabled" && ctx.reason !== "disabled") {
     result.keyStatus = "enabled";
-    result.notify = localized(
-      "Zhipu GLM account quota is available again",
-      "智谱 GLM 账号额度已恢复"
-    );
+    result.notify = localized("Zhipu GLM account quota is available again", "智谱 GLM 账号额度已恢复");
   }
   return result;
 }
