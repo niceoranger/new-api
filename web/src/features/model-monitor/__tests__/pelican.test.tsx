@@ -318,7 +318,7 @@ afterEach(() => {
 
 it('shows only upstream results before and after switching to an admin', async () => {
   async function expectOnlyUpstreamResults() {
-    const panel = screen.getByRole('region', { name: 'Upstream checks' })
+    const panel = screen.getByRole('region', { name: 'Pelican test' })
     expect(await within(panel).findByTitle('up-sol · high')).toBeVisible()
     expect(
       screen.queryByRole('heading', { name: 'modelMonitor.windowHint' })
@@ -479,9 +479,9 @@ it('retries a failed image fetch without running the model or losing the history
 
 it('labels upstream results with their source and never shows a failed or changed check as healthy', async () => {
   render(page())
-  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  const panel = await screen.findByRole('region', { name: 'Pelican test' })
   const [pro, paused] = await within(panel).findAllByRole('listitem', {
-    name: /Upstream checks/,
+    name: /Pelican test/,
   })
   expect(pro).toHaveTextContent('relay-pro')
   expect(within(paused).queryByText('Paused')).not.toBeInTheDocument()
@@ -524,20 +524,31 @@ it('labels upstream results with their source and never shows a failed or change
     expect.objectContaining({ responseType: 'blob' })
   )
   expect(revokeObjectURL).not.toHaveBeenCalled()
-  expect(panel).toHaveTextContent(
-    'Published by the upstream this site relays through.'
+  expect(
+    within(panel).getByRole('heading', { name: 'Pelican test' })
+  ).toBeVisible()
+  expect(panel).not.toHaveTextContent(
+    /Published by the upstream|They describe its own accounts/
   )
-  expect(panel).toHaveTextContent('Data refreshed')
+  expect(panel).toHaveTextContent(
+    `Data refreshed · ${new Date(checked * 1000).toLocaleString('en')}`
+  )
   const link = within(panel).getByRole('link', { name: '吉吉 API' })
   expect(link).toHaveAttribute('href', 'https://www.jiji.cc/extension/pelican')
   expect(link).toHaveAttribute('target', '_blank')
   expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'))
 })
 
+it('shows the Pelican test empty state when there are no monitors', async () => {
+  upstream = { ...upstreamSnapshot, monitors: [] }
+  render(page())
+  expect(await screen.findByText('No Pelican test results yet')).toBeVisible()
+})
+
 it('marks upstream results as possibly outdated when the server serves its last copy', async () => {
   upstream = { ...upstreamSnapshot, stale: true }
   render(page())
-  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  const panel = await screen.findByRole('region', { name: 'Pelican test' })
   expect(await within(panel).findByText('May be outdated')).toBeVisible()
   expect(within(panel).queryByText('Up to date')).not.toBeInTheDocument()
 })
@@ -545,7 +556,7 @@ it('marks upstream results as possibly outdated when the server serves its last 
 it('shows an upstream failure and loads results on retry', async () => {
   upstream = 'error'
   render(page())
-  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  const panel = await screen.findByRole('region', { name: 'Pelican test' })
   expect(await within(panel).findByText('Upstream unavailable')).toBeVisible()
   upstream = upstreamSnapshot
   await userEvent.click(within(panel).getByRole('button', { name: 'Retry' }))
@@ -557,7 +568,7 @@ it('shows an upstream failure and loads results on retry', async () => {
 it('keeps a place for a drawing that cannot be loaded and never asks for the drawing of a failed check', async () => {
   brokenArt.add('pc-astra')
   render(page())
-  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  const panel = await screen.findByRole('region', { name: 'Pelican test' })
   const astra = await latestUpstreamTile(panel, 'up-astra · low')
   expect(
     await astra.findByRole('img', { name: 'Failed to load image' })
@@ -575,7 +586,7 @@ it('keeps a place for a drawing that cannot be loaded and never asks for the dra
 
 it('shows a drawing again when a newly fetched one arrives after a decode failure', async () => {
   render(page())
-  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  const panel = await screen.findByRole('region', { name: 'Pelican test' })
   const astra = await latestUpstreamTile(panel, 'up-astra · low')
   const drawing = await astra.findByRole('img', { name: 'Drawing · up-astra' })
   fireEvent.error(drawing)
@@ -595,7 +606,7 @@ it('shows a drawing again when a newly fetched one arrives after a decode failur
 
 it('releases the drawings when the page is closed', async () => {
   const { unmount } = render(page())
-  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  const panel = await screen.findByRole('region', { name: 'Pelican test' })
   await within(panel).findAllByRole('img', { name: /^Drawing · / })
   expect(revokeObjectURL).not.toHaveBeenCalled()
   unmount()
@@ -614,7 +625,7 @@ const recordRequests = () =>
 
 async function loadedProGroup() {
   const group = await screen.findByRole('listitem', {
-    name: 'relay-pro · Upstream checks',
+    name: 'relay-pro · Pelican test',
   })
   // Wait for the second page so its records cannot race the next interaction.
   await waitFor(() =>
@@ -717,7 +728,7 @@ it('selects a single long model name by keyboard without changing another group�
   render(page())
   const pro = within(await loadedProGroup())
   const backup = within(
-    screen.getByRole('listitem', { name: 'relay-backup · Upstream checks' })
+    screen.getByRole('listitem', { name: 'relay-backup · Pelican test' })
   )
   const recent = { name: 'relay-pro · Recent checks' }
   fireEvent.scroll(pro.getByRole('region', recent), {
@@ -756,7 +767,7 @@ it('keeps records in one non-shrinking row and disables paging without overflow,
   for (const card of cards) expect(card).toHaveClass('shrink-0')
 
   const paused = within(
-    screen.getByRole('listitem', { name: 'relay-paused · Upstream checks' })
+    screen.getByRole('listitem', { name: 'relay-paused · Pelican test' })
   )
   const empty = paused.getByRole('region', {
     name: 'relay-paused · Recent checks',
@@ -780,7 +791,7 @@ it('pages by one viewport and updates only that group’s controls at each edge 
   const previous = pro.getByRole('button', { name: 'Previous page' })
   const next = pro.getByRole('button', { name: 'Next page' })
   const paused = within(
-    screen.getByRole('listitem', { name: 'relay-paused · Upstream checks' })
+    screen.getByRole('listitem', { name: 'relay-paused · Pelican test' })
   )
 
   // jsdom has no layout. Let the real ScrollArea measure two screens of records.
@@ -836,7 +847,7 @@ it('shows a failed record page apart from the rest and retries it', async () => 
   recordsError = true
   render(page())
   const pro = within(
-    await screen.findByRole('listitem', { name: 'relay-pro · Upstream checks' })
+    await screen.findByRole('listitem', { name: 'relay-pro · Pelican test' })
   )
   expect(await pro.findByText('Records unavailable')).toBeVisible()
   expect(pro.getByText(/4041 records/)).toBeVisible()
@@ -878,7 +889,7 @@ it('does not keep retrying a failed second page on its own', async () => {
   const user = userEvent.setup()
   failCursorPage = true
   render(page())
-  const panel = await screen.findByRole('region', { name: 'Upstream checks' })
+  const panel = await screen.findByRole('region', { name: 'Pelican test' })
   expect(await within(panel).findByText('Records unavailable')).toBeVisible()
   // The first page is shown and only one automatic attempt was made for the
   // second one; the visitor decides whether to try again.

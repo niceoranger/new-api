@@ -44,14 +44,14 @@ export function PelicanUpstreamPanel() {
   const snapshot = query.isSuccess ? query.data : undefined
   return (
     <section
-      aria-label={t('Upstream checks')}
+      aria-label={t('Pelican test')}
       className='mt-7 flex flex-col gap-3'
     >
       <header className='flex flex-wrap items-center justify-between gap-3'>
         <div className='flex flex-wrap items-center gap-2'>
           <h2 className='flex items-center gap-2 font-semibold'>
             <Satellite className='size-4' aria-hidden='true' />
-            {t('Upstream checks')}
+            {t('Pelican test')}
           </h2>
           {snapshot && (
             <StatusBadge
@@ -69,11 +69,6 @@ export function PelicanUpstreamPanel() {
           </p>
         )}
       </header>
-      <p className='text-muted-foreground text-sm'>
-        {t(
-          'Published by the upstream this site relays through. They describe its own accounts, not checks run by this site.'
-        )}
-      </p>
       {query.isPending && <LoadingState className='min-h-32' />}
       {query.isError && (
         <ErrorState
@@ -87,7 +82,7 @@ export function PelicanUpstreamPanel() {
           bordered
           icon={Satellite}
           className='min-h-32'
-          title={t('No upstream checks yet')}
+          title={t('No Pelican test results yet')}
         />
       )}
       {snapshot && snapshot.monitors.length > 0 && (
