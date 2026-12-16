@@ -90,6 +90,10 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	}
 	upstreamURLs := common.UpstreamAddresses(c)
 	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode(upstreamURLs...))))
+	if RemoteBilling() {
+		// The snapshot is read-only. Reporting a failure must never mutate it.
+		return
+	}
 	if ShouldDisableChannel(err) && channelError.AutoBan {
 		reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
 		gopool.Go(func() {
@@ -103,7 +107,7 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 // RecordRelayErrorLog writes the error log of a failed relay request when
 // error logs are on. channelId is 0 for a request that reached no channel.
 func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
-	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
+	if RemoteBilling() || !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
 		return
 	}
 	userId := c.GetInt("id")

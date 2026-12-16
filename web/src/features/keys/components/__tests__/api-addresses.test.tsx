@@ -30,6 +30,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { STATUS_QUERY_KEY, type StatusData } from '@/lib/status-query'
 
+import { ApiEndpointStrip } from '../api-endpoint-strip'
 import { ApiKeysPrimaryButtons } from '../api-keys-primary-buttons'
 import { ApiKeysProvider } from '../api-keys-provider'
 
@@ -63,6 +64,7 @@ it('shows every configured address and copies only the chosen visible URL', asyn
   const user = userEvent.setup()
   const writeText = vi.spyOn(navigator.clipboard, 'writeText')
   renderAddresses({
+    public_api_base_url: 'https://default.example.com',
     server_address: 'https://console.example.com',
     api_info_enabled: true,
     api_info: [
@@ -111,7 +113,65 @@ it('shows every configured address and copies only the chosen visible URL', asyn
   ).toBeVisible()
 })
 
+it('retains the cached site prefix for display while server status is unavailable', () => {
+  localStorage.setItem(
+    'status',
+    JSON.stringify({ server_address: 'http://gateway.lan:8090/proxy/' })
+  )
+  render(
+    <QueryClientProvider client={client}>
+      <ApiEndpointStrip />
+    </QueryClientProvider>
+  )
+  expect(screen.getByText('http://gateway.lan:8090/proxy/v1')).toBeVisible()
+  expect(screen.getByText('http://gateway.lan:8090/proxy')).toBeVisible()
+})
+
 it.each([
+  ['https://API.example.com:443/', 'https://api.example.com'],
+  ['http://localhost:3001', 'http://localhost:3001'],
+  ['http://[::1]:8080/', 'http://[::1]:8080'],
+  ['', 'https://site.example.com/proxy'],
+  ['https://api.example.com/v1', 'https://site.example.com/proxy'],
+  ['https://api.example.com/path/..', 'https://site.example.com/proxy'],
+  ['https://api.example.com/?', 'https://site.example.com/proxy'],
+  ['https://api.example.com#', 'https://site.example.com/proxy'],
+  ['https://@api.example.com', 'https://site.example.com/proxy'],
+  ['http://localhost.example.com', 'https://site.example.com/proxy'],
+  ['http://127.1', 'https://site.example.com/proxy'],
+  ['javascript:alert(1)', 'https://site.example.com/proxy'],
+])(
+  'shows OpenAI and Anthropic addresses for public root %s with safe fallback',
+  async (value, expected) => {
+    const user = userEvent.setup()
+    client.setQueryData(STATUS_QUERY_KEY, {
+      public_api_base_url: value,
+      server_address: 'https://site.example.com/proxy/',
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <ApiEndpointStrip />
+      </QueryClientProvider>
+    )
+    expect(screen.getByText(`${expected}/v1`)).toBeVisible()
+    expect(screen.getByText(expected)).toBeVisible()
+    await user.click(
+      screen.getAllByRole('button', { name: 'Copy to clipboard' })[0]
+    )
+    expect(await navigator.clipboard.readText()).toBe(`${expected}/v1`)
+  }
+)
+
+it.each([
+  {
+    status: {
+      api_info: [],
+      public_api_base_url: 'https://api.example.com/',
+      server_address: 'https://site.example.com',
+    },
+    label: 'Default API address',
+    url: 'https://api.example.com',
+  },
   {
     status: {
       api_info: [],

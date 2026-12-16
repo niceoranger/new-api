@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"math"
 	"sort"
 	"strings"
@@ -458,13 +459,38 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if !summary.hasBillableUsage() {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
 	}
 
-	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
-		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+	settleErr := SettleBilling(ctx, relayInfo, summary.Quota)
+	actualQuota := summary.Quota
+	fundingSettled := true
+	settlementStatus := ""
+	if settleErr != nil {
+		logger.LogError(ctx, common.LogText("error settling billing: %s", settleErr.Error()))
+		fundingSettled = false
+		actualQuota = relayInfo.FinalPreConsumedQuota
+		if session, ok := relayInfo.Billing.(*BillingSession); ok {
+			actualQuota, fundingSettled = session.fundingChargedQuotaAfterFailure(summary.Quota)
+		} else {
+			var applied *fundingSettledError
+			if errors.As(settleErr, &applied) {
+				actualQuota, fundingSettled = summary.Quota, true
+			}
+		}
+		switch {
+		case errors.Is(settleErr, model.ErrSettlementOutcomeUncertain):
+			settlementStatus = "uncertain"
+		case fundingSettled:
+			settlementStatus = "partial"
+		default:
+			settlementStatus = "failed"
+		}
+	}
+	// On a data node the control plane records usage and request counts with
+	// the settlement, and channel statistics stay with it as well.
+	if (summary.hasBillableUsage() || actualQuota > 0) && !RemoteBilling() {
+		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, actualQuota)
+		model.UpdateChannelUsedQuota(relayInfo.ChannelId, actualQuota)
 	}
 
 	logModel := summary.ModelName
@@ -489,6 +515,18 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other.SetPublic("usage_semantic", "anthropic")
 	} else {
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
+	}
+	if settleErr != nil {
+		other.SetPublic("settlement_status", settlementStatus)
+		other.SetPublic("requested_quota", summary.Quota)
+		other.SetPublic("actual_quota", actualQuota)
+		if unsettled := max(summary.Quota-actualQuota, 0); unsettled > 0 {
+			other.SetPublic("unsettled_quota", unsettled)
+		}
+		if overcharged := max(actualQuota-summary.Quota, 0); overcharged > 0 {
+			other.SetPublic("overcharged_quota", overcharged)
+		}
+		other.SetAdmin("settlement_error", settleErr.Error())
 	}
 	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
 	if adminRejectReason != "" {
@@ -548,7 +586,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		CompletionTokens: summary.CompletionTokens,
 		ModelName:        logModel,
 		TokenName:        summary.TokenName,
-		Quota:            summary.Quota,
+		Quota:            actualQuota,
 		Content:          extraContent,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(summary.UseTimeSeconds),

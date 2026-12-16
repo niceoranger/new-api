@@ -102,44 +102,6 @@ func cacheApplyTokenQuotaDelta(id int, key string, delta int64) (cacheQuotaResul
 	return quotaResultFromLua(result, err)
 }
 
-// persistUserQuotaDelta 把已在缓存侧预扣成功的增量落库；批量模式下入队，
-// 直写模式下要求行存在（用户已删除时报错，交由调用方补偿缓存）。
-func persistUserQuotaDelta(id int, delta int) error {
-	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeUserQuota, id, delta)
-		return nil
-	}
-	result := DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota + ?", delta))
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
-
-func persistTokenQuotaDelta(id int, delta int) error {
-	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeTokenQuota, id, delta)
-		return nil
-	}
-	result := DB.Model(&Token{}).Where("id = ?", id).Updates(
-		map[string]any{
-			"remain_quota":  gorm.Expr("remain_quota + ?", delta),
-			"used_quota":    gorm.Expr("used_quota - ?", delta),
-			"accessed_time": common.GetTimestamp(),
-		},
-	)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
-
 func reserveUserQuotaDB(id int, quota int) (bool, error) {
 	result := DB.Model(&User{}).
 		Where("id = ? AND quota >= ?", id, quota).
@@ -159,8 +121,8 @@ func reserveTokenQuotaDB(id int, quota int) (bool, error) {
 }
 
 // TryReserveUserQuota atomically checks and deducts a user's wallet quota.
-// 缓存命中时以缓存余额为准（避免批量模式下过期的数据库余额放大并发超扣）；
-// Redis 异常或水合失败时降级为数据库条件更新，保证服务可用。
+// 同步模式下，独立 Redis 可能持有同一笔余额，必须以数据库条件扣减为准。
+// 批量模式下数据库余额可能尚未更新，共享 Redis 预扣成功后只将增量入队。
 func TryReserveUserQuota(id int, quota int) (bool, error) {
 	if quota < 0 {
 		return false, errors.New("quota cannot be negative")
@@ -187,14 +149,29 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 	if result == cacheQuotaInsufficient {
 		return false, nil
 	}
-	if err = persistUserQuotaDelta(id, -quota); err != nil {
-		compensated, compensateErr := cacheApplyUserQuotaDelta(id, int64(quota))
-		if compensateErr != nil || compensated != cacheQuotaOK {
-			common.SysError(common.LogText("failed to compensate reserved user quota: result=%d error=%v", compensated, compensateErr))
-		}
-		return false, err
+	if common.BatchUpdateEnabled {
+		addNewRecord(BatchUpdateTypeUserQuota, id, -quota)
+		return true, nil
 	}
-	return true, nil
+	reserved, err := reserveUserQuotaDB(id, quota)
+	if reserved && err == nil {
+		return true, nil
+	}
+	compensated, compensateErr := cacheApplyUserQuotaDelta(id, int64(quota))
+	if compensateErr != nil || compensated != cacheQuotaOK {
+		common.SysError(common.LogText("failed to compensate reserved user quota: result=%d error=%v", compensated, compensateErr))
+	}
+	// 零行更新可能是余额不足或用户已删除。仅后者返回 ErrRecordNotFound。
+	if err == nil {
+		err = DB.Select("id").Take(&User{}, id).Error
+	}
+	if err == nil {
+		// 数据库才是余额来源：丢弃已过期的本地快照，后续读取从数据库重新水合。
+		if invalidateErr := invalidateUserCache(id); invalidateErr != nil {
+			common.SysError(common.LogText("failed to invalidate stale user quota cache: %s", invalidateErr.Error()))
+		}
+	}
+	return false, err
 }
 
 // TryReserveTokenQuota atomically checks and deducts a token quota. Unlimited
@@ -228,12 +205,26 @@ func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, 
 	if result == cacheQuotaInsufficient {
 		return false, nil
 	}
-	if err = persistTokenQuotaDelta(id, -quota); err != nil {
-		compensated, compensateErr := cacheApplyTokenQuotaDelta(id, key, int64(quota))
-		if compensateErr != nil || compensated != cacheQuotaOK {
-			common.SysError(common.LogText("failed to compensate reserved token quota: result=%d error=%v", compensated, compensateErr))
-		}
-		return false, err
+	if common.BatchUpdateEnabled {
+		addNewRecord(BatchUpdateTypeTokenQuota, id, -quota)
+		return true, nil
 	}
-	return true, nil
+	reserved, err := reserveTokenQuotaDB(id, quota)
+	if reserved && err == nil {
+		return true, nil
+	}
+	compensated, compensateErr := cacheApplyTokenQuotaDelta(id, key, int64(quota))
+	if compensateErr != nil || compensated != cacheQuotaOK {
+		common.SysError(common.LogText("failed to compensate reserved token quota: result=%d error=%v", compensated, compensateErr))
+	}
+	if err == nil {
+		err = DB.Select("id").Take(&Token{}, id).Error
+	}
+	if err == nil {
+		// 与钱包一致：丢弃过期快照；fence 同时拦截并发读者把旧数据库快照重新发布。
+		if invalidateErr := invalidateTokenCacheForMutation(key); invalidateErr != nil {
+			common.SysError(common.LogText("failed to invalidate stale token quota cache: %s", invalidateErr.Error()))
+		}
+	}
+	return false, err
 }

@@ -82,6 +82,10 @@ const (
 	// ContextKeyConsumeLog holds the *model.RecordConsumeLogParams of the
 	// request's last consume log, which request plugin report hooks read.
 	ContextKeyConsumeLog ContextKey = "consume_log"
+	// ContextKeyRemoteBilling holds the *service.RemoteBillingSession of a
+	// request billed by the control plane, so its consume log can be shipped
+	// with the settlement.
+	ContextKeyRemoteBilling ContextKey = "remote_billing"
 
 	// ContextKeyAuditLogged marks that the current request has already recorded
 	// a manage/operation audit log inside the handler. When set, the admin-audit

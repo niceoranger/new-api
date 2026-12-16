@@ -38,6 +38,7 @@ import {
 import { CachedPriceCell } from '../components/cached-price-cell'
 import { ModelCard } from '../components/model-card'
 import { ModelCardGrid } from '../components/model-card-grid'
+import { ModelDetailsApi } from '../components/model-details-api'
 import type { PricingModel } from '../types'
 
 function pricingModel(overrides: Partial<PricingModel> = {}): PricingModel {
@@ -88,6 +89,37 @@ afterEach(() => {
 })
 
 describe('model cards', () => {
+  it.each([
+    [
+      {
+        public_api_base_url: 'https://api.example.com/',
+        server_address: 'https://site.example.com',
+      },
+      'https://api.example.com',
+    ],
+    [
+      { data: { serverAddress: 'https://legacy.example.com/proxy/' } },
+      'https://legacy.example.com/proxy',
+    ],
+  ])(
+    'copies a model API example using the configured origin %s',
+    async (status, origin) => {
+      const user = userEvent.setup()
+      queryClient.setQueryData(['status'], status)
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ModelDetailsApi
+            model={pricingModel({ supported_endpoint_types: ['openai'] })}
+            endpointMap={{ openai: { path: '/v1/chat/completions' } }}
+          />
+        </QueryClientProvider>
+      )
+      await user.click(screen.getByRole('button', { name: 'Copy code' }))
+      expect(await navigator.clipboard.readText()).toContain(
+        `curl ${origin}/v1/chat/completions`
+      )
+    }
+  )
   it('shows separate generic and image cache prices including a free image cache', () => {
     render(
       <CachedPriceCell

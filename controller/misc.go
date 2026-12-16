@@ -55,6 +55,15 @@ func Readyz(c *gin.Context) {
 		}
 	}
 
+	if common.IsDataNode {
+		if common.DataNodeReady == nil || !common.DataNodeReady() {
+			checks["snapshot"] = "stale"
+			ready = false
+		} else {
+			checks["snapshot"] = "ok"
+		}
+	}
+
 	if common.RedisEnabled {
 		if common.RDB == nil {
 			checks["redis"] = "uninitialized"
@@ -125,6 +134,7 @@ func GetStatus(c *gin.Context) {
 		"wechat_qrcode":               common.WeChatAccountQRCodeImageURL,
 		"wechat_login":                common.WeChatAuthEnabled,
 		"server_address":              system_setting.ServerAddress,
+		"public_api_base_url":         common.PublicAPIBaseURL,
 		"turnstile_check":             common.TurnstileCheckEnabled,
 		"turnstile_site_key":          common.TurnstileSiteKey,
 		"docs_link":                   operation_setting.GetGeneralSetting().DocsLink,

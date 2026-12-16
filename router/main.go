@@ -42,3 +42,14 @@ func SetRouter(router *gin.Engine, assets WebAssets) {
 		)
 	}
 }
+
+// SetDataNodeRouter exposes only health checks and relay endpoints. The
+// management, dashboard, task, plugin and web consoles do not exist here.
+func SetDataNodeRouter(router *gin.Engine) {
+	router.GET("/healthz", controller.Healthz)
+	router.GET("/readyz", controller.Readyz)
+	SetRelayRouter(router)
+	router.NoRoute(func(c *gin.Context) {
+		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"message": "not found", "type": "invalid_request_error"}})
+	})
+}

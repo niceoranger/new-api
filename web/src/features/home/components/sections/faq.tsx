@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/accordion'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
+import { resolveApiAddresses } from '@/lib/url'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { DEFAULT_DOCS_URL, HOME_CONTAINER } from '../../constants'
@@ -170,8 +171,11 @@ export function FAQ() {
   const { systemName } = useSystemConfig()
   const isAuthenticated = useAuthStore((s) => Boolean(s.auth.user))
   const docsUrl = (status?.docs_link as string | undefined) || DEFAULT_DOCS_URL
-  // Questions and answers name the deployment; answers show its own base URL
-  const values = { name: systemName, baseUrl: window.location.origin }
+  const { publicApiBaseUrl } = resolveApiAddresses(status)
+  const values = {
+    name: systemName,
+    baseUrl: publicApiBaseUrl || window.location.origin,
+  }
   const supportTarget = isAuthenticated ? '/tickets' : '/about'
   const supportLinkClassName =
     'text-primary inline-flex shrink-0 items-center gap-1 text-[13px] font-medium transition-opacity hover:opacity-80'

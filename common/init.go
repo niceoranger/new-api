@@ -47,6 +47,9 @@ func InitEnv() {
 
 	DefaultLanguage = os.Getenv("DEFAULT_LANGUAGE")
 	SetLogLanguage(DefaultLanguage)
+	if err := InitPublicAPIBaseURL(); err != nil {
+		log.Fatal(LogText("Invalid configuration: %s", err))
+	}
 
 	if ss := os.Getenv("SESSION_SECRET"); ss != "" {
 		if ss == "random_string" {
@@ -93,8 +96,28 @@ func InitEnv() {
 
 	// Initialize variables from constants.go that were using environment variables
 	DebugEnabled = os.Getenv("DEBUG") == "true"
-	MemoryCacheEnabled = os.Getenv("MEMORY_CACHE_ENABLED") == "true"
-	IsMasterNode = os.Getenv("NODE_TYPE") != "slave"
+	IsDataNode = os.Getenv("NODE_ROLE") == "data"
+	if IsDataNode {
+		if os.Getenv("SQL_DSN") != "" || os.Getenv("LOG_SQL_DSN") != "" {
+			log.Fatal(LogText("NODE_ROLE=data requires local SQLite: SQL_DSN and LOG_SQL_DSN must be empty"))
+		}
+		if os.Getenv("SQLITE_PATH") == "" || os.Getenv("SQLITE_PATH") == ":memory:" || os.Getenv("REDIS_CONN_STRING") != "" || os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
+			log.Fatal(LogText("NODE_ROLE=data requires SQLITE_PATH, and forbids Redis and batch updates"))
+		}
+		if os.Getenv("SESSION_SECRET") == "" || os.Getenv("DATA_NODE_CONTROL_URL") == "" ||
+			os.Getenv("DATA_NODE_ID") == "" || os.Getenv("DATA_NODE_SECRET") == "" ||
+			os.Getenv("DATA_NODE_STORE_PATH") == "" || os.Getenv("DATA_NODE_SNAPSHOT_PATH") == "" {
+			log.Fatal(LogText("NODE_ROLE=data requires SESSION_SECRET, DATA_NODE_CONTROL_URL, DATA_NODE_ID, DATA_NODE_SECRET, DATA_NODE_STORE_PATH and DATA_NODE_SNAPSHOT_PATH"))
+		}
+		MemoryCacheEnabled = true
+		IsMasterNode = false
+	} else {
+		if os.Getenv("NODE_ROLE") != "" && os.Getenv("NODE_ROLE") != "standalone" {
+			log.Fatal(LogText("NODE_ROLE must be standalone or data"))
+		}
+		MemoryCacheEnabled = os.Getenv("MEMORY_CACHE_ENABLED") == "true"
+		IsMasterNode = os.Getenv("NODE_TYPE") != "slave"
+	}
 	PasswordLoginEncryptionEnabled = GetEnvOrDefaultBool("PASSWORD_LOGIN_ENCRYPTION_ENABLED", false)
 	initNodeNameIdentity()
 	TLSInsecureSkipVerify = GetEnvOrDefaultBool("TLS_INSECURE_SKIP_VERIFY", false)

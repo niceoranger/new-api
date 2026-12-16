@@ -25,9 +25,18 @@ import {
 } from '@tanstack/react-router'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest'
 
 import { api } from '@/lib/api'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -107,6 +116,73 @@ async function renderOverview() {
 }
 
 describe('overview setup guide', () => {
+  it.each([
+    {
+      publicApi: 'https://api.example.com/',
+      route: 'https://region.example.com/v1',
+      expected: 'https://api.example.com/v1/chat/completions',
+    },
+    {
+      publicApi: '',
+      route: 'http://gateway.lan:8080/proxy/v1/',
+      expected: 'http://gateway.lan:8080/proxy/v1/chat/completions',
+    },
+    {
+      publicApi: '',
+      route: '',
+      expected: `${window.location.origin}/v1/chat/completions`,
+    },
+    {
+      publicApi: 'https://api.example.com/',
+      route: '',
+      expected: 'https://api.example.com/v1/chat/completions',
+    },
+  ])(
+    'copies a request for $expected and keeps the configured API list visible',
+    async ({ publicApi, route, expected }) => {
+      if (!('getAnimations' in HTMLElement.prototype)) {
+        Object.defineProperty(HTMLElement.prototype, 'getAnimations', {
+          configurable: true,
+          value: () => [],
+        })
+        onTestFinished(() => {
+          Reflect.deleteProperty(HTMLElement.prototype, 'getAnimations')
+        })
+      }
+      const user = userEvent.setup()
+      client.setQueryData(STATUS_QUERY_KEY, {
+        public_api_base_url: publicApi,
+        server_address: 'https://site.example.com',
+        api_info: route
+          ? [{ route: 'Regional', url: route, color: 'blue' }]
+          : [],
+        announcements_enabled: false,
+        faq_enabled: false,
+        uptime_kuma_enabled: false,
+      })
+      const post = vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { key: 'stub-request-key' } },
+      })
+      window.localStorage.setItem(storageKey, 'expanded')
+      await renderOverview()
+      const displayedRoute = route || publicApi.replace(/\/$/, '')
+      if (displayedRoute) {
+        expect(await screen.findByText(displayedRoute)).toBeVisible()
+      }
+      const button = await screen.findByRole('button', {
+        name: 'Copy ready-to-run curl',
+      })
+      expect(post).not.toHaveBeenCalled()
+      await user.click(button)
+      await waitFor(async () => {
+        const command = await navigator.clipboard.readText()
+        expect(command).toContain(`curl ${expected}`)
+        expect(command).toContain('Authorization: Bearer sk-stub-request-key')
+        expect(command).not.toContain('region.example.com')
+      })
+      expect(screen.queryByText(/stub-request-key/)).not.toBeInTheDocument()
+    }
+  )
   it('shows usage first and only a header entry when setup is complete', async () => {
     await renderOverview()
 

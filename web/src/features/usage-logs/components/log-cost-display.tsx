@@ -82,16 +82,26 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
   const { t } = useTranslation()
   const isSubscription = props.other?.billing_source === 'subscription'
   const showToolSurcharge = hasToolSurcharge(props.other)
-  const quota = isSubscription
-    ? (props.other?.subscription_consumed ?? props.quota)
-    : props.quota
+  const subscription = isSubscription
+    ? props.other?.subscription_consumed
+    : undefined
+  const wallet = props.other?.wallet_quota_deducted ?? 0
+  const hasWalletOverflow =
+    subscription != null &&
+    Number.isSafeInteger(subscription) &&
+    Number.isSafeInteger(wallet) &&
+    wallet > 0
+  // When the subscription share is missing, quota already covers the whole log.
+  const quota = hasWalletOverflow
+    ? subscription + wallet
+    : (subscription ?? props.quota)
   let source: string | undefined
 
-  // A log billed to a subscription always names its funding source: that
-  // subscription may have expired since, and the viewer may hold no active
-  // plan today. Only the wallet marker is contextual and follows
-  // showBillingSource.
-  if (isSubscription) {
+  // Subscription logs keep their funding sources even after the plan expires.
+  // Only the marker for wallet-only logs follows showBillingSource.
+  if (hasWalletOverflow) {
+    source = `${t('Subscription')} ${formatLogQuota(subscription)} + ${t('Wallet')} ${formatLogQuota(wallet)}`
+  } else if (isSubscription) {
     source = t('Subscription')
   } else if (
     props.showBillingSource &&
@@ -115,7 +125,7 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
               <TooltipTrigger
                 render={
                   <span
-                    className='inline-flex shrink-0 cursor-help items-center'
+                    className='inline-flex shrink-0 cursor-help items-center gap-0.5'
                     role='img'
                     aria-label={source}
                     tabIndex={0}
@@ -126,6 +136,14 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
                       strokeWidth={2}
                       aria-hidden='true'
                     />
+                    {hasWalletOverflow && (
+                      <HugeiconsIcon
+                        icon={Wallet01Icon}
+                        className='size-3.5'
+                        strokeWidth={2}
+                        aria-hidden='true'
+                      />
+                    )}
                   </span>
                 }
               />

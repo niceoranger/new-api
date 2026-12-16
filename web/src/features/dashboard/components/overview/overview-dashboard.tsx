@@ -56,6 +56,8 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { MOTION_TRANSITION } from '@/lib/motion'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { statusQueryOptions } from '@/lib/status-query'
+import { getSafeApiAddress, resolveApiAddresses } from '@/lib/url'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -115,6 +117,7 @@ interface RequestExample {
   keyId?: number
   displayKey: string
   ready: boolean
+  canExport: boolean
 }
 
 interface HeroSignal {
@@ -294,6 +297,10 @@ function RequestPreview(props: {
   const previewLines = previewCurl.split('\n')
   const handleCopyRequest = async () => {
     if (!props.example.keyId || isCopying) return
+    if (!props.example.canExport) {
+      toast.error(t('URL must be a valid http(s) address'))
+      return
+    }
 
     setIsCopying(true)
     try {
@@ -465,7 +472,12 @@ export function OverviewDashboard() {
   const setupGuideId = useId()
   const setupGuideToggleRef = useRef<HTMLButtonElement>(null)
   const user = useAuthStore((state) => state.auth.user)
+  const { data: status } = useQuery(statusQueryOptions)
+  const { publicApiBaseUrl, canExport } = resolveApiAddresses(status)
   const { items: apiInfoItems } = useApiInfo()
+  const firstRoute = apiInfoItems[0]?.url
+  const apiAddress = publicApiBaseUrl || getSafeApiAddress(firstRoute, 'legacy')
+  const canCopyRequest = canExport && (!firstRoute || Boolean(apiAddress))
   const {
     apiInfo: showApiInfoPanel,
     announcements: showAnnouncementsPanel,
@@ -571,7 +583,7 @@ export function OverviewDashboard() {
     () => [
       {
         label: t('Route active'),
-        value: apiInfoItems.length > 0 ? t('Online') : t('Current domain'),
+        value: apiAddress ? t('Online') : t('Current domain'),
         icon: RadioTower,
         tone: 'info',
       },
@@ -588,11 +600,11 @@ export function OverviewDashboard() {
         tone: 'chart-4',
       },
     ],
-    [apiInfoItems.length, modelsQuery.data, preferredKey, t]
+    [apiAddress, modelsQuery.data, preferredKey, t]
   )
 
   const requestExample = useMemo<RequestExample>(() => {
-    const endpoint = normalizeEndpoint(apiInfoItems[0]?.url)
+    const endpoint = normalizeEndpoint(apiAddress)
     const model = modelsQuery.data?.[0] ?? 'gpt-4o-mini'
     const keyName = preferredKey?.name ?? t('No API key yet')
     const ready = Boolean(preferredKey?.id && model)
@@ -606,8 +618,9 @@ export function OverviewDashboard() {
         ? formatDisplayKey(`sk-${preferredKey.key}`)
         : 'sk-...',
       ready,
+      canExport: canCopyRequest,
     }
-  }, [apiInfoItems, modelsQuery.data, preferredKey, t])
+  }, [apiAddress, canCopyRequest, modelsQuery.data, preferredKey, t])
 
   const completedStepCount = startSteps.filter((step) => step.completed).length
   const setupComplete = completedStepCount === startSteps.length
@@ -815,7 +828,7 @@ export function OverviewDashboard() {
                   )}
                   {showApiInfoPanel && (
                     <CardStaggerItem>
-                      <ApiInfoPanel />
+                      <ApiInfoPanel defaultAddress={publicApiBaseUrl} />
                     </CardStaggerItem>
                   )}
                   {showAnnouncementsPanel && (

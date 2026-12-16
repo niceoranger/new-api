@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
 import type { Row } from '@tanstack/react-table'
 import {
   Trash2,
@@ -46,24 +47,13 @@ import {
 import { encodeChannelConnectionInfo } from '@/lib/channel-connection-info'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import { handleServerError } from '@/lib/handle-server-error'
+import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
+import { resolveApiAddresses } from '@/lib/url'
 
 import { updateApiKeyStatus } from '../api'
 import { API_KEY_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import { apiKeySchema } from '../types'
 import { useApiKeys } from './api-keys-provider'
-
-function getServerAddress(): string {
-  try {
-    const raw = localStorage.getItem('status')
-    if (raw) {
-      const status = JSON.parse(raw)
-      if (status.server_address) return status.server_address as string
-    }
-  } catch {
-    /* empty */
-  }
-  return window.location.origin
-}
 
 type DataTableRowActionsProps<TData> = {
   row: Row<TData>
@@ -73,6 +63,7 @@ export function DataTableRowActions<TData>({
   row,
 }: DataTableRowActionsProps<TData>) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const apiKey = apiKeySchema.parse(row.original)
   const {
     setOpen,
@@ -85,6 +76,18 @@ export function DataTableRowActions<TData>({
   const isEnabled = apiKey.status === API_KEY_STATUS.ENABLED
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
   const isRealKeyLoading = Boolean(loadingKeys[apiKey.id])
+
+  const getExportAddress = (): string | null => {
+    const status =
+      queryClient.getQueryData(statusQueryOptions.queryKey) ??
+      readCachedStatus()
+    const addresses = resolveApiAddresses(status)
+    if (addresses.canExport) {
+      return addresses.publicApiBaseUrl || addresses.siteUrl
+    }
+    toast.error(t('URL must be a valid http(s) address'))
+    return null
+  }
 
   const toggleLabel = isEnabled ? t('Disable') : t('Enable')
 
@@ -187,12 +190,11 @@ export function DataTableRowActions<TData>({
         <DropdownMenuItem
           disabled={isRealKeyLoading}
           onClick={async () => {
+            const baseUrl = getExportAddress()
+            if (!baseUrl) return
             const realKey = await resolveRealKey(apiKey.id)
             if (!realKey) return
-            const connStr = encodeChannelConnectionInfo(
-              realKey,
-              getServerAddress()
-            )
+            const connStr = encodeChannelConnectionInfo(realKey, baseUrl)
             const ok = await copyToClipboard(connStr)
             if (ok) toast.success(t('Copied'))
           }}
@@ -205,6 +207,7 @@ export function DataTableRowActions<TData>({
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onClick={async () => {
+            if (!getExportAddress()) return
             const realKey = await resolveRealKey(apiKey.id)
             if (!realKey) return
             setResolvedKey(realKey)

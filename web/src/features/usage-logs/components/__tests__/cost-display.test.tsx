@@ -57,19 +57,55 @@ describe('log cost display', () => {
     localStorage.clear()
   })
 
+  test('shows the combined cost once and reveals both deductions on focus when a subscription spills into the wallet', async () => {
+    const user = userEvent.setup()
+    renderCost({
+      quota: 300,
+      other: {
+        billing_source: 'subscription',
+        subscription_consumed: 200,
+        wallet_quota_deducted: 100,
+      },
+      showBillingSource: false,
+    })
+
+    const breakdown = 'Subscription $0.0004 + Wallet $0.0002'
+    expect(screen.getByText('$0.0006')).toBeVisible()
+    const marker = screen.getByRole('img', { name: breakdown })
+    expect(screen.queryByText(breakdown)).not.toBeInTheDocument()
+    await user.tab()
+    expect(marker).toHaveFocus()
+    expect(await screen.findByText(breakdown)).toBeVisible()
+  })
+
+  test('counts only the wallet deduction when the subscription share is explicitly zero', () => {
+    renderCost({
+      quota: 5000,
+      other: {
+        billing_source: 'subscription',
+        subscription_consumed: 0,
+        wallet_quota_deducted: 100,
+      },
+    })
+
+    expect(screen.getByText('$0.0002')).toBeVisible()
+  })
+
   test.each([
-    { consumed: 12500, expected: '$0.025' },
-    { consumed: 0, expected: '$0' },
-    { consumed: 1, expected: '$0.000002' },
-    { consumed: undefined, expected: '$0.01' },
+    { consumed: 12500, wallet: undefined, expected: '$0.025' },
+    { consumed: 0, wallet: undefined, expected: '$0' },
+    { consumed: 1, wallet: 0, expected: '$0.000002' },
+    { consumed: undefined, wallet: undefined, expected: '$0.01' },
+    { consumed: undefined, wallet: 100, expected: '$0.01' },
   ])(
-    'shows subscription deduction $consumed without hover, falling back only when absent',
-    ({ consumed, expected }) => {
+    'shows the subscription deduction or falls back to quota only when absent (subscription $consumed, wallet $wallet)',
+    ({ consumed, wallet, expected }) => {
       renderCost({
         quota: 5000,
         other: {
           billing_source: 'subscription',
           subscription_consumed: consumed,
+          wallet_quota_deducted: wallet,
         },
         showBillingSource: true,
       })
@@ -84,7 +120,11 @@ describe('log cost display', () => {
   test('shows wallet cost and source icon without using subscription metadata', () => {
     renderCost({
       quota: 5000,
-      other: { billing_source: 'wallet', subscription_consumed: 12500 },
+      other: {
+        billing_source: 'wallet',
+        subscription_consumed: 12500,
+        wallet_quota_deducted: 5000,
+      },
       showBillingSource: true,
     })
 
@@ -115,7 +155,9 @@ describe('log cost display', () => {
 
     expect(screen.getByText('$0.025')).toBeVisible()
     expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
-    expect(screen.queryByRole('img', { name: 'Wallet' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('img', { name: 'Wallet' })
+    ).not.toBeInTheDocument()
   })
 
   test('keeps legacy cost visible without inventing a funding source', () => {

@@ -1,10 +1,14 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/http/httptest"
 	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,15 +23,525 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
+
+func TestSubscriptionWalletOverflow(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) { runSubscriptionWalletOverflow(t, sqlite.Open(":memory:")) })
+	if dsn := os.Getenv("TEST_MYSQL_DSN"); dsn != "" {
+		t.Run("mysql", func(t *testing.T) { runSubscriptionWalletOverflow(t, mysql.Open(dsn)) })
+	}
+	if dsn := os.Getenv("TEST_POSTGRES_DSN"); dsn != "" {
+		t.Run("postgres", func(t *testing.T) {
+			runSubscriptionWalletOverflow(t, postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}))
+		})
+	}
+}
+
+func runSubscriptionWalletOverflow(t *testing.T, driver gorm.Dialector) {
+	t.Helper()
+	prefix := fmt.Sprintf("overrun_%d_", time.Now().UnixNano())
+	db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: prefix}})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	versionQuery := "SELECT version()"
+	if driver.Name() == "sqlite" {
+		versionQuery = "SELECT sqlite_version()"
+	}
+	var version string
+	require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+	t.Logf("database: %s %s", driver.Name(), version)
+
+	oldDB, oldLogDB, oldDialect := model.DB, model.LOG_DB, common.MainDatabaseType()
+	model.DB, model.LOG_DB = db, db
+	common.SetMainDatabaseType(common.DatabaseType(driver.Name()))
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = oldDB, oldLogDB
+		common.SetMainDatabaseType(oldDialect)
+	})
+	tables := []any{&model.User{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.Channel{}, &model.Log{}}
+	require.NoError(t, db.AutoMigrate(tables...))
+	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(tables...)) })
+	plan := model.SubscriptionPlan{Title: "overflow", TotalAmount: 1000}
+	require.NoError(t, db.Create(&plan).Error)
+	t.Cleanup(func() { require.NoError(t, model.PurgeSubscriptionPlanCache()) })
+	for i, tc := range []struct {
+		name                                                       string
+		strict, otherStrict, failWrite, missingUser, batch, legacy bool
+		wantWallet                                                 int
+	}{
+		{name: "allowed", wantWallet: 100},
+		{name: "subscription disallows wallet", strict: true},
+		{name: "another active subscription disallows wallet", otherStrict: true},
+		{name: "wallet write failure and retry", failWrite: true, wantWallet: 100},
+		{name: "missing wallet and retry", missingUser: true, wantWallet: 100},
+		{name: "batch write failure and retry", batch: true, failWrite: true, wantWallet: 100},
+		{name: "legacy write failure and retry", legacy: true, failWrite: true, wantWallet: 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldBatch := common.BatchUpdateEnabled
+			common.BatchUpdateEnabled = tc.batch
+			t.Cleanup(func() { common.BatchUpdateEnabled = oldBatch })
+			name := fmt.Sprintf("overrun-%d", i)
+			user := model.User{Username: name, AffCode: name, Quota: 60}
+			require.NoError(t, db.Create(&user).Error)
+			sub := model.UserSubscription{UserId: user.Id, PlanId: plan.Id, Status: "active", EndTime: common.GetTimestamp() + 3600,
+				AmountTotal: 1000, AmountUsed: 800, AllowWalletOverflow: !tc.strict}
+			require.NoError(t, db.Create(&sub).Error)
+			if tc.otherStrict {
+				require.NoError(t, db.Create(&model.UserSubscription{UserId: user.Id, PlanId: plan.Id,
+					Status: "active", EndTime: sub.EndTime + 3600, AllowWalletOverflow: false}).Error)
+			}
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{UserId: user.Id, RequestId: name, IsPlayground: true,
+				UserSetting: dto.UserSetting{BillingPreference: "subscription_only"}}
+			require.Nil(t, PreConsumeBilling(ctx, 50, info))
+			require.Equal(t, int64(850), getSubscriptionUsed(t, sub.Id))
+			balance := user.Quota
+			if tc.batch {
+				server := miniredis.RunT(t)
+				oldClient, oldEnabled := common.RDB, common.RedisEnabled
+				common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr()})
+				common.RedisEnabled = true
+				t.Cleanup(func() {
+					model.FlushBatchUpdates()
+					_ = common.RDB.Close()
+					common.RDB, common.RedisEnabled = oldClient, oldEnabled
+				})
+				// Keep an unrelated credit pending to distinguish cached quota from DB quota.
+				_, err := model.GetUserCache(user.Id)
+				require.NoError(t, err)
+				require.NoError(t, model.IncreaseUserQuota(user.Id, 10, false))
+				balance += 10
+			}
+			settle := func() error {
+				if tc.legacy {
+					return PostConsumeQuota(info, 250, 50, false)
+				}
+				return info.Billing.Settle(300)
+			}
+			if tc.failWrite {
+				forced := errors.New("wallet update failed")
+				const callback = "fail_wallet_update"
+				require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table == prefix+"users" {
+						tx.AddError(forced)
+					}
+				}))
+				err := settle()
+				require.NoError(t, db.Callback().Update().Remove(callback))
+				assert.ErrorIs(t, err, forced)
+			}
+			if tc.missingUser {
+				require.NoError(t, db.Delete(&user).Error)
+				assert.ErrorIs(t, settle(), gorm.ErrRecordNotFound)
+				require.NoError(t, db.Unscoped().Model(&user).Update("deleted_at", nil).Error)
+			}
+			if tc.failWrite || tc.missingUser {
+				assert.Equal(t, int64(850), getSubscriptionUsed(t, sub.Id))
+				assert.Equal(t, user.Quota, getUserQuota(t, user.Id))
+				cached, err := model.GetUserQuota(user.Id, false)
+				require.NoError(t, err)
+				assert.Equal(t, balance, cached)
+				if !tc.legacy {
+					assert.True(t, info.Billing.NeedsRefund())
+				}
+				other := model.NewLogOther()
+				appendBillingInfo(info, other)
+				fields := other.Snapshot()
+				assert.NotContains(t, fields, "subscription_post_delta")
+				assert.EqualValues(t, 50, fields["subscription_consumed"])
+				assert.EqualValues(t, 0, fields["wallet_quota_deducted"])
+			}
+			require.NoError(t, settle())
+			if !tc.legacy {
+				require.NoError(t, settle(), "repeating a settled session must not charge again")
+			}
+			if tc.batch {
+				assert.Equal(t, user.Quota-tc.wantWallet, getUserQuota(t, user.Id))
+				cached, err := model.GetUserQuota(user.Id, false)
+				require.NoError(t, err)
+				assert.Equal(t, balance-tc.wantWallet, cached)
+				model.FlushBatchUpdates()
+			}
+			assert.Equal(t, int64(1000), getSubscriptionUsed(t, sub.Id))
+			assert.Equal(t, balance-tc.wantWallet, getUserQuota(t, user.Id))
+			other := model.NewLogOther()
+			appendBillingInfo(info, other)
+			fields := other.Snapshot()
+			assert.EqualValues(t, 150, fields["subscription_post_delta"])
+			assert.EqualValues(t, 200, fields["subscription_consumed"])
+			assert.EqualValues(t, tc.wantWallet, fields["wallet_quota_deducted"])
+		})
+	}
+	runSubscriptionSettlementRecoveryCases(t, db, prefix, plan)
+	runSubscriptionSettlementCacheCases(t, db, prefix, plan)
+	runSubscriptionSettlementLockOrderCases(t, db, prefix, plan)
+}
+
+type transientSettlementError struct {
+	message string
+}
+
+func (e *transientSettlementError) Error() string   { return e.message }
+func (e *transientSettlementError) Temporary() bool { return true }
+
+func seedSettlementFixture(t *testing.T, db *gorm.DB, name string, plan model.SubscriptionPlan, amountUsed int64) (model.User, model.UserSubscription, model.Channel) {
+	t.Helper()
+	user := model.User{Username: name, AffCode: name, Quota: 60}
+	require.NoError(t, db.Create(&user).Error)
+	sub := model.UserSubscription{
+		UserId: user.Id, PlanId: plan.Id, Status: "active", EndTime: common.GetTimestamp() + 3600,
+		AmountTotal: 1000, AmountUsed: amountUsed, AllowWalletOverflow: true,
+	}
+	require.NoError(t, db.Create(&sub).Error)
+	channel := model.Channel{Name: name, Key: "key-" + name, Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&channel).Error)
+	return user, sub, channel
+}
+
+func newPostTextSettlementEntry(t *testing.T, db *gorm.DB, name string, plan model.SubscriptionPlan, legacy bool) (model.User, model.UserSubscription, *gin.Context, *relaycommon.RelayInfo) {
+	t.Helper()
+	user, sub, channel := seedSettlementFixture(t, db, name, plan, 800)
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	ctx.Set("token_name", "test-token")
+	info := &relaycommon.RelayInfo{
+		UserId:                user.Id,
+		RequestId:             "req-" + name,
+		IsPlayground:          true,
+		OriginModelName:       "test-model",
+		UsingGroup:            "default",
+		UserSetting:           dto.UserSetting{BillingPreference: "subscription_only"},
+		StartTime:             time.Now(),
+		ChannelMeta:           &relaycommon.ChannelMeta{ChannelId: channel.Id},
+		PriceData:             hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+		TieredBillingSnapshot: makeSnapshot(`tier("base", p * 0.6)`, 1, 50, 0),
+	}
+	if legacy {
+		_, err := model.PreConsumeUserSubscription(info.RequestId, user.Id, "test-model", 0, 50)
+		require.NoError(t, err)
+		info.BillingSource = BillingSourceSubscription
+		info.SubscriptionId = sub.Id
+		info.SubscriptionPreConsumed = 50
+		info.SubscriptionAmountTotal = 1000
+		info.SubscriptionAmountUsedAfterPreConsume = 850
+		info.SubscriptionPlanId = plan.Id
+		info.SubscriptionPlanTitle = plan.Title
+		info.FinalPreConsumedQuota = 50
+	} else {
+		require.Nil(t, PreConsumeBilling(ctx, 50, info))
+		require.NotNil(t, info.Billing)
+	}
+	return user, sub, ctx, info
+}
+
+func latestConsumeLog(t *testing.T, db *gorm.DB, userId int) *model.Log {
+	t.Helper()
+	var log model.Log
+	require.NoError(t, db.Where("user_id = ? AND type = ?", userId, model.LogTypeConsume).Order("id desc").First(&log).Error)
+	return &log
+}
+
+func runSubscriptionSettlementRecoveryCases(t *testing.T, db *gorm.DB, prefix string, plan model.SubscriptionPlan) {
+	t.Helper()
+	t.Run("transient wallet failure recovers once", func(t *testing.T) {
+		user, sub, ctx, info := newPostTextSettlementEntry(t, db, "rec-wallet", plan, false)
+		var attempts atomic.Int32
+		const callback = "transient_wallet_recovery"
+		require.NoError(t, db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
+			if tx.Statement.Table == prefix+"users" && !strings.Contains(tx.Statement.SQL.String(), "used_quota") {
+				if attempts.Add(1) == 1 {
+					tx.AddError(&transientSettlementError{"lock wait timeout"})
+				}
+			}
+		}))
+		t.Cleanup(func() { _ = db.Callback().Update().Remove(callback) })
+
+		PostTextConsumeQuota(ctx, info, &dto.Usage{PromptTokens: 1000, TotalTokens: 1000}, nil)
+
+		assert.Equal(t, int32(2), attempts.Load())
+		assert.Equal(t, int64(1000), getSubscriptionUsed(t, sub.Id))
+		assert.Equal(t, -40, getUserQuota(t, user.Id))
+		used, requests := getUserUsageAccounting(t, user.Id)
+		assert.Equal(t, 300, used)
+		assert.Equal(t, 1, requests)
+		assert.Equal(t, int64(300), getChannelUsedQuota(t, info.ChannelId))
+		log := latestConsumeLog(t, db, user.Id)
+		assert.Equal(t, 300, log.Quota)
+		var fields map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(log.Other, &fields))
+		assert.NotContains(t, fields, "settlement_status")
+		assert.EqualValues(t, 150, fields["subscription_post_delta"])
+		assert.EqualValues(t, 200, fields["subscription_consumed"])
+		assert.EqualValues(t, 100, fields["wallet_quota_deducted"])
+	})
+
+	t.Run("transient policy query failure recovers once", func(t *testing.T) {
+		user, sub, ctx, info := newPostTextSettlementEntry(t, db, "rec-policy", plan, false)
+		var attempts atomic.Int32
+		const callback = "transient_policy_recovery"
+		require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+			if strings.Contains(tx.Statement.Table, "user_subscriptions") &&
+				strings.Contains(strings.ToUpper(tx.Statement.SQL.String()), "COUNT(") {
+				if attempts.Add(1) == 1 {
+					tx.AddError(&transientSettlementError{"deadlock"})
+				}
+			}
+		}))
+		t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
+
+		PostTextConsumeQuota(ctx, info, &dto.Usage{PromptTokens: 1000, TotalTokens: 1000}, nil)
+
+		assert.Equal(t, int32(2), attempts.Load())
+		assert.Equal(t, int64(1000), getSubscriptionUsed(t, sub.Id))
+		assert.Equal(t, -40, getUserQuota(t, user.Id))
+		used, requests := getUserUsageAccounting(t, user.Id)
+		assert.Equal(t, 300, used)
+		assert.Equal(t, 1, requests)
+		log := latestConsumeLog(t, db, user.Id)
+		assert.Equal(t, 300, log.Quota)
+	})
+
+	t.Run("repeated transient failure records only collected quota", func(t *testing.T) {
+		user, sub, ctx, info := newPostTextSettlementEntry(t, db, "rec-perm", plan, false)
+		var attempts atomic.Int32
+		const callback = "repeated_transient_wallet"
+		require.NoError(t, db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
+			if tx.Statement.Table == prefix+"users" && !strings.Contains(tx.Statement.SQL.String(), "used_quota") {
+				attempts.Add(1)
+				tx.AddError(&transientSettlementError{"lock wait timeout"})
+			}
+		}))
+		t.Cleanup(func() { _ = db.Callback().Update().Remove(callback) })
+
+		PostTextConsumeQuota(ctx, info, &dto.Usage{PromptTokens: 1000, TotalTokens: 1000}, nil)
+
+		assert.Equal(t, int32(3), attempts.Load())
+		assert.Equal(t, int64(850), getSubscriptionUsed(t, sub.Id))
+		assert.Equal(t, 60, getUserQuota(t, user.Id))
+		used, requests := getUserUsageAccounting(t, user.Id)
+		assert.Equal(t, 50, used)
+		assert.Equal(t, 1, requests)
+		assert.Equal(t, int64(50), getChannelUsedQuota(t, info.ChannelId))
+		log := latestConsumeLog(t, db, user.Id)
+		assert.Equal(t, 50, log.Quota)
+		var fields map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(log.Other, &fields))
+		assert.Equal(t, "failed", fields["settlement_status"])
+		assert.EqualValues(t, 300, fields["requested_quota"])
+		assert.EqualValues(t, 50, fields["actual_quota"])
+		assert.EqualValues(t, 250, fields["unsettled_quota"])
+		assert.EqualValues(t, 50, fields["subscription_consumed"])
+		assert.EqualValues(t, 0, fields["wallet_quota_deducted"])
+		assert.NotContains(t, fields, "subscription_post_delta")
+		adminInfo, ok := fields["admin_info"].(map[string]any)
+		require.True(t, ok)
+		assert.Contains(t, adminInfo["settlement_error"], "lock wait timeout")
+
+		require.NoError(t, db.Callback().Update().Remove(callback))
+		require.NoError(t, info.Billing.Settle(300))
+		assert.Equal(t, int64(1000), getSubscriptionUsed(t, sub.Id))
+		assert.Equal(t, -40, getUserQuota(t, user.Id))
+	})
+
+	t.Run("legacy permanent failure records actual preconsume", func(t *testing.T) {
+		user, sub, ctx, info := newPostTextSettlementEntry(t, db, "rec-legacy", plan, true)
+		var attempts atomic.Int32
+		const callback = "legacy_wallet_failure"
+		require.NoError(t, db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
+			if tx.Statement.Table == prefix+"users" && !strings.Contains(tx.Statement.SQL.String(), "used_quota") {
+				attempts.Add(1)
+				tx.AddError(errors.New("permanent wallet failure"))
+			}
+		}))
+		t.Cleanup(func() { _ = db.Callback().Update().Remove(callback) })
+
+		PostTextConsumeQuota(ctx, info, &dto.Usage{PromptTokens: 1000, TotalTokens: 1000}, nil)
+
+		assert.Equal(t, int32(1), attempts.Load())
+		assert.Equal(t, int64(850), getSubscriptionUsed(t, sub.Id))
+		assert.Equal(t, 60, getUserQuota(t, user.Id))
+		used, requests := getUserUsageAccounting(t, user.Id)
+		assert.Equal(t, 50, used)
+		assert.Equal(t, 1, requests)
+		assert.Equal(t, int64(50), getChannelUsedQuota(t, info.ChannelId))
+		log := latestConsumeLog(t, db, user.Id)
+		assert.Equal(t, 50, log.Quota)
+		var fields map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(log.Other, &fields))
+		assert.Equal(t, "failed", fields["settlement_status"])
+		assert.EqualValues(t, 300, fields["requested_quota"])
+		assert.EqualValues(t, 50, fields["actual_quota"])
+		assert.EqualValues(t, 250, fields["unsettled_quota"])
+		assert.EqualValues(t, 50, fields["subscription_consumed"])
+		assert.EqualValues(t, 0, fields["wallet_quota_deducted"])
+		adminInfo, ok := fields["admin_info"].(map[string]any)
+		require.True(t, ok)
+		assert.Contains(t, adminInfo["settlement_error"], "permanent wallet failure")
+
+		require.NoError(t, db.Callback().Update().Remove(callback))
+		require.NoError(t, SettleBilling(ctx, info, 300))
+		assert.Equal(t, int64(1000), getSubscriptionUsed(t, sub.Id))
+		assert.Equal(t, -40, getUserQuota(t, user.Id))
+	})
+}
+
+func runSubscriptionSettlementCacheCases(t *testing.T, db *gorm.DB, prefix string, plan model.SubscriptionPlan) {
+	t.Helper()
+	t.Run("sync settlement atomically invalidates cache", func(t *testing.T) {
+		user, sub, _ := seedSettlementFixture(t, db, "cache-sync", plan, 800)
+		server := miniredis.RunT(t)
+		oldRDB, oldEnabled, oldBatch := common.RDB, common.RedisEnabled, common.BatchUpdateEnabled
+		common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr()})
+		common.RedisEnabled, common.BatchUpdateEnabled = true, false
+		t.Cleanup(func() {
+			_ = common.RDB.Close()
+			common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = oldRDB, oldEnabled, oldBatch
+		})
+		_, err := model.GetUserCache(user.Id)
+		require.NoError(t, err)
+		key := fmt.Sprintf("user:%d", user.Id)
+		require.True(t, server.Exists(key))
+
+		res, err := model.SettleUserSubscriptionDeltaWithWallet(sub.Id, user.Id, 300)
+		require.NoError(t, err)
+		assert.Equal(t, int64(200), res.Applied)
+		assert.Equal(t, 100, res.WalletDeducted)
+		assert.False(t, server.Exists(key), "sync settlement must invalidate instead of decrementing a cache that may rebuild")
+		cached, err := model.GetUserQuota(user.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, -40, cached)
+		cached, err = model.GetUserQuota(user.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, -40, cached)
+		assert.Equal(t, -40, getUserQuota(t, user.Id))
+	})
+
+	t.Run("batch settlement preserves pending delta", func(t *testing.T) {
+		user, sub, _ := seedSettlementFixture(t, db, "cache-batch", plan, 800)
+		server := miniredis.RunT(t)
+		oldRDB, oldEnabled, oldBatch := common.RDB, common.RedisEnabled, common.BatchUpdateEnabled
+		common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr()})
+		common.RedisEnabled, common.BatchUpdateEnabled = true, true
+		t.Cleanup(func() {
+			model.FlushBatchUpdates()
+			_ = common.RDB.Close()
+			common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = oldRDB, oldEnabled, oldBatch
+		})
+		_, err := model.GetUserCache(user.Id)
+		require.NoError(t, err)
+		require.NoError(t, model.IncreaseUserQuota(user.Id, 10, false))
+		key := fmt.Sprintf("user:%d", user.Id)
+		require.True(t, server.Exists(key))
+
+		res, err := model.SettleUserSubscriptionDeltaWithWallet(sub.Id, user.Id, 300)
+		require.NoError(t, err)
+		assert.Equal(t, int64(200), res.Applied)
+		assert.Equal(t, 100, res.WalletDeducted)
+		assert.Equal(t, -40, getUserQuota(t, user.Id), "unflushed batch credit must not be persisted by settlement")
+		assert.True(t, server.Exists(key))
+		cached, err := model.GetUserQuota(user.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, -30, cached)
+
+		model.FlushBatchUpdates()
+		assert.Equal(t, -30, getUserQuota(t, user.Id))
+		cached, err = model.GetUserQuota(user.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, -30, cached)
+	})
+}
+
+func runSubscriptionSettlementLockOrderCases(t *testing.T, db *gorm.DB, prefix string, plan model.SubscriptionPlan) {
+	t.Helper()
+	t.Run("locks user before subscription", func(t *testing.T) {
+		user, sub, _ := seedSettlementFixture(t, db, "lock-order", plan, 0)
+		var mu sync.Mutex
+		var tables []string
+		const callback = "record_settlement_query_order"
+		require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+			mu.Lock()
+			tables = append(tables, tx.Statement.Table)
+			mu.Unlock()
+		}))
+		t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
+
+		_, err := model.SettleUserSubscriptionDeltaWithWallet(sub.Id, 0, 100)
+		require.NoError(t, err)
+		assert.Equal(t, []string{prefix + "user_subscriptions", prefix + "users", prefix + "user_subscriptions"}, tables)
+
+		mu.Lock()
+		tables = nil
+		mu.Unlock()
+		_, err = model.SettleUserSubscriptionDeltaWithWallet(sub.Id, user.Id, 100)
+		require.NoError(t, err)
+		assert.Equal(t, []string{prefix + "users", prefix + "user_subscriptions"}, tables)
+
+		other := model.User{Username: "lock-other", AffCode: "lock-other", Quota: 60}
+		require.NoError(t, db.Create(&other).Error)
+		mu.Lock()
+		tables = nil
+		mu.Unlock()
+		_, err = model.SettleUserSubscriptionDeltaWithWallet(sub.Id, other.Id, 100)
+		assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		assert.Equal(t, []string{prefix + "users", prefix + "user_subscriptions"}, tables)
+		assert.Equal(t, int64(200), getSubscriptionUsed(t, sub.Id))
+		assert.Equal(t, 60, getUserQuota(t, other.Id))
+	})
+}
+
+type uncertainCommitFunding struct {
+	settleCalls int
+	refundCalls int
+}
+
+func (f *uncertainCommitFunding) Source() string       { return BillingSourceSubscription }
+func (f *uncertainCommitFunding) PreConsume(int) error { return nil }
+func (f *uncertainCommitFunding) Settle(int) error {
+	f.settleCalls++
+	return fmt.Errorf("%w: commit response lost", model.ErrSettlementOutcomeUncertain)
+}
+func (f *uncertainCommitFunding) Refund() error {
+	f.refundCalls++
+	return nil
+}
+
+func TestSettlementUncertainCommitIsNotReplayed(t *testing.T) {
+	funding := &uncertainCommitFunding{}
+	session := &BillingSession{
+		relayInfo:        &relaycommon.RelayInfo{UserId: 1},
+		funding:          funding,
+		preConsumedQuota: 50,
+	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	err := session.Settle(300)
+	require.ErrorIs(t, err, model.ErrSettlementOutcomeUncertain)
+	errAgain := session.Settle(300)
+	assert.ErrorIs(t, errAgain, model.ErrSettlementOutcomeUncertain)
+	assert.Equal(t, 1, funding.settleCalls)
+	assert.False(t, session.NeedsRefund())
+	session.Refund(ctx)
+	assert.Zero(t, funding.refundCalls)
+	assert.False(t, model.IsRetryableSettlementError(err))
+	assert.True(t, model.IsRetryableSettlementError(fmt.Errorf("%w: %w", model.ErrSettlementRolledBack, &transientSettlementError{"temporary"})))
+	assert.False(t, model.IsRetryableSettlementError(fmt.Errorf("%w: %w", model.ErrSettlementRolledBack, errors.New("permanent"))))
+}
 
 // The configured DSNs must point at isolated test databases. Each dialect runs
 // the real reservation, settlement and log paths with the same billing cases.

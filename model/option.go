@@ -463,17 +463,20 @@ func UpdateOptionsBulk(values map[string]string) error {
 	return nil
 }
 
-func updateOptionMap(key string, value string) (err error) {
-	if key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
-		common.OptionMapRWMutex.Lock()
-		delete(common.OptionMap, key)
-		common.OptionMapRWMutex.Unlock()
-		return nil
-	}
+func updateOptionMap(key string, value string) error {
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
-	common.OptionMap[key] = value
+	if key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
+		delete(common.OptionMap, key)
+		return nil
+	}
+	return applyOptionValue(key, value)
+}
 
+// applyOptionValue updates runtime settings under common.OptionMapRWMutex.
+// The caller publishes either an individual option or a complete snapshot.
+func applyOptionValue(key, value string) (err error) {
+	common.OptionMap[key] = value
 	// 检查是否是模型配置 - 使用更规范的方式处理
 	if handleConfigUpdate(key, value) {
 		return nil // 已由配置系统处理

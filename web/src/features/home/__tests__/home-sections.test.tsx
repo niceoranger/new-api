@@ -39,6 +39,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test } from 'vitest'
 
 import { HomeSections } from '@/features/home'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
 import {
   createHomeTestClient,
@@ -128,6 +129,30 @@ test('hero and closing CTAs lead visitors to sign-up and signed-in users to the 
     'href',
     '/dashboard'
   )
+})
+
+test('uses the public API origin in both the FAQ and copied snippets while navigation stays on the site', async () => {
+  const user = userEvent.setup()
+  client.setQueryData(STATUS_QUERY_KEY, {
+    public_api_base_url: 'https://api.example.com/',
+    server_address: 'https://site.example.com',
+  })
+  await renderWithRouter(<HomeSections />, { client })
+  await user.click(
+    screen.getByRole('button', { name: /How do I connect Codex/ })
+  )
+  expect(
+    screen.getByText(/base URL is https:\/\/api\.example\.com\/v1/)
+  ).toBeVisible()
+  expect(
+    screen.getByRole('link', { name: 'View API examples' })
+  ).toHaveAttribute('href', '#integration')
+  await user.click(screen.getByRole('button', { name: /Quick start examples/ }))
+  await user.click(screen.getByRole('tab', { name: 'cURL' }))
+  const command = 'curl https://api.example.com/v1/chat/completions'
+  expect(screen.getByRole('tabpanel')).toHaveTextContent(command)
+  await user.click(screen.getByRole('button', { name: 'Copy to clipboard' }))
+  expect(await navigator.clipboard.readText()).toContain(command)
 })
 
 test('FAQ reveals an answer on request, names this deployment and deep-links Codex setup to the samples', async () => {

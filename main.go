@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/controlplane"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
@@ -62,6 +63,15 @@ func main() {
 	err := InitResources()
 	if err != nil {
 		common.FatalLog(common.LogText("failed to initialize resources: %s", err.Error()))
+		return
+	}
+	if common.IsDataNode {
+		runDataNode()
+		return
+	}
+	controlServer, err := controlplane.StartFromEnv()
+	if err != nil {
+		common.FatalLog(common.LogText("failed to start data node control API: %s", err.Error()))
 		return
 	}
 
@@ -292,6 +302,11 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 	}
+	if controlServer != nil {
+		if err := controlServer.Shutdown(ctx); err != nil {
+			common.SysError(common.LogText("data node control server forced to shutdown: %v", err))
+		}
+	}
 	<-runnerDone
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {
@@ -374,6 +389,28 @@ func InitResources() error {
 
 	service.InitHttpClient()
 
+	if common.IsDataNode {
+		if err = prepareDataNodeSQLite(); err != nil {
+			common.FatalLog(common.LogText("failed to prepare data node database: %s", err.Error()))
+			return err
+		}
+		if err = model.InitDB(); err != nil {
+			common.FatalLog(common.LogText("failed to initialize data node database: %s", err.Error()))
+			return err
+		}
+		if err = model.InitLogDB(); err != nil {
+			common.FatalLog(common.LogText("failed to initialize data node log database: %s", err.Error()))
+			return err
+		}
+		perfmetrics.Init()
+		if err = i18n.Init(); err != nil {
+			common.SysError(common.LogText("failed to initialize i18n: %s", err.Error()))
+		} else {
+			common.SysLog(common.LogText("i18n initialized with languages: %s", strings.Join(i18n.SupportedLanguages(), ", ")))
+		}
+		i18n.SetUserLangLoader(model.GetUserLanguage)
+		return nil
+	}
 	// Initialize SQL Database
 	err = model.InitDB()
 	if err != nil {

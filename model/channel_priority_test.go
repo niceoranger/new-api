@@ -2,11 +2,14 @@ package model
 
 import (
 	"errors"
+	"math"
 	"os"
 	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,6 +58,45 @@ func TestChannelPriorityPlan(t *testing.T) {
 	assert.ErrorIs(t, err, ErrChannelPriorityInvalid)
 }
 
+func TestChannelWeightBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		weights          []uint
+		totalHi, totalLo uint
+		drawHi, drawLo   uint
+		wantIndex        int
+	}{
+		{"skip leading zero", []uint{0, 2, 0, 3, 0}, 0, 5, 0, 0, 1},
+		{"last ticket of first", []uint{0, 2, 0, 3, 0}, 0, 5, 0, 1, 1},
+		{"skip middle zero", []uint{0, 2, 0, 3, 0}, 0, 5, 0, 2, 3},
+		{"skip trailing zero", []uint{0, 2, 0, 3, 0}, 0, 5, 0, 4, 3},
+		{"all zero first", []uint{0, 0, 0}, 0, 3, 0, 0, 0},
+		{"all zero middle", []uint{0, 0, 0}, 0, 3, 0, 1, 1},
+		{"all zero last", []uint{0, 0, 0}, 0, 3, 0, 2, 2},
+		{"above signed range", []uint{math.MaxUint, 0}, 0, math.MaxUint, 0, math.MaxUint - 1, 0},
+		{"high word zero", []uint{math.MaxUint, 0}, 0, math.MaxUint, 0, 0, 0},
+		{"two-word last ticket", []uint{math.MaxUint, 2}, 1, 1, 1, 0, 1},
+		{"two-word leading zero", []uint{0, math.MaxUint, 1}, 1, 0, 0, 0, 1},
+		{"two-word trailing zero", []uint{math.MaxUint, 0, 1}, 1, 0, 0, math.MaxUint, 2},
+		{"exact carry", []uint{math.MaxUint, 1}, 1, 0, 0, math.MaxUint, 1},
+		{"borrow across words", []uint{math.MaxUint, 2, 0}, 1, 1, 1, 0, 1},
+		{"multiple carries", []uint{math.MaxUint, math.MaxUint, math.MaxUint, 0}, 2, math.MaxUint - 2, 2, math.MaxUint - 3, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidates := make([]Ability, len(tc.weights))
+			for i, w := range tc.weights {
+				candidates[i] = Ability{ChannelId: i, Weight: w}
+			}
+			got := pickWeightedChannel(candidates, func(a Ability) uint { return a.Weight }, func(hi, lo uint) (uint, uint) {
+				require.Equal(t, tc.totalHi, hi)
+				require.Equal(t, tc.totalLo, lo)
+				return tc.drawHi, tc.drawLo
+			})
+			assert.Equal(t, tc.wantIndex, got.ChannelId)
+		})
+	}
+}
+
 func TestChannelPriorityDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -80,18 +122,22 @@ func TestChannelPriorityDatabaseMatrix(t *testing.T) {
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
 			sqlDB.SetMaxOpenConns(1)
-			previousDB, previousType := DB, common.MainDatabaseType()
+			previousDB, previousType, previousCache := DB, common.MainDatabaseType(), common.MemoryCacheEnabled
 			DB = db
 			common.SetMainDatabaseType(common.DatabaseType(dialect))
 			initCol()
 			t.Cleanup(func() {
-				require.NoError(t, db.Migrator().DropTable(&Ability{}, &Channel{}))
+				assert.NoError(t, db.Migrator().DropTable(&Ability{}, &Channel{}, &SystemTask{}))
 				DB = previousDB
 				common.SetMainDatabaseType(previousType)
 				initCol()
+				if common.MemoryCacheEnabled {
+					InitChannelCache()
+				}
+				common.MemoryCacheEnabled = previousCache
 				require.NoError(t, sqlDB.Close())
 			})
-			require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}))
+			require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &SystemTask{}))
 			var version string
 			query := "SELECT version()"
 			if dialect == "sqlite" {
@@ -204,6 +250,68 @@ func TestChannelPriorityDatabaseMatrix(t *testing.T) {
 			restored, err = ReorderChannelPriority(undo)
 			require.NoError(t, err)
 			assert.Equal(t, nullable.Items, restored.Items)
+			t.Run("weight", testChannelWeightRouting)
 		})
+	}
+}
+
+func testChannelWeightRouting(t *testing.T) {
+	high, low := int64(2), int64(1)
+	zero, positive, previous := uint(0), uint(math.MaxInt), uint(7)
+	tag, ws := "reset-weight", `{"responses_websocket_enabled":true}`
+	channels := []Channel{
+		{Name: "first", Priority: &high, Weight: &zero},
+		{Name: "weighted", Priority: &low, Weight: &positive},
+		{Name: "peer", Priority: &low, Weight: &previous, Tag: &tag, Setting: &ws},
+	}
+	for i := range channels {
+		ch := &channels[i]
+		ch.Group, ch.Models = "weighted", "qwen3-max"
+		ch.Type, ch.Status = constant.ChannelTypeOpenAI, common.ChannelStatusEnabled
+		require.NoError(t, DB.Create(ch).Error)
+		require.NoError(t, ch.AddAbilities(DB))
+	}
+	require.NoError(t, EditChannelByTag(tag, nil, nil, nil, nil, nil, &zero, nil, nil))
+	var peer Ability
+	require.NoError(t, DB.First(&peer, "channel_id = ?", channels[2].Id).Error)
+	require.Zero(t, peer.Weight)
+	var savedPeer Channel
+	require.NoError(t, DB.First(&savedPeer, channels[2].Id).Error)
+	require.NotNil(t, savedPeer.Weight)
+	require.Zero(t, *savedPeer.Weight)
+
+	previousCache := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = true
+	InitChannelCache()
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled = previousCache
+		if previousCache {
+			InitChannelCache()
+		}
+	})
+	for _, cached := range []bool{false, true} {
+		common.MemoryCacheEnabled = cached
+		if cached {
+			InitChannelCache()
+		}
+		for _, tc := range []struct {
+			retry   int
+			filters []dto.ChannelFilter
+			want    int
+		}{
+			{0, nil, channels[0].Id},
+			{1, nil, channels[1].Id},
+			{99, nil, channels[1].Id},
+			{0, []dto.ChannelFilter{{Kind: dto.FilterResponsesWebSocket}}, channels[2].Id},
+		} {
+			got, err := GetRandomSatisfiedChannel("weighted", "qwen3-max@thinking:on", tc.retry, tc.filters)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.Equal(t, tc.want, got.Id, "cache=%t retry=%d filters=%v", cached, tc.retry, tc.filters)
+		}
+		pinned, err := CacheGetChannel(channels[2].Id)
+		require.NoError(t, err)
+		require.NotNil(t, pinned)
+		assert.Equal(t, channels[2].Id, pinned.Id)
 	}
 }

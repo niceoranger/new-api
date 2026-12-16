@@ -21,7 +21,9 @@ import { ArrowRight, Blocks, type LucideIcon, ChartLine } from 'lucide-react'
 import { Trans, useTranslation } from 'react-i18next'
 
 import { AnimateInView } from '@/components/animate-in-view'
+import { useStatus } from '@/hooks/use-status'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { resolveApiAddresses } from '@/lib/url'
 import { cn } from '@/lib/utils'
 
 import { HOME_CONTAINER } from '../../constants'
@@ -75,6 +77,8 @@ const SERVICES: ServiceCard[] = [
 
 export function Services() {
   const { t } = useTranslation()
+  const { status } = useStatus()
+  const { publicApiBaseUrl } = resolveApiAddresses(status)
 
   return (
     <section id='services' className='scroll-mt-24 pt-10 md:pt-[43px]'>
@@ -164,7 +168,7 @@ export function Services() {
         </div>
 
         <div className='mt-3'>
-          <IntegrationCode />
+          <IntegrationCode baseUrl={publicApiBaseUrl} />
         </div>
       </div>
     </section>

@@ -2,6 +2,8 @@ package model
 
 import (
 	"errors"
+	"math/bits"
+	"math/rand/v2"
 	"sort"
 	"strings"
 	"sync"
@@ -160,28 +162,53 @@ func GetChannel(
 			return ability.Priority == nil && targetPriority == 0 || ability.Priority != nil && *ability.Priority == targetPriority
 		})
 	}
-	channel := Channel{}
-	if len(abilities) > 0 {
-		// Randomly choose one
-		weightSum := uint(0)
-		for _, ability_ := range abilities {
-			weightSum += ability_.Weight + 10
-		}
-		// Randomly choose one
-		weight := common.GetRandomInt(int(weightSum))
-		for _, ability_ := range abilities {
-			weight -= int(ability_.Weight) + 10
-			//log.Printf("weight: %d, ability weight: %d", weight, *ability_.Weight)
-			if weight <= 0 {
-				channel.Id = ability_.ChannelId
-				break
-			}
-		}
-	} else {
+	if len(abilities) == 0 {
 		return nil, nil
 	}
+	chosen := pickWeightedChannel(abilities, func(a Ability) uint { return a.Weight }, drawChannelWeight)
+	channel := Channel{Id: chosen.ChannelId}
 	err = DB.First(&channel, "id = ?", channel.Id).Error
 	return &channel, err
+}
+
+// pickWeightedChannel chooses from a non-empty priority tier. Two uint words
+// hold the exact sum even when every candidate has the maximum uint weight.
+func pickWeightedChannel[T any](candidates []T, weight func(T) uint, draw func(hi, lo uint) (uint, uint)) T {
+	var hi, lo, carry uint
+	for _, candidate := range candidates {
+		lo, carry = bits.Add(lo, weight(candidate), 0)
+		hi += carry
+	}
+	if hi == 0 && lo == 0 {
+		_, index := draw(0, uint(len(candidates)))
+		return candidates[index]
+	}
+
+	hi, lo = draw(hi, lo)
+	for _, candidate := range candidates[:len(candidates)-1] {
+		w := weight(candidate)
+		if hi == 0 && lo < w {
+			return candidate
+		}
+		var borrow uint
+		lo, borrow = bits.Sub(lo, w, 0)
+		hi -= borrow
+	}
+	return candidates[len(candidates)-1]
+}
+
+func drawChannelWeight(hi, lo uint) (uint, uint) {
+	if hi == 0 {
+		return 0, rand.UintN(lo)
+	}
+	// Draw uniformly over whole words, rejecting the unused part of the last
+	// word. The high word is always smaller than the number of candidates.
+	for {
+		h, l := rand.UintN(hi+1), rand.Uint()
+		if h < hi || l < lo {
+			return h, l
+		}
+	}
 }
 
 // filterAbilitiesByConstraints applies the same ChannelSatisfiesFilters
@@ -252,7 +279,7 @@ func (channel *Channel) AddAbilities(tx *gorm.DB) error {
 				ChannelId: channel.Id,
 				Enabled:   channel.Status == common.ChannelStatusEnabled,
 				Priority:  channel.Priority,
-				Weight:    uint(channel.GetWeight()),
+				Weight:    lo.FromPtr(channel.Weight),
 				Tag:       channel.Tag,
 			}
 			abilities = append(abilities, ability)
@@ -324,7 +351,7 @@ func (channel *Channel) UpdateAbilities(tx *gorm.DB) error {
 				ChannelId: channel.Id,
 				Enabled:   channel.Status == common.ChannelStatusEnabled,
 				Priority:  channel.Priority,
-				Weight:    uint(channel.GetWeight()),
+				Weight:    lo.FromPtr(channel.Weight),
 				Tag:       channel.Tag,
 			}
 			abilities = append(abilities, ability)
@@ -360,17 +387,18 @@ func UpdateAbilityStatusByTag(tag string, status bool) error {
 }
 
 func UpdateAbilityByTag(tag string, newTag *string, priority *int64, weight *uint) error {
-	ability := Ability{}
+	// Struct updates omit a zero weight, leaving database routing out of sync.
+	updates := map[string]any{}
 	if newTag != nil {
-		ability.Tag = newTag
+		updates["tag"] = *newTag
 	}
 	if priority != nil {
-		ability.Priority = priority
+		updates["priority"] = *priority
 	}
 	if weight != nil {
-		ability.Weight = *weight
+		updates["weight"] = *weight
 	}
-	return DB.Model(&Ability{}).Where("tag = ?", tag).Updates(ability).Error
+	return DB.Model(&Ability{}).Where("tag = ?", tag).Updates(updates).Error
 }
 
 var fixLock = sync.Mutex{}

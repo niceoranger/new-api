@@ -147,6 +147,12 @@ var RetryTimes = 0
 
 var IsMasterNode bool
 
+// IsDataNode runs the relay against a local SQLite snapshot and remote quota ledger.
+var IsDataNode bool
+
+// DataNodeReady reports whether the local snapshot is still fresh.
+var DataNodeReady func() bool
+
 const (
 	NodeNameSourceManual   = "manual"
 	NodeNameSourceHostname = "hostname"

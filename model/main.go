@@ -189,6 +189,9 @@ func InitDB() (err error) {
 		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
 		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
 
+		if common.IsDataNode {
+			return migrateDataNodeDB()
+		}
 		if !common.IsMasterNode {
 			// Only the master node migrates. A node that cannot read the deadline
 			// keeps rejecting legacy access tokens instead of refusing to start.
@@ -323,6 +326,8 @@ func migrateDB() error {
 		&Channel{},
 		&Token{},
 		&User{},
+		&DataNodeReservation{},
+		&DataNodeBillingEntry{},
 		&UserSession{},
 		&AuthFlow{},
 		&ExternalIdentityClaim{},
@@ -367,6 +372,11 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	if os.Getenv("LOG_SQL_DSN") == "" {
+		if err := DB.AutoMigrate(&DataNodeLogReceipt{}); err != nil {
+			return err
+		}
+	}
 	if err := migrateTopUpCurrency(); err != nil {
 		return err
 	}
@@ -404,7 +414,7 @@ func migrateLOGDB() error {
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return migrateClickHouseLogDB()
 	}
-	if err := LOG_DB.AutoMigrate(&Log{}); err != nil {
+	if err := LOG_DB.AutoMigrate(&Log{}, &DataNodeLogReceipt{}); err != nil {
 		return err
 	}
 	// The composite indexes are built in the background so a large existing

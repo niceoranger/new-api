@@ -134,17 +134,22 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	quota, clamp := calculateAudioQuota(quotaInfo)
 	noteQuotaClamp(relayInfo, clamp)
 
-	if session, ok := relayInfo.Billing.(*BillingSession); ok && session != nil {
-		// Reserve incrementally through BillingSession so PostWssConsumeQuota
-		// settles only the remaining delta instead of double-billing 200%.
-		targetQuota := session.GetPreConsumedQuota() + quota
-		if err := session.ReserveBeforeSubmit(targetQuota); err != nil {
+	// Reserve incrementally through the billing session so PostWssConsumeQuota
+	// settles only the remaining delta instead of double-billing 200%. This
+	// holds for local and control-plane sessions alike; a data node has no
+	// local balance to check, so it must not fall through to the legacy path.
+	if relayInfo.Billing != nil {
+		targetQuota := relayInfo.Billing.GetPreConsumedQuota() + quota
+		if err := relayInfo.Billing.ReserveBeforeSubmit(targetQuota); err != nil {
 			return 0, err
 		}
 		logger.LogInfo(ctx, common.LogText("realtime streaming consume quota success, quota: %d", quota))
 		return quota, nil
 	}
 
+	if RemoteBilling() {
+		return 0, errors.New("missing data node billing session")
+	}
 	userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
 	if err != nil {
 		return 0, err
@@ -246,7 +251,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logContent = append(logContent, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, modelName, relayInfo.FinalPreConsumedQuota))
-	} else {
+	} else if !RemoteBilling() {
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
@@ -385,7 +390,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logContent = append(logContent, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, billingModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
+	} else if !RemoteBilling() {
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
@@ -446,12 +451,25 @@ type postConsumeQuotaResult struct {
 	TokenApplied   bool
 }
 
+type fundingSettledError struct {
+	err error
+}
+
+func (e *fundingSettledError) Error() string { return e.err.Error() }
+func (e *fundingSettledError) Unwrap() error { return e.err }
+
 func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) error {
-	_, err := postConsumeQuotaWithResult(relayInfo, quota, preConsumedQuota, sendEmail)
+	result, err := postConsumeQuotaWithResult(relayInfo, quota, preConsumedQuota, sendEmail)
+	if err != nil && result.FundingApplied {
+		return &fundingSettledError{err: err}
+	}
 	return err
 }
 
 func postConsumeQuotaWithResult(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) (result postConsumeQuotaResult, err error) {
+	if RemoteBilling() {
+		return result, errors.New("local quota adjustment is unavailable on data nodes")
+	}
 
 	// 1) Consume from wallet quota OR subscription item
 	if relayInfo != nil && relayInfo.BillingSource == BillingSourceSubscription {
@@ -460,11 +478,12 @@ func postConsumeQuotaWithResult(relayInfo *relaycommon.RelayInfo, quota int, pre
 		}
 		delta := int64(quota)
 		if delta != 0 {
-			applied, err := settleSubscriptionQuotaDelta(relayInfo.SubscriptionId, relayInfo.UserId, delta)
+			settlement, err := settleSubscriptionQuotaDelta(relayInfo.SubscriptionId, relayInfo.UserId, delta)
 			if err != nil {
 				return result, err
 			}
-			relayInfo.SubscriptionPostDelta += applied
+			relayInfo.SubscriptionPostDelta += settlement.Applied
+			relayInfo.SubscriptionWalletDeducted += settlement.WalletDeducted
 		}
 	} else {
 		// Wallet

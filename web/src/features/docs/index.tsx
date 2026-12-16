@@ -25,6 +25,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { usePricingData } from '@/features/pricing/hooks'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
+import { resolveApiAddresses } from '@/lib/url'
 
 import { FaqPanel } from './components/faq-panel'
 import { GuidePanel } from './components/guide-panel'
@@ -55,11 +56,7 @@ export function Docs() {
 
   // Fall back to the first published model so samples are never empty
   const model = selectedModel || modelOptions[0] || MODEL_PLACEHOLDER
-  const base =
-    typeof status?.server_address === 'string' &&
-    status.server_address.trim() !== ''
-      ? status.server_address.trim().replace(/\/+$/, '')
-      : window.location.origin
+  const { baseUrl: base } = resolveApiAddresses(status)
 
   const guides = useMemo(
     () => buildGuides({ base, model, site: systemName, locale: lang }),

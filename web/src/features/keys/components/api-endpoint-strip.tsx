@@ -20,6 +20,7 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { useStatus } from '@/hooks/use-status'
+import { resolveApiAddresses } from '@/lib/url'
 
 /**
  * Always-visible endpoint strip above the key table, mirroring the reference
@@ -29,14 +30,10 @@ import { useStatus } from '@/hooks/use-status'
 export function ApiEndpointStrip() {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const configured =
-    typeof status?.server_address === 'string' &&
-    status.server_address.trim() !== ''
-      ? status.server_address.trim().replace(/\/+$/, '')
-      : window.location.origin
+  const { baseUrl } = resolveApiAddresses(status)
   const endpoints = [
-    { label: t('OpenAI Compatible'), url: `${configured}/v1` },
-    { label: t('Anthropic Compatible'), url: configured },
+    { label: t('OpenAI Compatible'), url: `${baseUrl}/v1` },
+    { label: t('Anthropic Compatible'), url: baseUrl },
   ]
 
   return (

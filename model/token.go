@@ -233,7 +233,7 @@ func ValidateUserToken(key string) (token *Token, err error) {
 			return token, ErrTokenInvalid
 		}
 		if token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp() {
-			if !common.RedisEnabled {
+			if !common.RedisEnabled && !common.IsDataNode {
 				token.Status = common.TokenStatusExpired
 				err := token.SelectUpdate()
 				if err != nil {
@@ -242,7 +242,9 @@ func ValidateUserToken(key string) (token *Token, err error) {
 			}
 			return token, ErrTokenInvalid
 		}
-		if !token.UnlimitedQuota && token.RemainQuota <= 0 {
+		// A data node keeps only a snapshot of token quota; the control plane's
+		// reserve is authoritative for the current balance.
+		if !common.IsDataNode && !token.UnlimitedQuota && token.RemainQuota <= 0 {
 			if !common.RedisEnabled {
 				token.Status = common.TokenStatusExhausted
 				err := token.SelectUpdate()
@@ -289,6 +291,18 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 			return token, nil
 		}
 		// Don't return error - fall through to DB
+	}
+	if common.IsDataNode {
+		lookup, lookupErr := dataNodeTokenLookup(key)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		token = &Token{}
+		if err = DB.Where(commonKeyCol+" = ?", lookup).First(token).Error; err != nil {
+			return nil, err
+		}
+		token.Key = key
+		return token, nil
 	}
 	token = &Token{}
 	if err = DB.Where(commonKeyCol+" = ?", key).First(token).Error; err != nil {

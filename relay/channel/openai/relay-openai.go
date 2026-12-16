@@ -120,26 +120,42 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var usage = &dto.Usage{}
 	var lastStreamData string
 	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
+	var lastStreamDataSent bool     // lastStreamData 是否已经发出；未发出时它仍可能作为末帧被过滤
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 
+	forwardStreamData := func(data string, sr *helper.StreamResult) {
+		if err := HandleStreamFormat(c, info, data, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+			common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+			sr.Error(err)
+		}
+	}
+
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
-				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
-				sr.Error(err)
+			if !lastStreamDataSent {
+				forwardStreamData(lastStreamData, sr)
+			}
+			if len(data) > 0 {
+				secondLastStreamData = lastStreamData
 			}
 		}
 		if len(data) > 0 {
-			if lastStreamData != "" {
-				secondLastStreamData = lastStreamData
-			}
-
 			lastStreamData = data
 			observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
 			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
 				logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
 				sr.Error(err)
+			}
+			// OpenAI 格式：帧到达即发给客户端，首字不再等下一帧（慢上游下一帧可能隔数秒）。
+			// 仅"客户端未请求 usage 且只带 usage 的帧"继续缓存：它若成为末帧会被下面的末帧过滤丢弃。
+			// Claude/Gemini 目标格式的末帧由 HandleFinalResponse 再次交给有状态转换器收尾，
+			// 提前发出会导致重复内容或转换报错，因此保持原来的缓存一帧逻辑。
+			if info.RelayFormat == types.RelayFormatOpenAI && !isUnrequestedUsageOnlyChunk(info, data) {
+				forwardStreamData(data, sr)
+				lastStreamDataSent = true
+			} else {
+				lastStreamDataSent = false
 			}
 		}
 	})
@@ -177,7 +193,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	if info.RelayFormat == types.RelayFormatOpenAI {
-		if shouldSendLastResp {
+		if shouldSendLastResp && !lastStreamDataSent {
 			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
 		}
 	}
@@ -196,6 +212,28 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
+}
+
+// isUnrequestedUsageOnlyChunk 判断一帧是否"客户端未请求 stream usage，且只带 usage
+// 不带正文/推理增量"。handleLastResponse 对这种末帧会直接丢弃，所以只有这种帧需要
+// 缓存到下一帧到达：不是末帧则照常转发，是末帧则交给流结束后的末帧过滤。
+func isUnrequestedUsageOnlyChunk(info *relaycommon.RelayInfo, data string) bool {
+	if info.ShouldIncludeUsage {
+		return false
+	}
+	var streamResponse dto.ChatCompletionsStreamResponse
+	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
+		return false
+	}
+	if !service.ValidUsage(streamResponse.Usage) {
+		return false
+	}
+	for _, choice := range streamResponse.Choices {
+		if choice.Delta.GetContentString() != "" || choice.Delta.GetReasoningContent() != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // observeStreamChoices collects billable function call names and records the

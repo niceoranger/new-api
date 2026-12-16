@@ -303,9 +303,15 @@ function KeysPage() {
   )
 }
 
-async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
+async function renderKeysPage(
+  status = 1,
+  overrides: Partial<ApiKey> = {},
+  siteStatus: Record<string, unknown> | null = {}
+) {
   let currentKey = { ...key, status, ...overrides }
+  const requestedUrls: string[] = []
   vi.mocked(api.get).mockImplementation(async (url) => {
+    requestedUrls.push(url)
     if (url.startsWith('/api/token/')) {
       return {
         data: { success: true, data: { items: [currentKey], total: 1 } },
@@ -324,7 +330,9 @@ async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  client.setQueryData(['status'], {})
+  if (siteStatus) {
+    client.setQueryData(['status'], siteStatus)
+  }
   clients.push(client)
   const root = createRootRoute()
   const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
@@ -418,6 +426,102 @@ it('keeps expired status when the server refuses reactivation', async () => {
   expect(screen.getByText('Expired')).toBeInTheDocument()
   expect(screen.queryByText('Enabled')).not.toBeInTheDocument()
   expect(post).not.toHaveBeenCalled()
+})
+
+it('exports the public API origin from the shared status, ignoring stale local storage and display routes', async () => {
+  const user = userEvent.setup()
+  localStorage.setItem(
+    'status',
+    JSON.stringify({ server_address: 'https://stale.example.com' })
+  )
+  const { post } = await renderKeysPage(
+    1,
+    {},
+    {
+      public_api_base_url: 'https://api.example.com/',
+      server_address: 'https://site.example.com',
+      api_info: [{ url: 'https://regional.example.com' }],
+    }
+  )
+  const copy = vi.spyOn(navigator.clipboard, 'writeText')
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  expect(post).not.toHaveBeenCalled()
+  await user.click(
+    screen.getByRole('menuitem', { name: 'Copy Connection Info' })
+  )
+  await waitFor(() => expect(copy).toHaveBeenCalledOnce())
+  expect(JSON.parse(await navigator.clipboard.readText())).toEqual({
+    _type: 'newapi_channel_conn',
+    key: 'sk-fake-key-for-test-only',
+    url: 'https://api.example.com',
+  })
+})
+
+it.each([
+  [
+    { server_address: 'http://192.168.10.8:8080/proxy/' },
+    'http://192.168.10.8:8080/proxy/',
+  ],
+  [
+    { server_address: 'https://site.example.com/gateway/' },
+    'https://site.example.com/gateway/',
+  ],
+  [{}, window.location.origin],
+])(
+  'preserves the existing connection info URL %s without a public API setting',
+  async (siteStatus, expected) => {
+    const user = userEvent.setup()
+    await renderKeysPage(1, {}, siteStatus)
+    const copy = vi.spyOn(navigator.clipboard, 'writeText')
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(
+      screen.getByRole('menuitem', { name: 'Copy Connection Info' })
+    )
+    await waitFor(() => expect(copy).toHaveBeenCalledOnce())
+    expect(JSON.parse(await navigator.clipboard.readText())).toMatchObject({
+      url: expected,
+    })
+  }
+)
+
+it('uses the legacy local cache when server status is unavailable', async () => {
+  const user = userEvent.setup()
+  localStorage.setItem(
+    'status',
+    JSON.stringify({ server_address: 'https://legacy.example.com/proxy/' })
+  )
+  await renderKeysPage(1, {}, null)
+  const copy = vi.spyOn(navigator.clipboard, 'writeText')
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(
+    screen.getByRole('menuitem', { name: 'Copy Connection Info' })
+  )
+  await waitFor(() => expect(copy).toHaveBeenCalledOnce())
+  expect(JSON.parse(await navigator.clipboard.readText())).toMatchObject({
+    url: 'https://legacy.example.com/proxy/',
+  })
+})
+
+it('rejects a malformed public API URL before requesting a key for export', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage(
+    1,
+    {},
+    {
+      public_api_base_url: 'https://api.example.com/%2e%2e/',
+      server_address: 'https://site.example.com',
+    }
+  )
+  const copy = vi.spyOn(navigator.clipboard, 'writeText')
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(
+    screen.getByRole('menuitem', { name: 'Copy Connection Info' })
+  )
+  expect(
+    await screen.findByText('URL must be a valid http(s) address')
+  ).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+  expect(copy).not.toHaveBeenCalled()
 })
 
 it.each([true, false])(

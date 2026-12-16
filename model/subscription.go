@@ -1,6 +1,7 @@
 package model
 
 import (
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,6 +15,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/cachex"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/samber/hot"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -1225,12 +1228,16 @@ func HasActiveUserSubscription(userId int) (bool, error) {
 // after the user's subscription quota is exhausted. A single active subscription that
 // disallows wallet overflow (allow_wallet_overflow = false) blocks the fallback.
 func UserActiveSubscriptionsAllowWalletOverflow(userId int) (bool, error) {
+	return userActiveSubscriptionsAllowWalletOverflowTx(DB, userId)
+}
+
+func userActiveSubscriptionsAllowWalletOverflowTx(tx *gorm.DB, userId int) (bool, error) {
 	if userId <= 0 {
 		return false, errors.New("invalid userId")
 	}
 	now := common.GetTimestamp()
 	var strictCount int64
-	if err := DB.Model(&UserSubscription{}).
+	if err := tx.Model(&UserSubscription{}).
 		Where("user_id = ? AND status = ? AND end_time > ? AND allow_wallet_overflow = ?",
 			userId, "active", now, false).
 		Count(&strictCount).Error; err != nil {
@@ -1876,48 +1883,193 @@ type SubscriptionSettleResult struct {
 	Applied             int64
 	Overflow            int64
 	AllowWalletOverflow bool
+	WalletDeducted      int // Only a committed wallet debit, which may be zero despite positive Overflow.
 }
 
-// SettleUserSubscriptionDelta applies a post-consumption settlement delta.
-// Unlike PostConsumeUserSubscriptionDelta (which rejects pre-submission overruns),
-// settlement caps AmountUsed at AmountTotal and returns the Overflow amount so
-// the subscription is immediately exhausted and callers can charge overflow to
-// the wallet when allowed.
+var (
+	// ErrSettlementRolledBack marks a transaction failure whose rollback was
+	// confirmed. Only errors in this class may be automatically retried.
+	ErrSettlementRolledBack = errors.New("subscription settlement rolled back")
+	// ErrSettlementOutcomeUncertain marks a failed Begin/Commit/Rollback where
+	// persisted state is unknown. It must never be replayed automatically.
+	ErrSettlementOutcomeUncertain = errors.New("subscription settlement outcome uncertain")
+)
+
+// IsRetryableSettlementError reports whether err is a confirmed rollback for
+// a recognized transient database failure.
+func IsRetryableSettlementError(err error) bool {
+	if err == nil || !errors.Is(err, ErrSettlementRolledBack) || errors.Is(err, ErrSettlementOutcomeUncertain) {
+		return false
+	}
+	var classified interface{ Retryable() bool }
+	if errors.As(err, &classified) {
+		return classified.Retryable()
+	}
+	var temporary interface{ Temporary() bool }
+	if errors.As(err, &temporary) && temporary.Temporary() {
+		return true
+	}
+	var timeout interface{ Timeout() bool }
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return true
+	}
+	if errors.Is(err, driver.ErrBadConn) {
+		return true
+	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) {
+		switch mysqlErr.Number {
+		case 1040, 1205, 1213:
+			return true
+		}
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "40001", "40P01":
+			return true
+		}
+	}
+	var sqliteErr interface{ Code() int }
+	if errors.As(err, &sqliteErr) {
+		switch sqliteErr.Code() & 0xff {
+		case 5, 6: // SQLITE_BUSY, SQLITE_LOCKED
+			return true
+		}
+	}
+	return false
+}
+
+// SettleUserSubscriptionDelta caps AmountUsed at AmountTotal and reports the
+// overflow without charging the wallet. Pre-submission reservations still use
+// PostConsumeUserSubscriptionDelta, which rejects overruns.
 func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (SubscriptionSettleResult, error) {
+	return settleUserSubscriptionDelta(userSubscriptionId, 0, delta, false)
+}
+
+// SettleUserSubscriptionDeltaWithWallet commits the subscription adjustment and
+// any permitted wallet overrun together so a failed debit can be retried safely.
+func SettleUserSubscriptionDeltaWithWallet(userSubscriptionId, userId int, delta int64) (SubscriptionSettleResult, error) {
+	return settleUserSubscriptionDelta(userSubscriptionId, userId, delta, true)
+}
+
+func settleUserSubscriptionDelta(userSubscriptionId, userId int, delta int64, chargeOverflow bool) (result SubscriptionSettleResult, err error) {
 	if userSubscriptionId <= 0 {
 		return SubscriptionSettleResult{}, errors.New("invalid userSubscriptionId")
 	}
 	if delta == 0 {
 		return SubscriptionSettleResult{}, nil
 	}
-	var result SubscriptionSettleResult
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	ownerId := userId
+	if ownerId <= 0 {
+		var owner UserSubscription
+		if err := DB.Select("user_id").Where("id = ?", userSubscriptionId).First(&owner).Error; err != nil {
+			return SubscriptionSettleResult{}, err
+		}
+		ownerId = owner.UserId
+	}
+
+	tx := DB.Begin()
+	if tx.Error != nil {
+		return SubscriptionSettleResult{}, tx.Error
+	}
+	commitAttempted := false
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if !commitAttempted && tx.Statement != nil && tx.Statement.ConnPool != nil {
+				_ = tx.Rollback().Error
+			}
+			panic(recovered)
+		}
+	}()
+
+	err = func(tx *gorm.DB) error {
+		var userRow User
+		userLockErr := lockForUpdate(tx).Unscoped().Select("id").Where("id = ?", ownerId).First(&userRow).Error
+		if userLockErr != nil && !errors.Is(userLockErr, gorm.ErrRecordNotFound) {
+			return userLockErr
+		}
 		var sub UserSubscription
-		if err := lockForUpdate(tx).
-			Where("id = ?", userSubscriptionId).
-			First(&sub).Error; err != nil {
+		if err := lockForUpdate(tx).Where("id = ?", userSubscriptionId).First(&sub).Error; err != nil {
 			return err
 		}
+		if userId > 0 && sub.UserId != userId {
+			return gorm.ErrRecordNotFound
+		}
+		if userId <= 0 && ownerId > 0 && sub.UserId != ownerId {
+			return fmt.Errorf("subscription owner changed: expected %d, got %d", ownerId, sub.UserId)
+		}
+		ownerId = sub.UserId
 		result.UserId = sub.UserId
 		result.AllowWalletOverflow = sub.AllowWalletOverflow
-		if delta < 0 {
+		switch {
+		case delta < 0:
 			newUsed := max(sub.AmountUsed+delta, 0)
 			result.Applied = newUsed - sub.AmountUsed
 			sub.AmountUsed = newUsed
-			return tx.Save(&sub).Error
-		}
-		if sub.AmountTotal > 0 && sub.AmountUsed+delta > sub.AmountTotal {
-			remaining := max(sub.AmountTotal-sub.AmountUsed, 0)
-			result.Applied = remaining
-			result.Overflow = delta - remaining
+		case sub.AmountTotal > 0 && sub.AmountUsed > sub.AmountTotal-delta:
+			result.Applied = max(sub.AmountTotal-sub.AmountUsed, 0)
+			result.Overflow = delta - result.Applied
 			sub.AmountUsed = sub.AmountTotal
-			return tx.Save(&sub).Error
+		default:
+			if sub.AmountUsed > math.MaxInt64-delta {
+				return errors.New("subscription usage overflow")
+			}
+			result.Applied = delta
+			sub.AmountUsed += delta
 		}
-		result.Applied = delta
-		sub.AmountUsed += delta
-		return tx.Save(&sub).Error
-	})
-	return result, err
+		if err := tx.Save(&sub).Error; err != nil {
+			return err
+		}
+		if !chargeOverflow || result.Overflow <= 0 || !sub.AllowWalletOverflow {
+			return nil
+		}
+		allowed, err := userActiveSubscriptionsAllowWalletOverflowTx(tx, sub.UserId)
+		if err != nil || !allowed {
+			return err
+		}
+
+		quota := common.QuotaFromDecimal(decimal.NewFromInt(result.Overflow))
+		if quota <= 0 {
+			return nil
+		}
+		// Usage has already occurred, so wallet balance may go into arrears.
+		// Batch-mode pending deltas stay in the batch store; only this debit
+		// is persisted here.
+		debit := tx.Model(&User{}).Where("id = ?", ownerId).Update("quota", gorm.Expr("quota - ?", quota))
+		if debit.Error != nil {
+			return fmt.Errorf("charge subscription overflow to wallet: %w", debit.Error)
+		}
+		if debit.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		result.WalletDeducted = quota
+		return nil
+	}(tx)
+	if err != nil {
+		rollbackErr := tx.Rollback().Error
+		if rollbackErr != nil {
+			return SubscriptionSettleResult{}, fmt.Errorf("%w: rollback failed: %v: %w", ErrSettlementOutcomeUncertain, rollbackErr, err)
+		}
+		return SubscriptionSettleResult{}, fmt.Errorf("%w: %w", ErrSettlementRolledBack, err)
+	}
+	commitAttempted = true
+	if err := tx.Commit().Error; err != nil {
+		return SubscriptionSettleResult{}, fmt.Errorf("%w: commit failed: %w", ErrSettlementOutcomeUncertain, err)
+	}
+	if result.WalletDeducted > 0 {
+		if common.BatchUpdateEnabled {
+			// Preserve pending batch deltas already reflected in Redis. Do not
+			// invalidate here: a rebuild from lagging DB would include neither
+			// the pending credits nor later batch deductions.
+			if err := cacheDecrUserQuota(result.UserId, int64(result.WalletDeducted)); err != nil {
+				common.SysLog(common.LogText("failed to sync subscription overrun to user quota cache: %s", err.Error()))
+			}
+		} else if err := invalidateUserCache(result.UserId); err != nil {
+			common.SysLog(common.LogText("failed to invalidate user quota cache after subscription overrun: %s", err.Error()))
+		}
+	}
+	return result, nil
 }
 
 // Update subscription used amount by delta (positive consume more, negative refund).

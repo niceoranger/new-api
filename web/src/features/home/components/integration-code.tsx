@@ -40,8 +40,9 @@ const PANEL_HASH = `#${PANEL_ID}`
  * button. Stays collapsed in the normal flow and expands itself whenever the
  * URL targets `#integration`, so in-page links can deep-link to the samples.
  */
-export function IntegrationCode() {
+export function IntegrationCode(props: { baseUrl?: string }) {
   const { t } = useTranslation()
+  const baseUrl = props.baseUrl || window.location.origin
   const [open, setOpen] = useState(false)
   const [exampleId, setExampleId] = useState<ExampleId>('python')
 
@@ -66,7 +67,7 @@ export function IntegrationCode() {
   const example =
     INTEGRATION_EXAMPLES.find((item) => item.id === exampleId) ??
     INTEGRATION_EXAMPLES[0]
-  const code = example.code(window.location.origin)
+  const code = example.code(baseUrl)
 
   return (
     <Accordion
@@ -121,7 +122,7 @@ export function IntegrationCode() {
                   className='outline-none'
                 >
                   <pre className='home-code-block'>
-                    <code>{item.code(window.location.origin)}</code>
+                    <code>{item.code(baseUrl)}</code>
                   </pre>
                 </TabsContent>
               ))}

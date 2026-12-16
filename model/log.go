@@ -374,6 +374,11 @@ type RecordConsumeLogParams struct {
 	Other            *LogOther         `json:"other"`
 }
 
+// RemoteConsumeLogSink receives a consume log built exactly as it would be
+// stored and reports whether it took it over. A data node sets it so the log
+// travels to the control plane with the settlement of its request.
+var RemoteConsumeLogSink func(c *gin.Context, log *Log) bool
+
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
 	// Request plugin report hooks read what the request settled, whether or
 	// not consume logs are kept.
@@ -421,6 +426,11 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		RequestId:         requestId,
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
+	}
+	// On a data node the control plane stores the log together with the
+	// settlement of the request; nothing is kept locally.
+	if RemoteConsumeLogSink != nil && RemoteConsumeLogSink(c, log) {
+		return
 	}
 	err := createLog(log)
 	if err != nil {

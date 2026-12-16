@@ -1,0 +1,590 @@
+package dataplane
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/nodebilling"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	gormlogger "gorm.io/gorm/logger"
+)
+
+var (
+	ErrExecutionNotFound = errors.New("data node execution not found")
+	ErrOutboxConflict    = errors.New("data node outbox event conflicts with existing state")
+	ErrLogTooLarge       = errors.New("data node consume log is too large to attach")
+	ErrStoreNodeMismatch = errors.New("data node store belongs to a different node")
+)
+
+// SettleGraceSeconds delays a settlement so the consume log can travel with
+// it. The settlement is durable from the moment it is enqueued; a log that
+// arrives later, or never, only means the charge is reported on its own.
+const SettleGraceSeconds = 2
+
+const (
+	ExecutionReservePending  = "reserve_pending"
+	ExecutionReserveRejected = "reserve_rejected"
+	ExecutionReserved        = "reserved"
+	ExecutionSettlePending   = "settle_pending"
+	ExecutionReleasePending  = "release_pending"
+	ExecutionSettled         = "settled"
+	ExecutionReleased        = "released"
+
+	OutboxPending = "pending"
+	OutboxAcked   = "acked"
+	OutboxDead    = "dead"
+
+	OutboxKindSettle  = "settle"
+	OutboxKindRelease = "release"
+)
+
+// DataNodeExecution owns its request ID for the lifetime of the store. Only
+// reserve_pending has a replay payload. A reserved execution may already have
+// reached upstream, including rows written before intents were introduced.
+type DataNodeExecution struct {
+	RequestID     string `gorm:"type:varchar(64);primaryKey"`
+	ReserveJSON   string `json:"-" gorm:"type:text;not null;default:''"`
+	ReservedQuota int64  `gorm:"type:bigint;not null"`
+	ActualQuota   *int64 `gorm:"type:bigint"`
+	State         string `gorm:"type:varchar(24);not null;index"`
+	CreatedAt     int64  `gorm:"type:bigint;not null"`
+	UpdatedAt     int64  `gorm:"type:bigint;not null"`
+}
+
+func (DataNodeExecution) TableName() string { return "data_node_executions" }
+
+// DataNodeOutboxEvent is a durable, retryable settlement or release command.
+// It is acknowledged only after the control plane confirms the same
+// (node_id, request_id) transition.
+type DataNodeOutboxEvent struct {
+	Id            int    `gorm:"primaryKey"`
+	RequestID     string `gorm:"type:varchar(64);not null;uniqueIndex:uniq_data_node_outbox_event,priority:1"`
+	Kind          string `gorm:"type:varchar(16);not null;uniqueIndex:uniq_data_node_outbox_event,priority:2"`
+	State         string `gorm:"type:varchar(16);not null;index"`
+	ActualQuota   int64  `gorm:"type:bigint;not null;default:0"`
+	ChannelID     int    `gorm:"not null;default:0"`
+	Reason        string `gorm:"type:varchar(128);not null;default:''"`
+	Attempts      int    `gorm:"not null;default:0"`
+	NextAttemptAt int64  `gorm:"type:bigint;not null;default:0;index"`
+	LastError     string `gorm:"type:varchar(255);not null;default:''"`
+	LogJSON       string `gorm:"type:text;not null;default:''"`
+	CreatedAt     int64  `gorm:"type:bigint;not null"`
+	UpdatedAt     int64  `gorm:"type:bigint;not null"`
+	AckedAt       int64  `gorm:"type:bigint;not null;default:0"`
+}
+
+func (DataNodeOutboxEvent) TableName() string { return "data_node_outbox_events" }
+
+type storeIdentity struct {
+	ID     int    `gorm:"primaryKey;autoIncrement:false"`
+	NodeID string `gorm:"type:varchar(64);not null"`
+}
+
+func (storeIdentity) TableName() string { return "data_node_store_identity" }
+
+type Store struct {
+	db       *gorm.DB
+	inFlight sync.Map // Request IDs owned by a synchronous reserve or a recovery pass.
+}
+
+// SQLite creates new journals with the main file's permissions. Restrict that
+// file before opening it and also protect any journals left by an older run.
+func prepareStoreFile(path string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return errors.New("data node store directory must not be writable by other users")
+	}
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		name := path + suffix
+		info, err := os.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			if suffix == "" {
+				file, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+				if err != nil {
+					return err
+				}
+				if err := file.Close(); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("data node store requires a regular file: %s", name)
+		}
+		if err := os.Chmod(name, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// OpenStore accepts a plain filesystem path, or :memory: for isolated tests.
+// A user-supplied SQLite URI could override the durability settings.
+func OpenStore(path string) (*Store, error) {
+	if strings.TrimSpace(path) == "" || path != strings.TrimSpace(path) ||
+		strings.HasPrefix(strings.ToLower(path), "file:") || strings.ContainsAny(path, "?#\x00") {
+		return nil, errors.New("data node store requires a plain filesystem path")
+	}
+	dsn := path
+	if path != ":memory:" {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		if err := prepareStoreFile(absolute); err != nil {
+			return nil, err
+		}
+		dsn = absolute + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	}
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})
+	if err != nil {
+		return nil, err
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
+	sqlDB.SetConnMaxLifetime(0)
+	sqlDB.SetConnMaxIdleTime(0)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return tx.AutoMigrate(&DataNodeExecution{}, &DataNodeOutboxEvent{}, &storeIdentity{})
+	}); err != nil {
+		_ = sqlDB.Close()
+		return nil, err
+	}
+	return &Store{db: db}, nil
+}
+
+// BindNode pins a new or legacy store to its first configured node. Never
+// overwrite this identity, even when the outbox currently appears empty.
+func (s *Store) BindNode(nodeID string) error {
+	if err := nodebilling.ValidateNodeID(nodeID); err != nil {
+		return err
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		identity := storeIdentity{ID: 1, NodeID: nodeID}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&identity).Error; err != nil {
+			return err
+		}
+		var existing storeIdentity
+		if err := tx.First(&existing, 1).Error; err != nil {
+			return err
+		}
+		if existing.NodeID != nodeID {
+			return ErrStoreNodeMismatch
+		}
+		return nil
+	})
+}
+
+func closeGormDB(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return err
+	}
+	return sqlDB.Close()
+}
+
+func (s *Store) Close() error {
+	if s == nil {
+		return nil
+	}
+	return closeGormDB(s.db)
+}
+
+// DB exposes the underlying handle for same-package persistence tests.
+func (s *Store) DB() *gorm.DB {
+	if s == nil {
+		return nil
+	}
+	return s.db
+}
+
+// beginReserve claims an ID exactly once, before any network call. The wire
+// request contains the request-bound proof, never the relay's API key.
+func (s *Store) beginReserve(req nodebilling.ReserveRequest, now int64) error {
+	if err := req.Validate(); err != nil {
+		return &InvalidRequestError{Err: err}
+	}
+	payload, err := common.Marshal(req)
+	if err != nil {
+		return err
+	}
+	execution := DataNodeExecution{
+		RequestID: req.RequestID, State: ExecutionReservePending, ReserveJSON: string(payload),
+		ReservedQuota: req.EstimatedQuota, CreatedAt: now, UpdatedAt: now,
+	}
+	result := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&execution)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrOutboxConflict
+	}
+	return nil
+}
+
+// finishReserve fences both the original caller and recovery on the same
+// pending intent. Recovery moves directly to release_pending in the transaction
+// that creates the release, without ever making the request dispatchable.
+func (s *Store) finishReserve(requestID, state string, now int64) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&DataNodeExecution{}).
+			Where("request_id = ? AND state = ?", requestID, ExecutionReservePending).
+			UpdateColumns(map[string]any{"state": state, "reserve_json": "", "updated_at": now})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrOutboxConflict
+		}
+		if state != ExecutionReleasePending {
+			return nil
+		}
+		return tx.Create(&DataNodeOutboxEvent{
+			RequestID: requestID, Kind: OutboxKindRelease, State: OutboxPending,
+			Reason: "reserve was never confirmed for dispatch", NextAttemptAt: now, CreatedAt: now, UpdatedAt: now,
+		}).Error
+	})
+}
+
+// UnresolvedReservations lists holds that need operator reconciliation. An
+// absent outcome cannot distinguish an interrupted dispatch from a completed
+// upstream request. Never infer a refund from the age of these records.
+func (s *Store) UnresolvedReservations() ([]DataNodeExecution, error) {
+	var executions []DataNodeExecution
+	event := s.db.Model(&DataNodeOutboxEvent{}).Select("1").Where("request_id = data_node_executions.request_id")
+	err := s.db.Where("state = ? AND NOT EXISTS (?)", ExecutionReserved, event).
+		Order("created_at, request_id").Find(&executions).Error
+	return executions, err
+}
+
+// RecordReserved durably records a successful quota hold before upstream
+// dispatch. Repeating the same record is idempotent.
+func (s *Store) RecordReserved(requestID string, reservedQuota int64, now int64) error {
+	if err := (nodebilling.ReleaseRequest{RequestID: requestID}).Validate(); err != nil {
+		return err
+	}
+	if err := nodebilling.ValidateQuota("reserved_quota", reservedQuota); err != nil {
+		return err
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var existing DataNodeExecution
+		err := tx.Where("request_id = ?", requestID).First(&existing).Error
+		if err == nil {
+			if existing.ReservedQuota == reservedQuota && existing.State == ExecutionReserved {
+				return nil
+			}
+			return ErrOutboxConflict
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		execution := DataNodeExecution{
+			RequestID: requestID, ReservedQuota: reservedQuota, State: ExecutionReserved,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		return tx.Create(&execution).Error
+	})
+}
+
+func (s *Store) EnqueueSettle(requestID string, actualQuota int64, now int64) error {
+	return s.EnqueueOutcome([]string{requestID}, &actualQuota, 0, "", now)
+}
+
+func (s *Store) EnqueueRelease(requestID, reason string, now int64) error {
+	return s.EnqueueOutcome([]string{requestID}, nil, 0, reason, now)
+}
+
+// EnqueueOutcome commits the primary charge and all supplementary releases
+// together. A nil charge releases the whole group. Only the charge waits for
+// the consume log, and an identical retry never resets an event's delivery.
+func (s *Store) EnqueueOutcome(requestIDs []string, actualQuota *int64, channelID int, reason string, now int64) error {
+	if len(requestIDs) == 0 || channelID < 0 {
+		return errors.New("invalid data node outcome")
+	}
+	seen := make(map[string]bool, len(requestIDs))
+	for i, id := range requestIDs {
+		if seen[id] {
+			return ErrOutboxConflict
+		}
+		seen[id] = true
+		if i == 0 && actualQuota != nil {
+			if err := (nodebilling.SettleRequest{RequestID: id, ActualQuota: *actualQuota, ChannelID: channelID}).Validate(); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := (nodebilling.ReleaseRequest{RequestID: id, Reason: reason}).Validate(); err != nil {
+			return err
+		}
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		for i, id := range requestIDs {
+			settle := i == 0 && actualQuota != nil
+			var actual *int64
+			if settle {
+				value := *actualQuota
+				actual = &value
+			}
+			eventReason := reason
+			if settle {
+				eventReason = ""
+			}
+			if err := enqueueOutcome(tx, id, settle, actual, channelID, eventReason, i > 0, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func enqueueOutcome(tx *gorm.DB, requestID string, settle bool, actual *int64, channelID int, reason string, allowRecoveredRelease bool, now int64) error {
+	var execution DataNodeExecution
+	if err := tx.Where("request_id = ?", requestID).Take(&execution).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrExecutionNotFound
+		}
+		return err
+	}
+	final := ExecutionReleased
+	kind := OutboxKindRelease
+	pending := ExecutionReleasePending
+	if settle {
+		final = ExecutionSettled
+		kind = OutboxKindSettle
+		pending = ExecutionSettlePending
+	}
+	eventChannel := 0
+	if settle {
+		eventChannel = channelID
+	}
+	var existing DataNodeOutboxEvent
+	err := tx.Where("request_id = ?", requestID).Take(&existing).Error
+	if err == nil {
+		if existing.Kind != kind {
+			return ErrOutboxConflict
+		}
+		if allowRecoveredRelease && kind == OutboxKindRelease &&
+			existing.Reason == "reserve was never confirmed for dispatch" &&
+			(execution.State == ExecutionReleasePending || execution.State == ExecutionReleased) {
+			return nil
+		}
+		if existing.ActualQuota != actualValue(actual) || existing.ChannelID != eventChannel || existing.Reason != reason {
+			return ErrOutboxConflict
+		}
+		if execution.State != pending && execution.State != final {
+			return ErrOutboxConflict
+		}
+		return nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if execution.State != ExecutionReserved {
+		return ErrOutboxConflict
+	}
+	if err := tx.Model(&execution).UpdateColumns(map[string]any{
+		"state": pending, "actual_quota": actual, "updated_at": now,
+	}).Error; err != nil {
+		return err
+	}
+	event := DataNodeOutboxEvent{
+		RequestID: requestID, Kind: kind, State: OutboxPending, ChannelID: eventChannel, Reason: reason,
+		NextAttemptAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	if settle {
+		event.ActualQuota = *actual
+		event.NextAttemptAt += SettleGraceSeconds
+	}
+	return tx.Create(&event).Error
+}
+
+func actualValue(actual *int64) int64 {
+	if actual == nil {
+		return 0
+	}
+	return *actual
+}
+
+// AttachLog stores the consume log on a settlement that is still pending and
+// makes it due immediately, so the charge and its log reach the control plane
+// together.
+func (s *Store) AttachLog(requestID string, log *nodebilling.ConsumeLog, now int64) error {
+	if err := log.Validate(); err != nil {
+		return err
+	}
+	payload, err := common.Marshal(log)
+	if err != nil {
+		return err
+	}
+	if len(payload) > nodebilling.MaxLogBytes {
+		return ErrLogTooLarge
+	}
+	var event DataNodeOutboxEvent
+	if err := s.db.Where("request_id = ? AND kind = ?", requestID, OutboxKindSettle).Take(&event).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrOutboxConflict
+		}
+		return err
+	}
+	if event.ChannelID > 0 && log != nil && log.ChannelId != event.ChannelID {
+		return ErrOutboxConflict
+	}
+	result := s.db.Model(&DataNodeOutboxEvent{}).
+		Where("request_id = ? AND kind = ? AND state = ?", requestID, OutboxKindSettle, OutboxPending).
+		Updates(map[string]any{"log_json": string(payload), "next_attempt_at": now, "updated_at": now})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrOutboxConflict
+	}
+	return nil
+}
+
+// PendingEvents returns due events in insertion order. The same pending event
+// is retried after a crash or a control-plane failure.
+func (s *Store) PendingEvents(now int64, limit int) ([]DataNodeOutboxEvent, error) {
+	if limit <= 0 {
+		limit = 32
+	}
+	var events []DataNodeOutboxEvent
+	err := s.db.Where("state = ? AND next_attempt_at <= ?", OutboxPending, now).
+		Order("id ASC").Limit(limit).Find(&events).Error
+	return events, err
+}
+
+// MarkAcked finalizes a pending event and its local execution state.
+func (s *Store) MarkAcked(eventID int, now int64) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var event DataNodeOutboxEvent
+		if err := tx.First(&event, eventID).Error; err != nil {
+			return err
+		}
+		if event.State == OutboxAcked {
+			return nil
+		}
+		if event.State != OutboxPending {
+			return ErrOutboxConflict
+		}
+		event.State = OutboxAcked
+		event.Attempts++
+		event.AckedAt = now
+		event.UpdatedAt = now
+		event.LastError = ""
+		if err := tx.Save(&event).Error; err != nil {
+			return err
+		}
+		state := ExecutionSettled
+		if event.Kind == OutboxKindRelease {
+			state = ExecutionReleased
+		}
+		return tx.Model(&DataNodeExecution{}).Where("request_id = ?", event.RequestID).
+			Updates(map[string]any{"state": state, "updated_at": now}).Error
+	})
+}
+
+// MarkRetry keeps an event pending and schedules the next attempt. It fails
+// when the event is no longer pending, so the caller does not count a
+// transition that did not happen.
+func (s *Store) MarkRetry(eventID int, reason string, nextAttemptAt, now int64) error {
+	if len(reason) > 255 {
+		reason = reason[:255]
+	}
+	result := s.db.Model(&DataNodeOutboxEvent{}).
+		Where("id = ? AND state = ?", eventID, OutboxPending).
+		Updates(map[string]any{
+			"attempts":        gorm.Expr("attempts + 1"),
+			"next_attempt_at": nextAttemptAt,
+			"last_error":      reason,
+			"updated_at":      now,
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrOutboxConflict
+	}
+	return nil
+}
+
+// MarkDead stops automatic retries for an event requiring operator action. It
+// fails when the event is no longer pending.
+func (s *Store) MarkDead(eventID int, reason string, now int64) error {
+	if len(reason) > 255 {
+		reason = reason[:255]
+	}
+	result := s.db.Model(&DataNodeOutboxEvent{}).
+		Where("id = ? AND state = ?", eventID, OutboxPending).
+		Updates(map[string]any{
+			"state":      OutboxDead,
+			"attempts":   gorm.Expr("attempts + 1"),
+			"last_error": reason,
+			"updated_at": now,
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrOutboxConflict
+	}
+	return nil
+}
+
+// RequeueDeadEvents returns dead-lettered events to the pending queue once
+// their cause has been handled. MarkDead leaves the execution record pending,
+// so an acknowledged retry still completes the original settlement or release.
+func (s *Store) RequeueDeadEvents(now int64) (int64, error) {
+	result := s.db.Model(&DataNodeOutboxEvent{}).
+		Where("state = ?", OutboxDead).
+		Updates(map[string]any{
+			"state":           OutboxPending,
+			"attempts":        0,
+			"next_attempt_at": now,
+			"updated_at":      now,
+		})
+	return result.RowsAffected, result.Error
+}
+
+// Events returns all outbox events ordered by insertion for reconciliation and tests.
+func (s *Store) Events() ([]DataNodeOutboxEvent, error) {
+	var events []DataNodeOutboxEvent
+	err := s.db.Order("id ASC").Find(&events).Error
+	return events, err
+}
+
+// Execution returns the local execution record for requestID.
+func (s *Store) Execution(requestID string) (*DataNodeExecution, error) {
+	var execution DataNodeExecution
+	if err := s.db.Where("request_id = ?", requestID).First(&execution).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrExecutionNotFound
+		}
+		return nil, err
+	}
+	return &execution, nil
+}

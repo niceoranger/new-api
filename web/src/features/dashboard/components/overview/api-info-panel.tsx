@@ -28,13 +28,26 @@ import {
   getDefaultPingStatus,
 } from '@/features/dashboard/lib/api-info'
 import type { PingStatusMap, ApiInfoItem } from '@/features/dashboard/types'
+import { getSafeApiAddress } from '@/lib/url'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
 import { ApiInfoItemComponent } from './api-info-item'
 
-export function ApiInfoPanel() {
+export function ApiInfoPanel(props: { defaultAddress?: string }) {
   const { t } = useTranslation()
-  const { items: list, loading } = useApiInfo()
+  const { items, loading } = useApiInfo()
+  const defaultUrl = getSafeApiAddress(props.defaultAddress)
+  const list =
+    items.length || !defaultUrl
+      ? items
+      : [
+          {
+            url: defaultUrl,
+            route: t('Default API address'),
+            description: '',
+            color: 'blue',
+          },
+        ]
   const [pingStatus, setPingStatus] = useState<PingStatusMap>({})
 
   const handleTest = useCallback(async (url: string) => {

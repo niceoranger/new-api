@@ -2,12 +2,16 @@ package model
 
 import (
 	"math"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -101,6 +105,102 @@ func TestTryReserveQuotaWithoutRedis(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, reserved)
 	assert.Equal(t, 55, getTokenFromDB(t, token.Id).RemainQuota)
+}
+
+func TestSynchronousReserveWithIndependentRedis(t *testing.T) {
+	mysqlDSN := os.Getenv("TEST_MYSQL_DSN")
+	postgresDSN := os.Getenv("TEST_POSTGRES_DSN")
+	for _, tc := range []struct {
+		dialect common.DatabaseType
+		dsn     string
+		driver  gorm.Dialector
+	}{
+		{common.DatabaseTypeSQLite, ":memory:", sqlite.Open(":memory:")},
+		{common.DatabaseTypeMySQL, mysqlDSN, mysql.Open(mysqlDSN)},
+		{common.DatabaseTypePostgreSQL, postgresDSN, postgres.New(postgres.Config{DSN: postgresDSN, PreferSimpleProtocol: true})},
+	} {
+		if tc.dsn == "" {
+			continue
+		}
+		t.Run(string(tc.dialect), func(t *testing.T) {
+			previousDB, previousType := DB, common.MainDatabaseType()
+			DB = commercialMatrixDatabase(t, tc.dialect, tc.dsn, tc.driver)
+			common.SetMainDatabaseType(tc.dialect)
+			initCol()
+			t.Cleanup(func() {
+				DB = previousDB
+				common.SetMainDatabaseType(previousType)
+				initCol()
+			})
+			require.NoError(t, DB.AutoMigrate(&User{}, &Token{}))
+			query := "SELECT version()"
+			if tc.dialect == common.DatabaseTypeSQLite {
+				query = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, DB.Raw(query).Scan(&version).Error)
+			t.Logf("database=%s version=%s", tc.dialect, version)
+
+			resetBatchUpdateTestState(t)
+			useUserCacheMiniRedis(t)
+			user := createReserveTestUser(t, 100)
+			token := createReserveTestToken(t, 100)
+			_, err := GetUserCache(user.Id)
+			require.NoError(t, err)
+			_, err = GetTokenByKey(token.Key, true)
+			require.NoError(t, err)
+
+			// The nested fixture restores this node's original 100/100 snapshot on exit.
+			t.Run("other_node", func(t *testing.T) {
+				useUserCacheMiniRedis(t)
+				reserved, err := TryReserveUserQuota(user.Id, 80)
+				require.NoError(t, err)
+				require.True(t, reserved)
+				reserved, err = TryReserveTokenQuota(token.Id, token.Key, 80, false)
+				require.NoError(t, err)
+				require.True(t, reserved)
+				cachedUser, err := cacheGetUserBase(user.Id)
+				require.NoError(t, err)
+				assert.Equal(t, 20, cachedUser.Quota)
+				cachedToken, err := cacheGetTokenByKey(token.Key)
+				require.NoError(t, err)
+				assert.Equal(t, 20, cachedToken.RemainQuota)
+				assert.Equal(t, 80, cachedToken.UsedQuota)
+			})
+
+			reserved, err := TryReserveUserQuota(user.Id, 80)
+			require.NoError(t, err)
+			assert.False(t, reserved)
+			// 数据库拒绝后，上游提示通过业务读取拿到真实余额，而不是本节点的过期快照。
+			quota, err := GetUserQuota(user.Id, false)
+			require.NoError(t, err)
+			assert.Equal(t, 20, quota)
+			assert.Equal(t, 20, getUserQuotaFromDB(t, user.Id))
+
+			reserved, err = TryReserveTokenQuota(token.Id, token.Key, 80, false)
+			require.NoError(t, err)
+			assert.False(t, reserved)
+			loaded, err := GetTokenByKey(token.Key, false)
+			require.NoError(t, err)
+			assert.Equal(t, 20, loaded.RemainQuota)
+			assert.Equal(t, 80, loaded.UsedQuota)
+			stored := getTokenFromDB(t, token.Id)
+			assert.Equal(t, 20, stored.RemainQuota)
+			assert.Equal(t, 80, stored.UsedQuota)
+
+			// 本节点恢复后按真实余额继续准入，只扣一次。
+			reserved, err = TryReserveUserQuota(user.Id, 15)
+			require.NoError(t, err)
+			assert.True(t, reserved)
+			assert.Equal(t, 5, getUserQuotaFromDB(t, user.Id))
+			reserved, err = TryReserveTokenQuota(token.Id, token.Key, 15, false)
+			require.NoError(t, err)
+			assert.True(t, reserved)
+			stored = getTokenFromDB(t, token.Id)
+			assert.Equal(t, 5, stored.RemainQuota)
+			assert.Equal(t, 95, stored.UsedQuota)
+		})
+	}
 }
 
 func TestRedisBatchReserveNeverFallsBackToStaleDatabaseBalance(t *testing.T) {

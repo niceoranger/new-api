@@ -21,6 +21,8 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
+
 import { CCSwitchDialog } from '../cc-switch-dialog'
 
 let queryClient: QueryClient
@@ -28,6 +30,10 @@ let queryClient: QueryClient
 beforeEach(() => {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  })
+  queryClient.setQueryData(STATUS_QUERY_KEY, {
+    public_api_base_url: 'https://api.example.com/',
+    server_address: 'https://site.example.com',
   })
 })
 
@@ -48,6 +54,66 @@ function renderDialog(models = ['gpt-5.4', 'claude-sonnet-4-6']) {
 }
 
 describe('CC Switch model selection', () => {
+  it.each([
+    ['Claude', 'https://api.example.com'],
+    ['Codex', 'https://api.example.com/v1'],
+    ['Gemini', 'https://api.example.com'],
+  ])(
+    'imports %s using the public API endpoint and the separate site homepage',
+    async (app, endpoint) => {
+      const user = userEvent.setup()
+      const open = vi.spyOn(window, 'open').mockReturnValue(null)
+      renderDialog()
+      await user.click(screen.getByRole('radio', { name: app }))
+      await user.click(screen.getByRole('combobox', { name: 'Primary Model' }))
+      await user.click(screen.getByRole('option', { name: 'gpt-5.4' }))
+      expect(open).not.toHaveBeenCalled()
+      await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
+      expect(open).toHaveBeenCalledOnce()
+      const target = new URL(String(open.mock.calls[0][0]))
+      expect(target.protocol).toBe('ccswitch:')
+      expect(target.host).toBe('v1')
+      expect(target.pathname).toBe('/import')
+      expect(target.searchParams.get('endpoint')).toBe(endpoint)
+      expect(target.searchParams.get('homepage')).toBe(
+        'https://site.example.com'
+      )
+    }
+  )
+
+  it('keeps a legacy local network site and its deployment prefix when no API domain is configured', async () => {
+    queryClient.setQueryData(STATUS_QUERY_KEY, {
+      server_address: 'http://192.168.0.4:8000/proxy/',
+    })
+    const user = userEvent.setup()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderDialog()
+    await user.click(screen.getByRole('radio', { name: 'Codex' }))
+    await user.click(screen.getByRole('combobox', { name: 'Primary Model' }))
+    await user.click(screen.getByRole('option', { name: 'gpt-5.4' }))
+    await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
+    expect(open).toHaveBeenCalledOnce()
+    const target = new URL(String(open.mock.calls[0][0]))
+    expect(target.searchParams.get('endpoint')).toBe(
+      'http://192.168.0.4:8000/proxy/v1'
+    )
+    expect(target.searchParams.get('homepage')).toBe(
+      'http://192.168.0.4:8000/proxy/'
+    )
+  })
+
+  it('does not open a client import for an unsafe API URL', async () => {
+    queryClient.setQueryData(STATUS_QUERY_KEY, {
+      public_api_base_url: 'https://user@api.example.com/',
+    })
+    const user = userEvent.setup()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderDialog()
+    await user.click(screen.getByRole('combobox', { name: 'Primary Model' }))
+    await user.click(screen.getByRole('option', { name: 'gpt-5.4' }))
+    await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
+    expect(open).not.toHaveBeenCalled()
+  })
   it.each(['Claude', 'Codex', 'Gemini'])(
     'opens %s models outside the clipping dialog and keeps the dialog open after selection',
     async (app) => {

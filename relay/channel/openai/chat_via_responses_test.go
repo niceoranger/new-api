@@ -1,15 +1,19 @@
 package openai
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -375,6 +379,383 @@ func TestConvertedStreamHandlersRecordUpstreamTerminal(t *testing.T) {
 			assert.Equal(t, tc.want, outcome.Response)
 		})
 	}
+}
+
+const oaiStreamChunkHead = `{"id":"chatcmpl_1","object":"chat.completion.chunk","created":1710000000,"model":"gpt-test","choices":[`
+
+const oaiStreamUsageChunk = `{"id":"chatcmpl_1","object":"chat.completion.chunk","created":1710000000,"model":"gpt-test","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`
+
+// gatedStreamBody hands the stream scanner one upstream SSE frame per token the
+// test sends on release. The handler cannot read further until the test allows
+// it, so the test decides exactly when each upstream frame arrives.
+type gatedStreamBody struct {
+	frames  []string
+	release chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+	pending string
+}
+
+func newGatedStreamBody(frames ...string) *gatedStreamBody {
+	return &gatedStreamBody{
+		frames:  frames,
+		release: make(chan struct{}, len(frames)),
+		closed:  make(chan struct{}),
+	}
+}
+
+func (b *gatedStreamBody) Read(p []byte) (int, error) {
+	if b.pending == "" {
+		select {
+		case <-b.closed:
+			return 0, io.EOF
+		default:
+		}
+		select {
+		case <-b.release:
+			if len(b.frames) == 0 {
+				return 0, io.EOF
+			}
+			b.pending = b.frames[0]
+			b.frames = b.frames[1:]
+		case <-b.closed:
+			return 0, io.EOF
+		}
+	}
+	n := copy(p, b.pending)
+	b.pending = b.pending[n:]
+	return n, nil
+}
+
+func (b *gatedStreamBody) Close() error {
+	b.once.Do(func() { close(b.closed) })
+	return nil
+}
+
+// notifyWriter reports every payload the handler writes so a test can wait for
+// one client frame to be flushed instead of sleeping.
+type notifyWriter struct {
+	gin.ResponseWriter
+	writes chan<- string
+}
+
+func (w *notifyWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.notify(string(p))
+	return n, err
+}
+
+func (w *notifyWriter) WriteString(s string) (int, error) {
+	n, err := io.WriteString(w.ResponseWriter, s)
+	w.notify(s)
+	return n, err
+}
+
+func (w *notifyWriter) notify(payload string) {
+	select {
+	case w.writes <- payload:
+	default:
+	}
+}
+
+// gatedChatStream runs OaiStreamHandler over a frame-gated upstream and
+// exposes what the client received.
+type gatedChatStream struct {
+	c        *gin.Context
+	recorder *httptest.ResponseRecorder
+	resp     *http.Response
+	info     *relaycommon.RelayInfo
+	body     *gatedStreamBody
+	writes   chan string
+	done     chan gatedChatStreamResult
+}
+
+type gatedChatStreamResult struct {
+	usage *dto.Usage
+	err   *types.NewAPIError
+}
+
+func newGatedChatStream(t *testing.T, includeUsage bool, frames ...string) *gatedChatStream {
+	t.Helper()
+	c, recorder, resp, info := newResponsesChatTestContext(t, "", true)
+	info.ShouldIncludeUsage = includeUsage
+	info.RelayMode = relayconstant.RelayModeChatCompletions
+	stream := &gatedChatStream{
+		c:        c,
+		recorder: recorder,
+		resp:     resp,
+		info:     info,
+		body:     newGatedStreamBody(frames...),
+		writes:   make(chan string, 64),
+		done:     make(chan gatedChatStreamResult, 1),
+	}
+	c.Writer = &notifyWriter{ResponseWriter: c.Writer, writes: stream.writes}
+	resp.Body = stream.body
+	return stream
+}
+
+func (s *gatedChatStream) start() {
+	go func() {
+		usage, err := OaiStreamHandler(s.c, s.info, s.resp)
+		s.done <- gatedChatStreamResult{usage: usage, err: err}
+	}()
+}
+
+func (s *gatedChatStream) wait(t *testing.T) gatedChatStreamResult {
+	t.Helper()
+	select {
+	case result := <-s.done:
+		return result
+	case <-time.After(10 * time.Second):
+		t.Fatal("OaiStreamHandler did not return")
+		return gatedChatStreamResult{}
+	}
+}
+
+func waitForClientWrite(t *testing.T, writes <-chan string, marker string) {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case payload := <-writes:
+			if strings.Contains(payload, marker) {
+				return
+			}
+		case <-timer.C:
+			t.Fatalf("client never received %q before the next upstream frame was released", marker)
+		}
+	}
+}
+
+func sseFrames(frames ...string) []string {
+	sse := make([]string, 0, len(frames)+1)
+	for _, frame := range frames {
+		sse = append(sse, "data: "+frame+"\n\n")
+	}
+	return append(sse, "data: [DONE]\n\n")
+}
+
+// TestOaiStreamHandlerForwardsChunksWithoutOneFrameLag reproduces the slow
+// upstream first-token delay: a chunk that carries output must reach the client
+// as soon as it arrives, not when the following chunk arrives. Only a
+// usage-only chunk the client did not ask for stays buffered, because the
+// end-of-stream filter may still drop it.
+func TestOaiStreamHandlerForwardsChunksWithoutOneFrameLag(t *testing.T) {
+	oldMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(oldMode) })
+
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	role := oaiStreamChunkHead + `{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}`
+	hello := oaiStreamChunkHead + `{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}`
+	toolCall := oaiStreamChunkHead + `{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"q\":"}}]},"finish_reason":null}]}`
+	finish := oaiStreamChunkHead + `{"index":0,"delta":{},"finish_reason":"stop"}]}`
+	emptyTail := `{"id":"chatcmpl_1","object":"chat.completion.chunk","created":1710000000,"model":"gpt-test","choices":[],"system_fingerprint":"fp_tail"}`
+
+	for _, tc := range []struct {
+		name         string
+		frames       []string
+		includeUsage bool
+		// immediate lists, per upstream frame, the text the client must have
+		// received before the next frame is released; "" marks a buffered frame.
+		immediate []string
+		forwarded []string
+	}{
+		{
+			name:         "usage requested forwards every chunk on arrival",
+			frames:       []string{role, hello, toolCall, finish, oaiStreamUsageChunk},
+			includeUsage: true,
+			immediate:    []string{`"role":"assistant"`, `"content":"Hello"`, `"name":"lookup"`, `"finish_reason":"stop"`, `"prompt_tokens":2`},
+			forwarded:    []string{role, hello, toolCall, finish, oaiStreamUsageChunk},
+		},
+		{
+			name:         "usage not requested drops the usage-only last chunk",
+			frames:       []string{role, hello, finish, oaiStreamUsageChunk},
+			includeUsage: false,
+			immediate:    []string{`"role":"assistant"`, `"content":"Hello"`, `"finish_reason":"stop"`, ""},
+			forwarded:    []string{role, hello, finish},
+		},
+		{
+			name:         "usage on the second-to-last chunk is still forwarded",
+			frames:       []string{hello, oaiStreamUsageChunk, emptyTail},
+			includeUsage: false,
+			immediate:    []string{`"content":"Hello"`, "", `fp_tail`},
+			forwarded:    []string{hello, oaiStreamUsageChunk, emptyTail},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := newGatedChatStream(t, tc.includeUsage, sseFrames(tc.frames...)...)
+			stream.start()
+			for _, marker := range tc.immediate {
+				stream.body.release <- struct{}{}
+				if marker != "" {
+					waitForClientWrite(t, stream.writes, marker)
+				}
+			}
+			stream.body.release <- struct{}{} // data: [DONE]
+			result := stream.wait(t)
+			require.Nil(t, result.err)
+			require.NotNil(t, result.usage)
+			assert.Equal(t, 2, result.usage.PromptTokens)
+			assert.Equal(t, 3, result.usage.CompletionTokens)
+			assert.Equal(t, 5, result.usage.TotalTokens)
+
+			var want strings.Builder
+			for _, frame := range tc.forwarded {
+				want.WriteString("data: " + frame + "\n\n")
+			}
+			want.WriteString("data: [DONE]\n\n")
+			assert.Equal(t, want.String(), stream.recorder.Body.String())
+		})
+	}
+}
+
+// TestOaiStreamHandlerThinkingToContentKeepsTagOrderWithImmediateForwarding
+// covers the stateful think-tag conversion: the opening tag, the closing tag
+// and the text deltas must still be emitted once and in order when every chunk
+// is forwarded on arrival.
+func TestOaiStreamHandlerThinkingToContentKeepsTagOrderWithImmediateForwarding(t *testing.T) {
+	oldMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(oldMode) })
+
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	reason1 := oaiStreamChunkHead + `{"index":0,"delta":{"reasoning_content":"plan"},"finish_reason":null}]}`
+	reason2 := oaiStreamChunkHead + `{"index":0,"delta":{"reasoning_content":" more"},"finish_reason":null}]}`
+	content := oaiStreamChunkHead + `{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}`
+	finish := oaiStreamChunkHead + `{"index":0,"delta":{},"finish_reason":"stop"}]}`
+
+	stream := newGatedChatStream(t, false, sseFrames(reason1, reason2, content, finish, oaiStreamUsageChunk)...)
+	stream.info.ChannelSetting.ThinkingToContent = true
+	stream.info.ThinkingContentInfo = relaycommon.ThinkingContentInfo{IsFirstThinkingContent: true}
+	stream.start()
+	for _, marker := range []string{`plan`, `" more"`, `"Hi"`, `"stop"`, ""} {
+		stream.body.release <- struct{}{}
+		if marker != "" {
+			waitForClientWrite(t, stream.writes, marker)
+		}
+	}
+	stream.body.release <- struct{}{} // data: [DONE]
+	result := stream.wait(t)
+	require.Nil(t, result.err)
+
+	// The re-marshalled deltas escape the tag brackets, so compare decoded content.
+	var deltas []string
+	doneEvents := 0
+	for frame := range strings.SplitSeq(stream.recorder.Body.String(), "\n\n") {
+		payload, ok := strings.CutPrefix(frame, "data: ")
+		if !ok {
+			continue
+		}
+		if payload == "[DONE]" {
+			doneEvents++
+			continue
+		}
+		var chunkResponse dto.ChatCompletionsStreamResponse
+		require.NoError(t, common.UnmarshalJsonStr(payload, &chunkResponse))
+		require.Len(t, chunkResponse.Choices, 1)
+		assert.Empty(t, chunkResponse.Choices[0].Delta.GetReasoningContent(), "reasoning must be converted to content")
+		deltas = append(deltas, chunkResponse.Choices[0].Delta.GetContentString())
+	}
+	assert.Equal(t, []string{"<think>\nplan", " more", "\n</think>\n", "Hi", ""}, deltas)
+	assert.Equal(t, 1, doneEvents)
+	assert.True(t, strings.HasSuffix(stream.recorder.Body.String(), "data: [DONE]\n\n"))
+}
+
+// TestOaiStreamHandlerWritesSingleChunkStreamOnce guards the end-of-stream
+// flush against re-sending a frame that was already forwarded on arrival, and
+// keeps dropping a usage-only frame the client did not ask for.
+func TestOaiStreamHandlerWritesSingleChunkStreamOnce(t *testing.T) {
+	oldMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(oldMode) })
+
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	single := `{"id":"chatcmpl_1","object":"chat.completion.chunk","created":1710000000,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`
+	for _, tc := range []struct {
+		name         string
+		frame        string
+		includeUsage bool
+		forwarded    bool
+	}{
+		{"content chunk with usage requested", single, true, true},
+		{"content chunk without usage request", single, false, true},
+		{"usage-only chunk without usage request", oaiStreamUsageChunk, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := newGatedChatStream(t, tc.includeUsage, sseFrames(tc.frame)...)
+			stream.start()
+			stream.body.release <- struct{}{}
+			stream.body.release <- struct{}{} // data: [DONE]
+			result := stream.wait(t)
+			require.Nil(t, result.err)
+			require.NotNil(t, result.usage)
+			assert.Equal(t, 2, result.usage.PromptTokens)
+			assert.Equal(t, 3, result.usage.CompletionTokens)
+
+			want := ""
+			if tc.forwarded {
+				want += "data: " + tc.frame + "\n\n"
+			}
+			want += "data: [DONE]\n\n"
+			assert.Equal(t, want, stream.recorder.Body.String())
+			if tc.forwarded {
+				assert.Equal(t, 1, stream.info.SendResponseCount)
+			} else {
+				assert.Equal(t, 0, stream.info.SendResponseCount)
+			}
+		})
+	}
+}
+
+// TestOaiStreamHandlerClientDisconnectAfterFirstChunkWritesNothingMore covers
+// a client that leaves right after the first chunk while the upstream is still
+// slow: the first chunk must not be written twice and no later chunk or
+// terminal event may follow it.
+func TestOaiStreamHandlerClientDisconnectAfterFirstChunkWritesNothingMore(t *testing.T) {
+	oldMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(oldMode) })
+
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	first := oaiStreamChunkHead + `{"index":0,"delta":{"content":"first"},"finish_reason":null}]}`
+	second := oaiStreamChunkHead + `{"index":0,"delta":{"content":"second"},"finish_reason":null}]}`
+	c, recorder, resp, info := newResponsesChatTestContext(t, "", true)
+	info.RelayMode = relayconstant.RelayModeChatCompletions
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	t.Cleanup(cancel)
+	c.Request = c.Request.WithContext(ctx)
+	c.Writer = &cancelAfterWriter{ResponseWriter: c.Writer, needle: `"content":"first"`, cancel: cancel}
+	body := newGatedStreamBody(sseFrames(first, second)...)
+	resp.Body = body
+	body.release <- struct{}{} // only the first frame ever leaves the upstream
+
+	usage, apiErr := OaiStreamHandler(c, info, resp)
+
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	require.NotNil(t, info.StreamStatus)
+	assert.Contains(t,
+		[]relaycommon.StreamEndReason{relaycommon.StreamEndReasonClientGone, relaycommon.StreamEndReasonHandlerStop},
+		info.StreamStatus.EndReason)
+	got := recorder.Body.String()
+	assert.Equal(t, 1, strings.Count(got, `"content":"first"`), "first chunk must be written exactly once")
+	assert.NotContains(t, got, "second")
+	assert.NotContains(t, got, "[DONE]")
+	assert.Equal(t, 1, info.SendResponseCount)
 }
 
 func requireOrderedSubstrings(t *testing.T, s string, parts ...string) {

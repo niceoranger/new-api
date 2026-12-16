@@ -22,8 +22,14 @@ import i18next from 'i18next'
 import { useState } from 'react'
 import { beforeAll, expect, test } from 'vitest'
 
+import {
+  createHomeTestClient,
+  renderWithRouter,
+} from '@/features/home/__tests__/test-environment'
 import enTranslations from '@/i18n/locales/en.json'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
+import { Docs } from '..'
 import { FaqPanel } from '../components/faq-panel'
 import { GuidePanel } from '../components/guide-panel'
 import { buildGuides, getFaqItems } from '../content'
@@ -61,6 +67,26 @@ function GuideHarness(props: { modelOptions?: string[] }) {
     />
   )
 }
+
+test('the public API root drives the docs header and Codex instructions independently of the site', async ({
+  onTestFinished,
+}) => {
+  const user = userEvent.setup()
+  const client = createHomeTestClient()
+  onTestFinished(() => client.clear())
+  client.setQueryData(STATUS_QUERY_KEY, {
+    server_address: 'https://console.example.com',
+    public_api_base_url: `${BASE}/`,
+  })
+  await renderWithRouter(<Docs />, { client })
+  expect(
+    screen.getByText(/Base URL: https:\/\/api\.example\.com$/i)
+  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: /Codex/ }))
+  expect(
+    screen.getAllByText(/base_url = "https:\/\/api\.example\.com\/v1"/).length
+  ).toBeGreaterThan(0)
+})
 
 test('the client chips switch the rendered guide and its code sample', async () => {
   const user = userEvent.setup()
@@ -131,9 +157,15 @@ test('FAQ search and category filters narrow the list and can end up empty', asy
   ).toBeVisible()
 
   // Chinese locales continue to receive the Chinese guides and FAQ copy
-  expect(getFaqItems('zhCN').some((item) => item.q.includes('提示余额不足'))).toBe(true)
   expect(
-    buildGuides({ base: BASE, model: 'demo-model', site: 'Acme', locale: 'zhCN' })[0]
-      ?.intro
+    getFaqItems('zhCN').some((item) => item.q.includes('提示余额不足'))
+  ).toBe(true)
+  expect(
+    buildGuides({
+      base: BASE,
+      model: 'demo-model',
+      site: 'Acme',
+      locale: 'zhCN',
+    })[0]?.intro
   ).toContain('本站原生支持')
 })

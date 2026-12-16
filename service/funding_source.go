@@ -6,7 +6,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/shopspring/decimal"
 )
 
 // ---------------------------------------------------------------------------
@@ -92,7 +91,7 @@ type SubscriptionFunding struct {
 	AmountUsedAfter int64
 	PlanId          int
 	PlanTitle       string
-	lastSettledSub  int64
+	lastSettlement  model.SubscriptionSettleResult
 }
 
 func (s *SubscriptionFunding) Source() string { return BillingSourceSubscription }
@@ -117,56 +116,36 @@ func (s *SubscriptionFunding) PreConsume(_ int) error {
 
 func (s *SubscriptionFunding) Settle(delta int) error {
 	if delta == 0 {
-		s.lastSettledSub = 0
+		s.lastSettlement = model.SubscriptionSettleResult{}
 		return nil
 	}
-	applied, err := settleSubscriptionQuotaDelta(s.subscriptionId, s.userId, int64(delta))
-	if err != nil {
-		return err
-	}
-	s.lastSettledSub = applied
-	return nil
+	var err error
+	s.lastSettlement, err = settleSubscriptionQuotaDelta(s.subscriptionId, s.userId, int64(delta))
+	return err
 }
 
-// settleSubscriptionQuotaDelta commits a post-consumption delta against a
-// subscription, capping at AmountTotal so an output-token overrun never rolls
-// back and leaves the subscription usable. Any positive overflow is charged to
-// the wallet when allowed by the user's active subscriptions, or logged as an
-// uncollected overrun shortfall when wallet overflow is disallowed.
-func settleSubscriptionQuotaDelta(subscriptionId int, userId int, delta int64) (int64, error) {
-	res, err := model.SettleUserSubscriptionDelta(subscriptionId, delta)
-	if err != nil {
-		return 0, err
-	}
-	if res.Overflow <= 0 {
-		return res.Applied, nil
-	}
-	uid := userId
-	if uid <= 0 {
-		uid = res.UserId
-	}
-	allowOverflow := res.AllowWalletOverflow
-	if allowOverflow && uid > 0 {
-		if userAllows, checkErr := model.UserActiveSubscriptionsAllowWalletOverflow(uid); checkErr == nil {
-			allowOverflow = userAllows
-		} else {
-			allowOverflow = false
-			common.SysError(common.LogText("failed to check wallet overflow policy during subscription settle: user_id=%d subscription_id=%d error=%s", uid, subscriptionId, checkErr.Error()))
-		}
-	}
-	if allowOverflow && uid > 0 {
-		overflowQuota := common.QuotaFromDecimal(decimal.NewFromInt(res.Overflow))
-		if overflowQuota > 0 {
-			if decrErr := model.DecreaseUserQuota(uid, overflowQuota, false); decrErr != nil {
-				common.SysError(common.LogText("failed to charge subscription overrun to wallet: user_id=%d subscription_id=%d overflow=%d error=%s", uid, subscriptionId, overflowQuota, decrErr.Error()))
-			} else {
-				common.SysLog(common.LogText("subscription overrun charged to wallet: user_id=%d subscription_id=%d applied=%d wallet_charged=%d", uid, subscriptionId, res.Applied, overflowQuota))
+func settleSubscriptionQuotaDelta(subscriptionId, userId int, delta int64) (model.SubscriptionSettleResult, error) {
+	const maxAttempts = 3
+	var lastErr error
+	for attempt := range maxAttempts {
+		res, err := model.SettleUserSubscriptionDeltaWithWallet(subscriptionId, userId, delta)
+		if err == nil {
+			if res.WalletDeducted > 0 {
+				common.SysLog(common.LogText("subscription overrun charged to wallet: user_id=%d subscription_id=%d applied=%d wallet_charged=%d", res.UserId, subscriptionId, res.Applied, res.WalletDeducted))
+			} else if res.Overflow > 0 {
+				common.SysError(common.LogText("subscription overrun capped without wallet overflow: user_id=%d subscription_id=%d applied=%d overflow=%d", res.UserId, subscriptionId, res.Applied, res.Overflow))
 			}
+			return res, nil
 		}
-	} else {
-		common.SysError(common.LogText("subscription overrun capped without wallet overflow: user_id=%d subscription_id=%d applied=%d overflow=%d", uid, subscriptionId, res.Applied, res.Overflow))
+		lastErr = err
+		if !model.IsRetryableSettlementError(err) {
+			return model.SubscriptionSettleResult{}, err
+		}
+		if attempt < maxAttempts-1 {
+			common.SysLog(common.LogText("retrying rolled-back subscription settlement: subscription_id=%d attempt=%d error=%s", subscriptionId, attempt+1, err.Error()))
+		}
 	}
-	return res.Applied, nil
+	return model.SubscriptionSettleResult{}, lastErr
 }
 
 func (s *SubscriptionFunding) Refund() error {
