@@ -36,6 +36,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ModelMonitor } from '..'
+import { PelicanPanel } from '../components/PelicanPanel'
 import type {
   PelicanRow,
   Snapshot,
@@ -169,6 +170,14 @@ function page() {
   return (
     <QueryClientProvider client={client}>
       <ModelMonitor />
+    </QueryClientProvider>
+  )
+}
+
+function checks() {
+  return (
+    <QueryClientProvider client={client}>
+      <PelicanPanel userId={1} isRoot={false} />
     </QueryClientProvider>
   )
 }
@@ -318,53 +327,58 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('keeps personal traffic below checks and isolates cached results when an ordinary admin takes over', async () => {
+it('shows only upstream checks and personal traffic on the monitor page, even for an admin', async () => {
   render(page())
-  const panel = await screen.findByRole('article', {
-    name: 'alpha · main · chat',
+  const upstreamPanel = await screen.findByRole('region', {
+    name: 'Upstream checks',
   })
   const table = await screen.findByRole('table')
   expect(table).toHaveTextContent('traffic-1')
   expect(table).toHaveTextContent('50%')
   expect(table).toHaveTextContent('1.2 s')
   expect(
-    panel.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING
+    upstreamPanel.compareDocumentPosition(table) &
+      Node.DOCUMENT_POSITION_FOLLOWING
   ).toBeTruthy()
-  expect(panel).toHaveTextContent('One lower score')
-  expect(panel).toHaveTextContent('2 / 6')
-  expect(panel).toHaveTextContent('4.5')
-  snapshot = { running: false, rows: [] }
+  expect(
+    screen.queryByRole('region', { name: 'Pelican checks' })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByRole('article')).not.toBeInTheDocument()
+  expect(vi.mocked(api.get).mock.calls.map(([url]) => url)).not.toContain(
+    '/api/pelican'
+  )
   act(() => signIn(2, ROLE.ADMIN))
   expect(screen.queryByText('traffic-1')).not.toBeInTheDocument()
-  expect(screen.queryByText('alpha')).not.toBeInTheDocument()
-  expect(await screen.findByText('No checks yet')).toBeVisible()
   expect(await screen.findByText('traffic-2')).toBeVisible()
+  expect(
+    screen.queryByRole('region', { name: 'Pelican checks' })
+  ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: 'Run now' })
   ).not.toBeInTheDocument()
-  expect(vi.mocked(api.get).mock.calls.map(([url]) => url)).not.toContain(
-    '/api/pelican/admin'
-  )
+  const requested = vi.mocked(api.get).mock.calls.map(([url]) => url)
+  expect(requested).not.toContain('/api/pelican')
+  expect(requested).not.toContain('/api/pelican/admin')
   expect(api.post).not.toHaveBeenCalled()
   expect(api.put).not.toHaveBeenCalled()
 })
 
-it('shows the failed request and retries without hiding personal traffic', async () => {
+it('shows failed checks and retries without calling the model', async () => {
   vi.mocked(api.get).mockImplementationOnce(async () => ({
     data: { success: false, message: 'Checks unavailable' },
   }))
-  render(page())
+  render(checks())
   expect(await screen.findByText('Checks unavailable')).toBeVisible()
-  expect(await screen.findByText('traffic-1')).toBeVisible()
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
   expect(await screen.findByText('alpha')).toBeVisible()
+  expect(api.post).not.toHaveBeenCalled()
 })
 
 it('polls after three seconds during a run and fifteen seconds once idle', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   snapshot = { running: true, rows: [] }
-  render(page())
-  await screen.findByText('traffic-1')
+  render(checks())
+  await screen.findAllByText('Running')
   snapshot = { running: false, rows: [row] }
   await act(() => vi.advanceTimersByTimeAsync(3000))
   await screen.findByText('Idle')
@@ -387,7 +401,7 @@ it('hides current scores for stale and failed results and retains a fresh score 
       checks: undefined,
     },
   ]
-  render(page())
+  render(checks())
   const [stale, failed, suspect] = await screen.findAllByRole('article')
   expect(stale).toHaveTextContent('Stale')
   expect(failed).toHaveTextContent('Task timed out')
@@ -414,7 +428,7 @@ it('compares the last good drawings only on demand and identifies the older one 
       art_at: checked - 60,
     },
   ]
-  render(page())
+  render(checks())
   const primary = await screen.findByRole('article', { name: /main/ })
   within(primary).getByRole('button', { name: 'Compare checks' }).focus()
   await user.keyboard('{Enter}')
@@ -464,7 +478,7 @@ it('compares the last good drawings only on demand and identifies the older one 
 
 it('retries a failed image fetch without running the model or losing the history', async () => {
   const user = userEvent.setup()
-  render(page())
+  render(checks())
   await user.click(
     await screen.findByRole('button', { name: 'Compare checks' })
   )
@@ -537,14 +551,12 @@ it('marks upstream results as possibly outdated when the server serves its last 
   expect(within(panel).queryByText('Up to date')).not.toBeInTheDocument()
 })
 
-it('shows an upstream failure apart from this site’s own checks and retries it', async () => {
+it('shows an upstream failure without hiding personal traffic and retries it', async () => {
   upstream = 'error'
   render(page())
   const panel = await screen.findByRole('region', { name: 'Upstream checks' })
   expect(await within(panel).findByText('Upstream unavailable')).toBeVisible()
-  expect(
-    await screen.findByRole('article', { name: 'alpha · main · chat' })
-  ).toBeVisible()
+  expect(await screen.findByText('traffic-1')).toBeVisible()
   upstream = upstreamSnapshot
   await userEvent.click(within(panel).getByRole('button', { name: 'Retry' }))
   expect(
@@ -837,9 +849,7 @@ it('shows a failed record page apart from the rest and retries it', async () => 
     await screen.findByRole('listitem', { name: 'relay-pro · Upstream checks' })
   )
   expect(await pro.findByText('Records unavailable')).toBeVisible()
-  expect(
-    await screen.findByRole('article', { name: 'alpha · main · chat' })
-  ).toBeVisible()
+  expect(await screen.findByText('traffic-1')).toBeVisible()
   recordsError = false
   await userEvent.click(pro.getByRole('button', { name: 'Retry' }))
   expect(await pro.findByTitle('up-sol · high')).toBeVisible()
@@ -921,7 +931,14 @@ it('reformats the latency and check time when the interface language changes', a
       languages.map((lang) => [lang, { translation: { Score: 'Score' } }])
     ),
   })
-  render(<I18nextProvider i18n={i18n}>{page()}</I18nextProvider>)
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <PelicanPanel userId={1} isRoot={false} />
+        <ModelMonitor />
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
   const card = await screen.findByRole('article')
   const relayCard = await loadedProGroup()
   for (const [index, locale] of [

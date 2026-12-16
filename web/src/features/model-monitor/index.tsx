@@ -27,11 +27,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { formatNumber, formatPercent } from '@/lib/format'
-import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { PelicanPanel } from './components/PelicanPanel'
 import { PelicanUpstreamPanel } from './components/PelicanUpstreamPanel'
 
 interface ModelHealth {
@@ -149,11 +147,6 @@ export function ModelMonitor() {
     <SectionPageLayout>
       <SectionPageLayout.Title>{t('Model Monitor')}</SectionPageLayout.Title>
       <SectionPageLayout.Content>
-        <PelicanPanel
-          key={user.id}
-          userId={user.id}
-          isRoot={user.role === ROLE.SUPER_ADMIN}
-        />
         <PelicanUpstreamPanel />
         <section className='mt-7 space-y-3'>
           <h2 className='flex items-center gap-2 font-semibold'>

@@ -32,7 +32,7 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { ModelMonitor } from '..'
+import { PelicanPanel } from '../components/PelicanPanel'
 import type { AdminState } from '../api'
 
 const auth = useAuthStore.getState().auth
@@ -51,7 +51,7 @@ let admin: AdminState
 function openMonitor() {
   render(
     <QueryClientProvider client={client}>
-      <ModelMonitor />
+      <PelicanPanel userId={11} isRoot />
     </QueryClientProvider>
   )
   return userEvent.setup()
