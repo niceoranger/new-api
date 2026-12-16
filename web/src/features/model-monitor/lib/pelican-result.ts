@@ -21,7 +21,7 @@ import type { TFunction } from 'i18next'
 import type { StatusVariant } from '@/components/status-badge'
 import { formatNumber } from '@/lib/format'
 
-import type { PelicanRow, Sample, UpstreamCheck, UpstreamMonitor } from '../api'
+import type { PelicanRow, Sample, UpstreamCheck } from '../api'
 
 export function targetKey(row: PelicanRow): string {
   return JSON.stringify([row.group, row.model, row.mode])
@@ -118,23 +118,4 @@ export function upstreamStatus(
     return { label: t('Differs from baseline'), variant: 'warning' }
   }
   return { label: t('Pending'), variant: 'neutral' }
-}
-
-// A group speaks for its weakest model, and only counts as healthy once every
-// model has been compared.
-export function upstreamMonitorStatus(
-  monitor: UpstreamMonitor,
-  t: TFunction
-): CheckStatus {
-  if (!monitor.enabled) return { label: t('Paused'), variant: 'neutral' }
-  const states = monitor.models.map((check) => upstreamStatus(check, t))
-  const alert = states.find(
-    (state) => state.variant === 'danger' || state.variant === 'warning'
-  )
-  if (alert) return alert
-  if (!states.length) {
-    return { label: t('No data available'), variant: 'neutral' }
-  }
-  const undecided = states.find((state) => state.variant !== 'success')
-  return undecided ?? states[0]
 }

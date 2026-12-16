@@ -25,7 +25,6 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -33,7 +32,6 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { useMediaQuery } from '@/hooks/use-media-query'
 
 import type { UpstreamMonitor } from '../api'
-import { upstreamMonitorStatus } from '../lib/pelican-result'
 import { PelicanUpstreamGallery } from './PelicanUpstreamGallery'
 
 export function PelicanUpstreamCard(props: { monitor: UpstreamMonitor }) {
@@ -109,13 +107,6 @@ export function PelicanUpstreamCard(props: { monitor: UpstreamMonitor }) {
                   {t('{{count}} records', { count: monitor.total })} ·{' '}
                   {monitor.mode}
                 </p>
-                <StatusBadge
-                  type='text'
-                  showDot
-                  copyable={false}
-                  className='text-xs'
-                  {...upstreamMonitorStatus(monitor, t)}
-                />
               </div>
               {filters}
               <div className='flex gap-1.5'>
