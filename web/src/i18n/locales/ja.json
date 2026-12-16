@@ -3699,6 +3699,7 @@
     "Instances run from top to bottom. Those for all requests run first, then those for the request's group, then those a channel adds.": "インスタンスは上から順に実行されます。すべてのリクエスト向けのものが先、次にリクエストのグループ向け、最後にチャネルが追加したものです。",
     "Insufficient balance": "残高が不足しています",
     "Insufficient permission to adjust this user": "このユーザーのクォータを調整する権限がありません",
+    "Insufficient quota, generation failed.": "クォータが不足しているため、生成に失敗しました。",
     "Integrations": "統合",
     "Integrity check failed": "整合性チェックに失敗しました",
     "Integrity hash": "整合性ハッシュ",

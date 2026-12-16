@@ -3699,6 +3699,7 @@
     "Instances run from top to bottom. Those for all requests run first, then those for the request's group, then those a channel adds.": "Instances run from top to bottom. Those for all requests run first, then those for the request's group, then those a channel adds.",
     "Insufficient balance": "Insufficient balance",
     "Insufficient permission to adjust this user": "Insufficient permission to adjust this user",
+    "Insufficient quota, generation failed.": "Insufficient quota, generation failed.",
     "Integrations": "Integrations",
     "Integrity check failed": "Integrity check failed",
     "Integrity hash": "Integrity hash",

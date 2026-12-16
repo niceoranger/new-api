@@ -3699,6 +3699,7 @@
     "Instances run from top to bottom. Those for all requests run first, then those for the request's group, then those a channel adds.": "Các phiên bản chạy từ trên xuống: trước là phiên bản cho mọi yêu cầu, sau đó là của nhóm yêu cầu, cuối cùng là phiên bản do kênh thêm.",
     "Insufficient balance": "Số dư không đủ",
     "Insufficient permission to adjust this user": "Không đủ quyền điều chỉnh hạn mức của người dùng này",
+    "Insufficient quota, generation failed.": "Không đủ hạn mức, tạo ảnh thất bại.",
     "Integrations": "Tích hợp",
     "Integrity check failed": "Kiểm tra tính toàn vẹn thất bại",
     "Integrity hash": "Mã băm toàn vẹn",

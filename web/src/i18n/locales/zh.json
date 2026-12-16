@@ -3699,6 +3699,7 @@
     "Instances run from top to bottom. Those for all requests run first, then those for the request's group, then those a channel adds.": "实例从上到下运行：先运行对所有请求生效的实例，再运行请求所在分组的实例，最后运行渠道添加的实例。",
     "Insufficient balance": "余额不足",
     "Insufficient permission to adjust this user": "无权调整该用户的额度",
+    "Insufficient quota, generation failed.": "额度不足，生成失败。",
     "Integrations": "集成",
     "Integrity check failed": "完整性校验失败",
     "Integrity hash": "完整性哈希",

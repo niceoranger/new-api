@@ -53,8 +53,11 @@ export function PelicanUpstreamTile(props: { check: UpstreamCheck }) {
           {...status}
         />
         {check.error && (
-          <p className='text-destructive text-xs wrap-anywhere'>
-            {check.error}
+          <p
+            className='text-destructive text-xs wrap-anywhere'
+            title={check.error}
+          >
+            {t('Insufficient quota, generation failed.')}
           </p>
         )}
         <p className='text-muted-foreground mt-auto flex w-full flex-wrap items-center justify-between gap-1 border-t pt-2 text-xs tabular-nums'>

@@ -3699,6 +3699,7 @@
     "Instances run from top to bottom. Those for all requests run first, then those for the request's group, then those a channel adds.": "Экземпляры выполняются сверху вниз: сначала для всех запросов, затем для группы запроса, затем добавленные каналом.",
     "Insufficient balance": "Недостаточно средств",
     "Insufficient permission to adjust this user": "Недостаточно прав для изменения квоты этого пользователя",
+    "Insufficient quota, generation failed.": "Недостаточно квоты, генерация не удалась.",
     "Integrations": "Интеграции",
     "Integrity check failed": "Проверка целостности не пройдена",
     "Integrity hash": "Хеш целостности",

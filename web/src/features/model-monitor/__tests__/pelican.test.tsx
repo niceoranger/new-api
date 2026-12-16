@@ -503,7 +503,10 @@ it('labels upstream results with their source and never shows a failed or change
   expect(pro).toHaveTextContent('relay-pro')
   expect(paused).toHaveTextContent('Paused')
   const failed = await latestUpstreamTile(pro, 'up-sol · high')
-  expect(failed.getByText('Upstream request rejected')).toBeVisible()
+  expect(
+    failed.getByText('Insufficient quota, generation failed.')
+  ).toBeVisible()
+  expect(failed.queryByText('Upstream request rejected')).not.toBeInTheDocument()
   expect(pro).toHaveTextContent('Matches baseline')
   expect(pro).toHaveTextContent('Upstream check failed')
   expect(pro).toHaveTextContent('Differs from baseline')
