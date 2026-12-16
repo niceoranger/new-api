@@ -768,6 +768,7 @@
     "At least one model regex pattern is required": "至少需要一个模型正则匹配模式",
     "At least one valid key source is required": "至少需要一个有效的密钥来源",
     "At most {{value}}": "最大 {{value}}",
+    "At scheduled times, each account in turn uses the same prompt to generate an animation of a pelican riding a bicycle.": "按计划定时用同一句提示词逐号生成鹈鹕骑行动画",
     "Attach": "附加",
     "Attached image": "附带的图片",
     "Attachments": "附件",

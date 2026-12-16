@@ -768,6 +768,7 @@
     "At least one model regex pattern is required": "Cần ít nhất một mẫu regex mô hình",
     "At least one valid key source is required": "Cần ít nhất một nguồn khóa hợp lệ",
     "At most {{value}}": "Tối đa {{value}}",
+    "At scheduled times, each account in turn uses the same prompt to generate an animation of a pelican riding a bicycle.": "Theo lịch, từng tài khoản lần lượt dùng cùng một câu lệnh để tạo hoạt ảnh bồ nông đạp xe.",
     "Attach": "Đính kèm",
     "Attached image": "Ảnh đính kèm",
     "Attachments": "Tệp đính kèm",

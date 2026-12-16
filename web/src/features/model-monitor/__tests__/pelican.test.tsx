@@ -31,6 +31,8 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import en from '@/i18n/locales/en.json'
+import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -537,6 +539,35 @@ it('labels upstream results with their source and never shows a failed or change
   expect(link).toHaveAttribute('href', 'https://www.jiji.cc/extension/pelican')
   expect(link).toHaveAttribute('target', '_blank')
   expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'))
+})
+
+it('shows the larger Pelican test heading and the description below it in the selected language', async () => {
+  upstream = { ...upstreamSnapshot, monitors: [] }
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: { en, zhCN: zh } })
+  render(<I18nextProvider i18n={i18n}>{page()}</I18nextProvider>)
+
+  const panel = within(screen.getByRole('region', { name: 'Pelican test' }))
+  await panel.findByText('No Pelican test results yet')
+  const english =
+    'At scheduled times, each account in turn uses the same prompt to generate an animation of a pelican riding a bicycle.'
+  expect(
+    panel.getByRole('heading', { level: 2, name: 'Pelican test' })
+  ).toBeVisible()
+  expect(panel.getByText(english)).toBeVisible()
+
+  await act(async () => {
+    await i18n.changeLanguage('zhCN')
+  })
+  const heading = panel.getByRole('heading', { level: 2, name: '鹈鹕测试' })
+  const description = panel.getByText(
+    '按计划定时用同一句提示词逐号生成鹈鹕骑行动画'
+  )
+  expect(heading).toBeVisible()
+  expect(heading).toHaveClass('text-lg')
+  expect(description).toBeVisible()
+  expect(description).toAppearAfter(heading)
+  expect(panel.queryByText(english)).not.toBeInTheDocument()
 })
 
 it('shows the Pelican test empty state when there are no monitors', async () => {

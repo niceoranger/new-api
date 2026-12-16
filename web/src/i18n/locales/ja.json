@@ -768,6 +768,7 @@
     "At least one model regex pattern is required": "少なくとも1つのモデル正規表現パターンが必要です",
     "At least one valid key source is required": "少なくとも1つの有効なキーソースが必要です",
     "At most {{value}}": "最大 {{value}}",
+    "At scheduled times, each account in turn uses the same prompt to generate an animation of a pelican riding a bicycle.": "設定した時刻に、各アカウントで順番に同じプロンプトを使い、ペリカンが自転車に乗るアニメーションを生成します。",
     "Attach": "添付",
     "Attached image": "添付画像",
     "Attachments": "添付ファイル",

@@ -49,7 +49,7 @@ export function PelicanUpstreamPanel() {
     >
       <header className='flex flex-wrap items-center justify-between gap-3'>
         <div className='flex flex-wrap items-center gap-2'>
-          <h2 className='flex items-center gap-2 font-semibold'>
+          <h2 className='flex items-center gap-2 text-lg font-semibold'>
             <Satellite className='size-4' aria-hidden='true' />
             {t('Pelican test')}
           </h2>
@@ -69,6 +69,11 @@ export function PelicanUpstreamPanel() {
           </p>
         )}
       </header>
+      <p className='text-muted-foreground text-sm'>
+        {t(
+          'At scheduled times, each account in turn uses the same prompt to generate an animation of a pelican riding a bicycle.'
+        )}
+      </p>
       {query.isPending && <LoadingState className='min-h-32' />}
       {query.isError && (
         <ErrorState
