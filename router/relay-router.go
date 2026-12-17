@@ -77,7 +77,7 @@ func SetRelayRouter(router *gin.Engine) {
 	relayV1Router.Use(middleware.RouteTag("relay"))
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
 	relayV1Router.Use(middleware.TokenAuth())
-	{
+	if !common.IsDataNode {
 		// Responses WebSocket route. Channel selection happens after the first
 		// response.create event; each event runs the ordinary request limiter.
 		relayV1Router.GET("/responses", controller.ResponsesWebSocket)
@@ -184,15 +184,17 @@ func SetRelayRouter(router *gin.Engine) {
 		httpRouter.DELETE("/models/:model", controller.RelayNotImplemented)
 	}
 
-	relayMjRouter := router.Group("/mj")
-	relayMjRouter.Use(middleware.RouteTag("relay"))
-	relayMjRouter.Use(middleware.SystemPerformanceCheck())
-	registerMjRouterGroup(relayMjRouter)
+	if !common.IsDataNode {
+		relayMjRouter := router.Group("/mj")
+		relayMjRouter.Use(middleware.RouteTag("relay"))
+		relayMjRouter.Use(middleware.SystemPerformanceCheck())
+		registerMjRouterGroup(relayMjRouter)
 
-	relayMjModeRouter := router.Group("/:mode/mj")
-	relayMjModeRouter.Use(middleware.RouteTag("relay"))
-	relayMjModeRouter.Use(middleware.SystemPerformanceCheck())
-	registerMjRouterGroup(relayMjModeRouter)
+		relayMjModeRouter := router.Group("/:mode/mj")
+		relayMjModeRouter.Use(middleware.RouteTag("relay"))
+		relayMjModeRouter.Use(middleware.SystemPerformanceCheck())
+		registerMjRouterGroup(relayMjModeRouter)
+	}
 	//relayMjRouter.Use()
 
 	relayGeminiRouter := router.Group("/v1beta")

@@ -110,6 +110,7 @@ func InitEnv() {
 			log.Fatal(LogText("NODE_ROLE=data requires SESSION_SECRET, DATA_NODE_CONTROL_URL, DATA_NODE_ID, DATA_NODE_SECRET, DATA_NODE_STORE_PATH and DATA_NODE_SNAPSHOT_PATH"))
 		}
 		MemoryCacheEnabled = true
+		RedisEnabled = false
 		IsMasterNode = false
 	} else {
 		if os.Getenv("NODE_ROLE") != "" && os.Getenv("NODE_ROLE") != "standalone" {

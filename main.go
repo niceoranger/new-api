@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/controlplane"
+	"github.com/QuantumNous/new-api/dataplane"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
@@ -53,6 +54,9 @@ var indexPage []byte
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "plugin" {
 		os.Exit(jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "data-node-admin" {
+		os.Exit(dataplane.RunAdminCLI(os.Args[2:], os.Stdout))
 	}
 	startTime := time.Now()
 	kitutil.SetLogging(common.SysLog, func(message string) {

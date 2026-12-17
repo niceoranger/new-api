@@ -46,7 +46,7 @@ func runDataNode() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	initialCtx, initialCancel := context.WithTimeout(ctx, 30*time.Second)
-	_, err = nodeRuntime.Sync(initialCtx)
+	_, err = nodeRuntime.InitialSync(initialCtx)
 	initialCancel()
 	if err != nil {
 		common.FatalLog(common.LogText("failed to load data node snapshot: %s", err.Error()))
@@ -57,6 +57,7 @@ func runDataNode() {
 		return
 	}
 	service.EnableRemoteBilling(nodeRuntime.Runtime.Ledger, nodeRuntime.PriceVersion)
+	service.SetRemoteSnapshotStaleNotifier(nodeRuntime.RequestSnapshotRefresh)
 	defer service.DisableRemoteBilling()
 	common.DataNodeReady = nodeRuntime.SnapshotFresh
 	go nodeRuntime.Run(ctx)

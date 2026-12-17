@@ -9,10 +9,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/nodebilling"
 	"github.com/QuantumNous/new-api/service"
@@ -133,6 +135,13 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request, nodeID string,
 	if !userInScope(h.scopeFor(nodeID), req.UserID) {
 		writeError(w, http.StatusForbidden, nodebilling.CodeAccountUnavailable, "account is unavailable")
 		return
+	}
+	if h.scopeFor(nodeID) != nil {
+		current := nodebilling.PriceVersion(model.DataNodeOptions(), constant.CountToken)
+		if req.PriceVersion != current {
+			writeError(w, http.StatusConflict, nodebilling.CodeSnapshotStale, "pricing snapshot is stale")
+			return
+		}
 	}
 	reservation, err := model.ReserveDataNodeQuota(nodeID, req, validateReservePrincipal(req))
 	if err != nil {
@@ -277,6 +286,51 @@ func writeJSON(w http.ResponseWriter, status int, response nodebilling.Response)
 type Server struct {
 	httpServer *http.Server
 	listener   net.Listener
+	cancel     context.CancelFunc
+}
+
+const (
+	defaultReservationTTLSeconds = 21600
+	reservationSweepInterval     = 5 * time.Minute
+	reservationSweepBatch        = 200
+)
+
+func reservationTTLFromEnv() (int64, error) {
+	raw := strings.TrimSpace(os.Getenv("DATA_NODE_RESERVATION_TTL_SECONDS"))
+	if raw == "" {
+		return defaultReservationTTLSeconds, nil
+	}
+	ttl, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || ttl < 300 || ttl > 7*24*3600 {
+		return 0, errors.New("DATA_NODE_RESERVATION_TTL_SECONDS must be between 300 and 604800")
+	}
+	return ttl, nil
+}
+
+func runReservationSweeper(ctx context.Context, ttl int64) {
+	sweep := func() {
+		if model.DB == nil {
+			return
+		}
+		released, err := model.SweepExpiredDataNodeReservations(time.Now().Unix(), ttl, reservationSweepBatch)
+		if released > 0 {
+			common.SysLog(common.LogText("released %d expired data node reservations", released))
+		}
+		if err != nil {
+			common.SysError(common.LogText("data node expired reservation sweep failed: %v", err))
+		}
+	}
+	sweep()
+	ticker := time.NewTicker(reservationSweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			sweep()
+		}
+	}
 }
 
 // StartFromEnv starts the internal control API only when
@@ -308,6 +362,10 @@ func StartFromEnv() (*Server, error) {
 	}
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return nil, errors.New("ClickHouse log storage is not supported with the data node control API")
+	}
+	reservationTTL, err := reservationTTLFromEnv()
+	if err != nil {
+		return nil, err
 	}
 	rawSecrets := strings.TrimSpace(os.Getenv("DATA_NODE_SECRETS"))
 	if rawSecrets == "" {
@@ -344,6 +402,9 @@ func StartFromEnv() (*Server, error) {
 			MaxHeaderBytes:    16 << 10,
 		},
 	}
+	sweepCtx, cancel := context.WithCancel(context.Background())
+	server.cancel = cancel
+	go runReservationSweeper(sweepCtx, reservationTTL)
 	go func() {
 		if err := server.httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			common.SysError(common.LogText("data node control server stopped unexpectedly: %v", err))
@@ -363,6 +424,9 @@ func (s *Server) Addr() string {
 func (s *Server) Shutdown(ctx context.Context) error {
 	if s == nil || s.httpServer == nil {
 		return nil
+	}
+	if s.cancel != nil {
+		s.cancel()
 	}
 	return s.httpServer.Shutdown(ctx)
 }

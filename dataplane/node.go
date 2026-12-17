@@ -19,6 +19,7 @@ type NodeRuntime struct {
 	apply    func(*nodebilling.Snapshot) error
 	now      func() time.Time
 	interval time.Duration
+	refresh  chan struct{}
 }
 
 // StartNodeFromEnv builds the data-node runtime and opens its local snapshot
@@ -48,19 +49,31 @@ func StartNodeFromEnv(apply func(*nodebilling.Snapshot) error) (*NodeRuntime, er
 		}
 		interval = time.Duration(seconds) * time.Second
 	}
-	return &NodeRuntime{Runtime: runtime, cache: cache, apply: apply, now: time.Now, interval: interval}, nil
+	return &NodeRuntime{Runtime: runtime, cache: cache, apply: apply, now: time.Now, interval: interval, refresh: make(chan struct{}, 1)}, nil
 }
 
 // Sync refreshes the snapshot at most once. A full snapshot is applied to the
 // local replica before the cache records its fingerprint; a not-modified reply
 // only extends the existing cache entry's validity.
 func (n *NodeRuntime) Sync(ctx context.Context) (bool, error) {
+	return n.sync(ctx, false)
+}
+
+// InitialSync always pulls and applies a full snapshot at process start, so a
+// persisted snapshot cache can never mask a missing or replaced local replica.
+func (n *NodeRuntime) InitialSync(ctx context.Context) (bool, error) {
+	return n.sync(ctx, true)
+}
+
+func (n *NodeRuntime) sync(ctx context.Context, forceFull bool) (bool, error) {
 	if n == nil || n.Runtime == nil || n.cache == nil {
 		return false, errors.New("data node runtime is not initialized")
 	}
 	fingerprint := ""
-	if _, fp, err := n.cache.Current(n.now()); err == nil {
-		fingerprint = fp
+	if !forceFull {
+		if _, fp, err := n.cache.Current(n.now()); err == nil {
+			fingerprint = fp
+		}
 	}
 	nonce := nodebilling.NewRequestID()
 	snapshot, fingerprint, err := n.Runtime.sender.Client.Snapshot(ctx, nodebilling.SnapshotRequest{Nonce: nonce, Fingerprint: fingerprint})
@@ -83,6 +96,17 @@ func (n *NodeRuntime) Sync(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// RequestSnapshotRefresh wakes the refresh loop without waiting for its timer.
+func (n *NodeRuntime) RequestSnapshotRefresh() {
+	if n == nil || n.refresh == nil {
+		return
+	}
+	select {
+	case n.refresh <- struct{}{}:
+	default:
+	}
 }
 
 // Run refreshes snapshots and drains billing events until ctx is cancelled.
@@ -112,6 +136,7 @@ func (n *NodeRuntime) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-n.refresh:
 		}
 	}
 }

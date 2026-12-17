@@ -28,9 +28,16 @@ type RemoteQuotaLedger interface {
 }
 
 var (
-	remoteLedger       RemoteQuotaLedger
-	remotePriceVersion func() string
+	remoteLedger        RemoteQuotaLedger
+	remotePriceVersion  func() string
+	remoteSnapshotStale func()
 )
+
+// SetRemoteSnapshotStaleNotifier requests an immediate snapshot refresh when
+// the control plane rejects a hold because its pricing version is stale.
+func SetRemoteSnapshotStaleNotifier(notify func()) {
+	remoteSnapshotStale = notify
+}
 
 func RemoteBilling() bool { return remoteLedger != nil }
 
@@ -155,6 +162,11 @@ func (s *RemoteBillingSession) reserveError(err error, required int64) error {
 			code, status, message = types.ErrorCodeAccessDenied, http.StatusForbidden, i18n.Translate(s.lang, i18n.MsgRelayRequestRejected)
 		case nodebilling.CodeRateLimited:
 			code, status, message = types.ErrorCodeAccessDenied, http.StatusTooManyRequests, i18n.Translate(s.lang, i18n.MsgRelayRequestRejected)
+		case nodebilling.CodeSnapshotStale:
+			if remoteSnapshotStale != nil {
+				remoteSnapshotStale()
+			}
+			code, status, message = types.ErrorCodeUpdateDataError, http.StatusServiceUnavailable, i18n.Translate(s.lang, i18n.MsgDatabaseError)
 		}
 	}
 	return types.NewErrorWithStatusCode(errors.New(message), code, status, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())

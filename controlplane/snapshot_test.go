@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/nodebilling"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -26,7 +27,7 @@ func TestSnapshotEndpointIsScopedSignedAndConditional(t *testing.T) {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.UserSubscription{}, &model.DataNodeReservation{}, &model.DataNodeBillingEntry{}, &model.DataNodeLogReceipt{}))
 	oldDB := model.DB
 	model.DB = db
 	oldRedis := common.RedisEnabled
@@ -126,4 +127,53 @@ func TestSnapshotEndpointIsScopedSignedAndConditional(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
 	require.NotNil(t, errResp.Error)
 	assert.Equal(t, nodebilling.CodeAccountUnavailable, errResp.Error.Code)
+
+	// A scoped production node must present the control plane's current
+	// pricing version; an old snapshot is refused without reserving quota.
+	sendReserve := func(requestID, priceVersion string, estimated int64) (int, nodebilling.Response) {
+		req := nodebilling.ReserveRequest{
+			RequestID: requestID, UserID: user.Id, TokenID: token.Id, Model: "gpt-4o-mini",
+			Group: "default", EstimatedQuota: estimated, PriceVersion: priceVersion,
+		}
+		req.TokenProof = req.Proof(token.Key)
+		body, err := common.Marshal(req)
+		require.NoError(t, err)
+		ts := strconv.FormatInt(now.Unix(), 10)
+		httpReq := httptest.NewRequest(http.MethodPost, reservePath, bytes.NewReader(body))
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set(nodebilling.HeaderNodeID, "node-a")
+		httpReq.Header.Set(nodebilling.HeaderTimestamp, ts)
+		httpReq.Header.Set(nodebilling.HeaderSignature, nodebilling.SignRequest(secret, "node-a", ts, http.MethodPost, reservePath, body))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httpReq)
+		var resp nodebilling.Response
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+		return rec.Code, resp
+	}
+	code, resp := sendReserve("scope-req-stale", "old-price", 10)
+	assert.Equal(t, http.StatusConflict, code)
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, nodebilling.CodeSnapshotStale, resp.Error.Code)
+
+	currentVersion := nodebilling.PriceVersion(model.DataNodeOptions(), constant.CountToken)
+	code, resp = sendReserve("scope-req-current", currentVersion, 10)
+	require.Equal(t, http.StatusOK, code, "%+v", resp.Error)
+	require.NotNil(t, resp.Reservation)
+	assert.Equal(t, nodebilling.ReservationReserved, resp.Reservation.Status)
+}
+
+func TestReservationTTLFromEnvValidation(t *testing.T) {
+	t.Setenv("DATA_NODE_RESERVATION_TTL_SECONDS", "")
+	ttl, err := reservationTTLFromEnv()
+	require.NoError(t, err)
+	assert.Equal(t, int64(defaultReservationTTLSeconds), ttl)
+	for _, invalid := range []string{"abc", "299", "604801", "-1"} {
+		t.Setenv("DATA_NODE_RESERVATION_TTL_SECONDS", invalid)
+		_, err = reservationTTLFromEnv()
+		assert.Error(t, err, invalid)
+	}
+	t.Setenv("DATA_NODE_RESERVATION_TTL_SECONDS", "600")
+	ttl, err = reservationTTLFromEnv()
+	require.NoError(t, err)
+	assert.Equal(t, int64(600), ttl)
 }

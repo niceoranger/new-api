@@ -154,6 +154,11 @@ func channelOwnerName(channelType int) string {
 }
 
 func getPreferredModelOwners(modelNames []string, groups []string) map[string]string {
+	// A data node only has abilities from its signed snapshot; owner metadata
+	// lives on the control plane and the model list must not query a missing table.
+	if common.IsDataNode {
+		return map[string]string{}
+	}
 	channelTypes, err := model.GetPreferredModelOwnerChannelTypes(modelNames, groups)
 	if err != nil {
 		common.SysLog(common.LogText("GetPreferredModelOwnerChannelTypes error: %v", err))

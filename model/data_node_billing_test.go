@@ -937,3 +937,80 @@ func TestDataNodeProofAdmissionDatabaseMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestDataNodeSweepExpiredReservationsDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var dsn string
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(":memory:")
+			case "mysql":
+				dsn = strings.TrimSpace(os.Getenv("TEST_MYSQL_DSN"))
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn = strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+			}
+			db := commercialMatrixDatabase(t, common.DatabaseType(dialect), dsn, driver)
+			oldDB, oldLogDB := DB, LOG_DB
+			oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
+			DB, LOG_DB = db, db
+			common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
+			initCol()
+			t.Cleanup(func() {
+				DB, LOG_DB = oldDB, oldLogDB
+				common.SetDatabaseTypes(oldMain, oldLog)
+				initCol()
+			})
+			user, token := dataNodeTestFixture(t, db)
+			now := common.GetTimestamp()
+			expired := dataNodeTestRequest(user, token, "sweep-1", 200)
+			_, err := ReserveDataNodeQuota("node-a", expired, nil)
+			require.NoError(t, err)
+			settledReq := dataNodeTestRequest(user, token, "sweep-2", 100)
+			_, err = ReserveDataNodeQuota("node-a", settledReq, nil)
+			require.NoError(t, err)
+			_, err = SettleDataNodeQuota("node-a", nodebilling.SettleRequest{RequestID: settledReq.RequestID, ActualQuota: 50})
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&DataNodeReservation{}).
+				Where("request_id IN ?", []string{"sweep-1", "sweep-2"}).
+				Update("created_at", now-1000).Error)
+
+			released, err := SweepExpiredDataNodeReservations(now, 600, 100)
+			require.NoError(t, err)
+			assert.Equal(t, 1, released)
+			var stored DataNodeReservation
+			require.NoError(t, db.Where("request_id = ?", "sweep-1").First(&stored).Error)
+			assert.Equal(t, nodebilling.ReservationReleased, stored.Status)
+			assert.Equal(t, "expired without settlement", stored.ReleaseReason)
+			stored = DataNodeReservation{}
+			require.NoError(t, db.Where("request_id = ?", "sweep-2").First(&stored).Error)
+			assert.Equal(t, nodebilling.ReservationSettled, stored.Status)
+
+			fresh := dataNodeTestRequest(user, token, "sweep-3", 100)
+			_, err = ReserveDataNodeQuota("node-a", fresh, nil)
+			require.NoError(t, err)
+			released, err = SweepExpiredDataNodeReservations(now, 600, 100)
+			require.NoError(t, err)
+			assert.Zero(t, released)
+
+			var storedUser User
+			var storedToken Token
+			require.NoError(t, db.First(&storedUser, user.Id).Error)
+			require.NoError(t, db.First(&storedToken, token.Id).Error)
+			assert.Equal(t, 850, storedUser.Quota)
+			assert.Equal(t, 50, storedUser.UsedQuota)
+			assert.Equal(t, 1, storedUser.RequestCount)
+			assert.Equal(t, 450, storedToken.RemainQuota)
+			assert.Equal(t, 200, storedToken.UsedQuota)
+		})
+	}
+}

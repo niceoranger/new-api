@@ -48,6 +48,7 @@ func SetRouter(router *gin.Engine, assets WebAssets) {
 func SetDataNodeRouter(router *gin.Engine) {
 	router.GET("/healthz", controller.Healthz)
 	router.GET("/readyz", controller.Readyz)
+	router.Use(middleware.DataNodeSnapshotGate())
 	SetRelayRouter(router)
 	router.NoRoute(func(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"message": "not found", "type": "invalid_request_error"}})

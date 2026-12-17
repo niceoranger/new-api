@@ -806,3 +806,46 @@ func DataNodeReservationToWire(r *DataNodeReservation) *nodebilling.Reservation 
 	}
 	return wire
 }
+
+// SweepExpiredDataNodeReservations releases holds that never received an
+// outcome before cutoff. Concurrent settlement is safe: ReleaseDataNodeQuota
+// rechecks the state under lock and skips a hold that was settled first.
+func SweepExpiredDataNodeReservations(now, ttlSeconds int64, limit int) (int, error) {
+	if ttlSeconds <= 0 {
+		return 0, errors.New("reservation ttl must be positive")
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	cutoff := now - ttlSeconds
+	var expired []DataNodeReservation
+	if err := DB.Select("id", "node_id", "request_id").
+		Where("status = ? AND created_at <= ?", nodebilling.ReservationReserved, cutoff).
+		Order("id ASC").Limit(limit).Find(&expired).Error; err != nil {
+		return 0, err
+	}
+	released := 0
+	var firstErr error
+	for _, reservation := range expired {
+		_, releaseErr := ReleaseDataNodeQuota(reservation.NodeID, nodebilling.ReleaseRequest{
+			RequestID: reservation.RequestID, Reason: "expired without settlement",
+		})
+		if releaseErr == nil {
+			released++
+			continue
+		}
+		if errors.Is(releaseErr, ErrDataNodeReservationInvalid) ||
+			errors.Is(releaseErr, ErrDataNodeReservationConflict) ||
+			errors.Is(releaseErr, ErrDataNodeReservationNotFound) {
+			continue
+		}
+		if errors.Is(releaseErr, ErrDataNodeAccountUnavailable) || errors.Is(releaseErr, ErrDataNodeTokenUnavailable) {
+			common.SysError(common.LogText("data node expired reservation needs manual reconciliation: node=%s request_id=%s error=%v", reservation.NodeID, reservation.RequestID, releaseErr))
+			continue
+		}
+		if firstErr == nil {
+			firstErr = releaseErr
+		}
+	}
+	return released, firstErr
+}
