@@ -138,11 +138,13 @@ export async function getPelican<T>(
 // through the shared client like other gateway images.
 export async function getPelicanUpstreamArt(
   id: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  animated = false
 ): Promise<Blob | null> {
   const response = await api.get<Blob>(
     `/api/pelican/upstream/art/${encodeURIComponent(id)}`,
     {
+      params: animated ? { animated: 1 } : undefined,
       responseType: 'blob',
       signal,
       disableDuplicate: true,

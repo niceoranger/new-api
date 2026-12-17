@@ -363,7 +363,7 @@ func (f *pelicanUpstreamFake) galleryQueries() []string {
 
 func (f *pelicanUpstreamFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	f.paths = append(f.paths, r.URL.Path)
+	f.paths = append(f.paths, r.URL.RequestURI())
 	f.mu.Unlock()
 	if f.failing.Load() {
 		http.Error(w, "unavailable", http.StatusBadGateway)
@@ -411,6 +411,10 @@ func (f *pelicanUpstreamFake) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		_, _ = io.WriteString(w, "RIFF-older-screenshot")
 	case "/screenshots/pc_11111111111111111111111111111111":
 		w.Header().Set("Content-Type", "image/webp")
+		if r.URL.RawQuery == "animated=1" {
+			_, _ = io.WriteString(w, "RIFF-animated\x00\xff")
+			return
+		}
 		_, _ = io.WriteString(w, "RIFF-fake-screenshot")
 	case "/screenshots/pc_55555555555555555555555555555555":
 		w.Header().Set("Content-Type", "image/svg+xml")
@@ -584,10 +588,12 @@ func TestGetPelicanUpstream(t *testing.T) {
 	})
 }
 
-func pelicanUpstreamArtResponse(t *testing.T, id string) *httptest.ResponseRecorder {
+func pelicanUpstreamArtResponse(t *testing.T, id string, query ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/pelican/upstream/art/"+id, nil)
+	c.Request.URL.RawQuery = strings.Join(query, "&")
 	c.Params = gin.Params{{Key: "id", Value: id}}
 	GetPelicanUpstreamArt(c)
 	return recorder
@@ -609,6 +615,34 @@ func TestGetPelicanUpstreamArt(t *testing.T) {
 		assert.Equal(t, "private, max-age=3600", first.Header().Get("Cache-Control"))
 		assert.Equal(t, http.StatusOK, pelicanUpstreamArtResponse(t, drawn).Code)
 		assert.Equal(t, []string{"/screenshots/" + drawn}, fake.requestedScreenshots())
+	})
+
+	t.Run("caches each variant and forwards only the fixed animation flag", func(t *testing.T) {
+		fake := setupPelicanUpstreamArt(t)
+		for _, tc := range []struct{ query, want string }{
+			{"animated=1&path=..%2Fmonitors&id=" + unknown, "RIFF-animated\x00\xff"},
+			{"animated=1%26path%3D..%2Fmonitors", "RIFF-fake-screenshot"},
+			{"animated=1", "RIFF-animated\x00\xff"},
+			{"animated=true", "RIFF-fake-screenshot"},
+			{"", "RIFF-fake-screenshot"},
+		} {
+			resp := pelicanUpstreamArtResponse(t, drawn, tc.query)
+			require.Equal(t, http.StatusOK, resp.Code, tc.query)
+			assert.Equal(t, "image/webp", resp.Header().Get("Content-Type"))
+			assert.Equal(t, tc.want, resp.Body.String(), tc.query)
+		}
+		assert.Equal(t, http.StatusNotFound, pelicanUpstreamArtResponse(t, unknown, "animated=1&id="+drawn).Code)
+		assert.Equal(t, []string{"/screenshots/" + drawn + "?animated=1", "/screenshots/" + drawn}, fake.requestedScreenshots())
+	})
+
+	t.Run("a cached animation failure leaves the still image available", func(t *testing.T) {
+		fake := setupPelicanUpstreamArt(t)
+		fake.failing.Store(true)
+		require.Equal(t, http.StatusBadGateway, pelicanUpstreamArtResponse(t, drawn, "animated=1").Code)
+		fake.failing.Store(false)
+		assert.Equal(t, http.StatusOK, pelicanUpstreamArtResponse(t, drawn).Code)
+		assert.Equal(t, http.StatusBadGateway, pelicanUpstreamArtResponse(t, drawn, "animated=1").Code)
+		assert.Equal(t, []string{"/screenshots/" + drawn + "?animated=1", "/screenshots/" + drawn}, fake.requestedScreenshots())
 	})
 
 	for _, id := range []string{"m-a", "pc_short", "../monitors", "pc_" + strings.Repeat("x", 65)} {

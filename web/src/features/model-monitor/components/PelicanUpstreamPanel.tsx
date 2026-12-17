@@ -46,14 +46,14 @@ export function PelicanUpstreamPanel() {
   const safeSourceUrl = getSafeHttpUrl(snapshot?.source.url)
   return (
     <section
-      aria-label={t('Upstream checks')}
+      aria-label={t('Pelican test')}
       className='mt-7 flex flex-col gap-3'
     >
       <header className='flex flex-wrap items-center justify-between gap-3'>
         <div className='flex flex-wrap items-center gap-2'>
-          <h2 className='flex items-center gap-2 font-semibold'>
+          <h2 className='flex items-center gap-2 text-lg font-semibold'>
             <Satellite className='size-4' aria-hidden='true' />
-            {t('Upstream checks')}
+            {t('Pelican test')}
           </h2>
           {snapshot && (
             <StatusBadge
@@ -73,7 +73,7 @@ export function PelicanUpstreamPanel() {
       </header>
       <p className='text-muted-foreground text-sm'>
         {t(
-          'Published by the upstream this site relays through. They describe its own accounts, not checks run by this site.'
+          'At scheduled times, each account in turn uses the same prompt to generate an animation of a pelican riding a bicycle.'
         )}
       </p>
       {query.isPending && <LoadingState className='min-h-32' />}
@@ -89,7 +89,7 @@ export function PelicanUpstreamPanel() {
           bordered
           icon={Satellite}
           className='min-h-32'
-          title={t('No upstream checks yet')}
+          title={t('No Pelican test results yet')}
         />
       )}
       {snapshot && snapshot.monitors.length > 0 && (
