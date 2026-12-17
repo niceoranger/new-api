@@ -36,4 +36,6 @@ export type PoolLoginTarget = {
   channelId: number
   keyIndex: number | null
   add: boolean
+  /** The gateway signs in itself, for a plugin whose accounts it can sign in to. */
+  server: boolean
 }

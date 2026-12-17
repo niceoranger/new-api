@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -60,6 +67,8 @@ function ok(data: unknown) {
 
 function renderDialog(props: {
   keyIndex?: number | null
+  server?: boolean
+  description?: string
   onDone?: () => void
 }) {
   const client = new QueryClient()
@@ -72,6 +81,8 @@ function renderDialog(props: {
         channelId={7}
         keyIndex={props.keyIndex ?? null}
         plugin={{ key: 'acct', name: 'Account Plugin', icon: 'text:AP' }}
+        server={props.server}
+        description={props.description}
         onDone={props.onDone}
       />
     </QueryClientProvider>
@@ -505,4 +516,175 @@ test('the browser step opens the sign-in page and polls automatically', async ()
     expect.anything()
   )
   expect(within(dialog).getByText('Logged in')).toBeVisible()
+})
+
+test('a server sign-in submits the account it asks for and retries a failed one', async () => {
+  const post = mockServer({
+    [START_URL]: [
+      ok({
+        flow: 'flow-1',
+        step: {
+          type: 'fields',
+          fields: [
+            {
+              name: 'password',
+              label: 'Password',
+              type: 'password',
+              required: true,
+            },
+            { name: 'totp_secret', label: '2FA secret', type: 'password' },
+          ],
+        },
+      }),
+      ok({
+        flow: 'flow-2',
+        step: {
+          type: 'device',
+          user_code: 'ABCD-EFGH',
+          verification_uri: 'https://vendor.example/device',
+          interval: 5,
+          expires_at: 1_900_000_000,
+        },
+      }),
+    ],
+    [CONTINUE_URL]: [
+      { success: false, message: 'Sign-in failed: TOTP code was rejected' },
+      ok({ step: done }),
+    ],
+  })
+  const user = userEvent.setup()
+  const onDone = vi.fn()
+  renderDialog({
+    keyIndex: 2,
+    server: true,
+    description: 'The account is kept on the server.',
+    onDone,
+  })
+
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Log in again to Account Plugin',
+  })
+  expect(
+    await within(dialog).findByText('The account is kept on the server.')
+  ).toBeVisible()
+  expect(post).toHaveBeenLastCalledWith(
+    START_URL,
+    { key_index: 2, server: true },
+    expect.anything()
+  )
+
+  // A failed sign-in keeps the form, so Retry sends the same account again.
+  const password = within(dialog).getByLabelText('Password *')
+  await user.type(password, 'secret')
+  await user.click(within(dialog).getByRole('button', { name: 'Continue' }))
+  const alert = await within(dialog).findByRole('alert')
+  expect(
+    within(alert).getByText('Sign-in failed: TOTP code was rejected')
+  ).toBeVisible()
+  expect(password).toHaveValue('secret')
+  const body = {
+    flow: 'flow-1',
+    input: { fields: { password: 'secret', totp_secret: '' } },
+  }
+  expect(post).toHaveBeenLastCalledWith(CONTINUE_URL, body, expect.anything())
+  await user.click(within(alert).getByRole('button', { name: 'Retry' }))
+  expect(await within(dialog).findByText('Logged in')).toBeVisible()
+  expect(post).toHaveBeenLastCalledWith(CONTINUE_URL, body, expect.anything())
+  await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+})
+
+test('a server sign-in can switch to the plugin login in a browser', async () => {
+  const post = mockServer({
+    [START_URL]: [
+      ok({
+        flow: 'flow-1',
+        step: {
+          type: 'fields',
+          fields: [
+            { name: 'email', label: 'Email', type: 'text', required: true },
+            {
+              name: 'password',
+              label: 'Password',
+              type: 'password',
+              required: true,
+            },
+            { name: 'totp_secret', label: '2FA secret', type: 'password' },
+          ],
+        },
+      }),
+      ok({
+        flow: 'flow-2',
+        step: {
+          type: 'device',
+          user_code: 'WXYZ-1234',
+          verification_uri: 'https://vendor.example/device',
+          interval: 5,
+          expires_at: 1_900_000_000,
+        },
+      }),
+    ],
+  })
+  const user = userEvent.setup()
+  renderDialog({ server: true })
+
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Log in to Account Plugin',
+  })
+  expect(await within(dialog).findByLabelText('2FA secret')).toBeVisible()
+  const instead = within(dialog).getByRole('button', {
+    name: 'Sign in in a browser instead',
+  })
+  expect(instead).toBeVisible()
+  await user.click(instead)
+
+  expect(await within(dialog).findByText('WXYZ-1234')).toBeVisible()
+  expect(post).toHaveBeenLastCalledWith(
+    START_URL,
+    { key_index: null },
+    expect.anything()
+  )
+  expect(
+    within(dialog).queryByRole('button', {
+      name: 'Sign in in a browser instead',
+    })
+  ).not.toBeInTheDocument()
+})
+
+test('a server sign-in with a kept account says it signs in on the server', async () => {
+  let release!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url: string) => {
+    if (url !== START_URL) throw new Error(`Unexpected POST ${url}`)
+    await waiting
+    return { data: ok({ flow: 'flow-1', step: done }) }
+  })
+  const onDone = vi.fn()
+  renderDialog({ keyIndex: 1, server: true, onDone })
+
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Log in again to Account Plugin',
+  })
+  expect(
+    await within(dialog).findByText('Signing in on the server...')
+  ).toBeVisible()
+  expect(within(dialog).queryByText('Loading...')).not.toBeInTheDocument()
+  expect(
+    within(dialog).getByRole('button', {
+      name: 'Sign in in a browser instead',
+    })
+  ).toBeDisabled()
+
+  await act(async () => {
+    release()
+  })
+  expect(await within(dialog).findByText('Logged in')).toBeVisible()
+  expect(onDone).toHaveBeenCalledWith(done.credential)
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(
+    within(dialog).queryByRole('button', {
+      name: 'Sign in in a browser instead',
+    })
+  ).not.toBeInTheDocument()
 })

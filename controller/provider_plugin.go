@@ -16,6 +16,9 @@ import (
 type pluginLoginStartRequest struct {
 	KeyIndex *int `json:"key_index"`
 	Add      bool `json:"add"`
+	// Server signs in from the gateway with an account's email and password,
+	// for a plugin the gateway signs in itself, instead of in a browser.
+	Server bool `json:"server"`
 }
 
 type pluginLoginContinueRequest struct {
@@ -85,7 +88,11 @@ func StartPluginLogin(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	result, err := service.StartPluginLogin(c.Request.Context(), identity, channelID, request.KeyIndex, request.Add)
+	start := service.StartPluginLogin
+	if request.Server {
+		start = service.StartPluginAccountLogin
+	}
+	result, err := start(c.Request.Context(), identity, channelID, request.KeyIndex, request.Add)
 	if err != nil {
 		common.ApiError(c, err)
 		return

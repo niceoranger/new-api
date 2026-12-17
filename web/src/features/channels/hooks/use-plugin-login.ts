@@ -42,6 +42,9 @@ type UsePluginLoginOptions = {
   channelId: number
   keyIndex: number | null
   add?: boolean
+  /** The gateway signs in itself, with the account it keeps or the one the
+   * administrator gives, instead of the plugin's login in a browser. */
+  server?: boolean
   onDone?: (credential?: PluginCredentialSummary) => void
 }
 
@@ -58,6 +61,7 @@ export function usePluginLogin(options: UsePluginLoginOptions) {
   const channelId = options.channelId
   const keyIndex = options.keyIndex
   const add = options.add ?? false
+  const server = options.server ?? false
   const alive = useRef(true)
   const generation = useRef(0)
   const started = useRef(false)
@@ -79,7 +83,12 @@ export function usePluginLogin(options: UsePluginLoginOptions) {
       dispatch({ type: 'request', request })
       try {
         if (request.kind === 'start') {
-          const result = await startPluginLogin(channelId, keyIndex, add)
+          const result = await startPluginLogin(
+            channelId,
+            keyIndex,
+            add,
+            request.server ?? false
+          )
           if (!stale()) {
             dispatch({ type: 'started', flow: result.flow, step: result.step })
           }
@@ -102,8 +111,8 @@ export function usePluginLogin(options: UsePluginLoginOptions) {
   useEffect(() => {
     if (started.current) return
     started.current = true
-    void send({ kind: 'start' }, null)
-  }, [send])
+    void send({ kind: 'start', server }, null)
+  }, [send, server])
 
   // The deadline follows the clock rather than counting ticks, because the
   // vendor page sits in another tab and browsers throttle timers in this one.
@@ -171,6 +180,12 @@ export function usePluginLogin(options: UsePluginLoginOptions) {
       if (state.request) void send(state.request, flow)
     },
     restart: () => {
+      generation.current += 1
+      void send({ kind: 'start', server: state.server }, null)
+    },
+    /** Starts over with the plugin's own login, for a sign-in the gateway
+     * could not finish. */
+    useBrowser: () => {
       generation.current += 1
       void send({ kind: 'start' }, null)
     },

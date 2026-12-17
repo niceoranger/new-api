@@ -389,6 +389,11 @@ func TestPluginLoginAPI(t *testing.T) {
 	assert.Equal(t, "fields", started.Step["type"])
 	assert.NotContains(t, raw, "session-secret")
 
+	// Only a plugin the gateway signs in itself has server logins.
+	response, raw = callChannelAPI(t, StartPluginLogin, http.MethodPost, "/api/channel/plugin_login", `{"key_index":null,"server":true}`, idParam(channel.Id))
+	assert.False(t, response.Success, raw)
+	assert.Equal(t, "This plugin's accounts are signed in in a browser", response.Message)
+
 	response, raw = callChannelAPI(t, ContinuePluginLogin, http.MethodPost, "/api/channel/plugin_login/continue",
 		fmt.Sprintf(`{"flow":%q,"input":{"fields":{"api_token":"tok-123"}}}`, started.Flow), idParam(channel.Id))
 	require.True(t, response.Success, raw)

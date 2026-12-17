@@ -7,6 +7,7 @@ import "github.com/QuantumNous/new-api/pluginkit"
 // has always used.
 
 type (
+	AccountLogin           = pluginkit.AccountLogin
 	Attachment             = pluginkit.Attachment
 	AuthMeta               = pluginkit.AuthMeta
 	AuthorMeta             = pluginkit.AuthorMeta

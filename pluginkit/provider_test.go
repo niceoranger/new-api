@@ -222,7 +222,8 @@ func TestRelayConfigAcceptsAdvancedCustomConverters(t *testing.T) {
 }
 
 func TestCredentialLine(t *testing.T) {
-	credential := Credential{Plugin: "vendor", Data: json.RawMessage(`{"token":"secret-data"}`), Headers: map[string]string{"X-Secret": "secret-header"}, Query: map[string]string{"q": "secret-query"}, ExpiresAt: 1730000000, AccountID: "acct", Label: "user@example.com"}
+	credential := Credential{Plugin: "vendor", Data: json.RawMessage(`{"token":"secret-data"}`), Headers: map[string]string{"X-Secret": "secret-header"}, Query: map[string]string{"q": "secret-query"}, ExpiresAt: 1730000000, AccountID: "acct", Label: "user@example.com",
+		AccountLogin: &AccountLogin{Email: "user@example.com", Password: "secret-password", TOTPSecret: "secret-totp"}}
 
 	line, err := credential.Line()
 	require.NoError(t, err)
@@ -234,12 +235,18 @@ func TestCredentialLine(t *testing.T) {
 	assert.JSONEq(t, `{"token":"secret-data"}`, string(parsed.Data))
 	assert.Equal(t, credential.Headers, parsed.Headers)
 	assert.Equal(t, credential.Query, parsed.Query)
+	assert.Equal(t, credential.AccountLogin, parsed.AccountLogin)
 
 	redacted := RedactCredentialLines("static-key\n" + line)
 	assert.Contains(t, redacted, "static-key\n")
 	assert.Contains(t, redacted, "user@example.com")
 	assert.Contains(t, redacted, "acct")
 	assert.NotContains(t, redacted, "secret")
+	assert.NotContains(t, redacted, "account_login")
+
+	bare, err := Credential{Plugin: "vendor"}.Line()
+	require.NoError(t, err)
+	assert.NotContains(t, bare, "account_login")
 
 	_, err = Credential{Plugin: "vendor", Data: json.RawMessage(`"` + strings.Repeat("a", MaxCredentialBytes) + `"`)}.Line()
 	require.ErrorContains(t, err, "exceeds")

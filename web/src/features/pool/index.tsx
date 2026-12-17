@@ -150,6 +150,7 @@ export function PoolPage() {
               canOperate={canOperate}
               canWriteSensitive={canWriteSensitive}
               canImport={option?.import === true}
+              canAccountLogin={option?.account_login === true}
               onLogin={setLoginTarget}
             />
           )
@@ -197,6 +198,14 @@ export function PoolPage() {
           channelId={loginTarget.channelId}
           keyIndex={loginTarget.keyIndex}
           add={loginTarget.add}
+          server={loginTarget.server}
+          description={
+            loginTarget.server
+              ? t(
+                  'The account is signed in from this server, which keeps its password and 2FA secret to sign in again.'
+                )
+              : undefined
+          }
           plugin={
             pluginByKey.get(loginPluginKey) ?? {
               key: loginPluginKey,

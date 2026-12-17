@@ -520,7 +520,12 @@ func TestPluginLoginKeepsSecretsOutOfViewsAndLogs(t *testing.T) {
 
 func TestPluginLoginOnExistingCredential(t *testing.T) {
 	f := newLoginFixture(t, "login-again", "redirect")
-	line := expiringLine(t, "login-again", "r", "acct-1", 1)
+	account := &jsplugin.AccountLogin{Email: "acct-1@example.com", Password: "secret-password"}
+	line := credentialLine(t, jsplugin.Credential{
+		Plugin: "login-again", Data: json.RawMessage(`{"access":"old","refresh":"r"}`),
+		Headers: map[string]string{"Authorization": "Bearer old"}, ExpiresAt: 1, AccountID: "acct-1", Label: "acct-1@example.com",
+		AccountLogin: account,
+	})
 	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", f.channel.Id).Update("key", line).Error)
 	index := 0
 
@@ -544,6 +549,7 @@ func TestPluginLoginOnExistingCredential(t *testing.T) {
 	stored := storedChannel(t, f.channel.Id)
 	assert.NotContains(t, stored.Key, "\n")
 	assert.Contains(t, stored.Key, "access-2")
+	assert.Equal(t, account, storedCredential(t, f.channel.Id, 0).AccountLogin, "a login on the line keeps its account")
 
 	outOfRange := 3
 	_, err = StartPluginLogin(context.Background(), loginAdmin, f.channel.Id, &outOfRange, false)
@@ -573,7 +579,7 @@ func TestPluginLoginOneAccountPerPlugin(t *testing.T) {
 	// Another plugin may hold the same account.
 	registerProviderPlugin(t, "login-account-b", "redirect")
 	other := createProviderChannel(t, "login-account-b", f.server.URL, "", false)
-	_, err = StorePluginLoginCredential(other.Id, "login-account-b", nil, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`), AccountID: "acct-2"})
+	_, err = StorePluginLoginCredential(other.Id, "login-account-b", nil, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`), AccountID: "acct-2"}, nil)
 	require.NoError(t, err)
 }
 
@@ -585,7 +591,7 @@ func TestPluginLoginConcurrentLoginsHoldOneAccountOnce(t *testing.T) {
 	var group sync.WaitGroup
 	for _, channel := range channels {
 		group.Go(func() {
-			_, err := StorePluginLoginCredential(channel.Id, "login-race", nil, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`), AccountID: "acct-1"})
+			_, err := StorePluginLoginCredential(channel.Id, "login-race", nil, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`), AccountID: "acct-1"}, nil)
 			if err == nil {
 				stored.Add(1)
 			}
@@ -601,7 +607,7 @@ func TestPluginLoginAddsLineInMultiKeyMode(t *testing.T) {
 	first := expiringLine(t, "login-multi", "r", "acct-0", 0)
 	channel := createProviderChannel(t, "login-multi", f.server.URL, first, true)
 
-	view, err := StorePluginLoginCredential(channel.Id, "login-multi", nil, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`), AccountID: "acct-1", Label: "second"})
+	view, err := StorePluginLoginCredential(channel.Id, "login-multi", nil, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`), AccountID: "acct-1", Label: "second"}, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, view.Index)
@@ -620,7 +626,7 @@ func TestPluginLoginSingleKeyReplacesTheKey(t *testing.T) {
 	f := newLoginFixture(t, "login-single", "redirect")
 	channel := createProviderChannel(t, "login-single", f.server.URL, "sk-static", false)
 
-	view, err := StorePluginLoginCredential(channel.Id, "login-single", nil, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{"a":1}`), AccountID: "acct-1"})
+	view, err := StorePluginLoginCredential(channel.Id, "login-single", nil, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{"a":1}`), AccountID: "acct-1"}, nil)
 
 	require.NoError(t, err)
 	assert.Zero(t, view.Index)
@@ -655,7 +661,7 @@ func TestPluginLoginAddAccount(t *testing.T) {
 			registerProviderPlugin(t, key, "redirect")
 			channel := createProviderChannel(t, key, "https://vendor.example", tc.key, tc.multiKey)
 
-			view, err := StorePluginLoginCredential(channel.Id, key, nil, tc.add, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`), AccountID: tc.account})
+			view, err := StorePluginLoginCredential(channel.Id, key, nil, tc.add, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`), AccountID: tc.account}, nil)
 
 			stored := storedChannel(t, channel.Id)
 			if tc.message != "" {
@@ -693,7 +699,7 @@ func TestPluginLoginAddAccountKeepsAKeyThatNeedsLoginDisabled(t *testing.T) {
 	channel.SetOtherInfo(map[string]any{"status_reason": model.ChannelStatusReasonPluginNeedsLogin})
 	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{"status": common.ChannelStatusAutoDisabled, "other_info": channel.OtherInfo}).Error)
 
-	_, err := StorePluginLoginCredential(channel.Id, "login-add-relogin", nil, true, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`), AccountID: "acct-b"})
+	_, err := StorePluginLoginCredential(channel.Id, "login-add-relogin", nil, true, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`), AccountID: "acct-b"}, nil)
 
 	require.NoError(t, err)
 	stored := storedChannel(t, channel.Id)
@@ -724,7 +730,7 @@ func TestPluginLoginEnablesOnlyWhatTheHostDisabled(t *testing.T) {
 			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", f.channel.Id).Updates(map[string]any{"status": tc.status, "other_info": f.channel.OtherInfo}).Error)
 			require.NoError(t, model.UpdateAbilityStatus(f.channel.Id, false))
 
-			_, err := StorePluginLoginCredential(f.channel.Id, "login-enable", nil, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`)})
+			_, err := StorePluginLoginCredential(f.channel.Id, "login-enable", nil, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`)}, nil)
 
 			require.NoError(t, err)
 			after := storedChannel(t, f.channel.Id)
@@ -744,7 +750,7 @@ func TestPluginLoginRefusesJSONArrayKeys(t *testing.T) {
 	f := newLoginFixture(t, "login-array", "redirect")
 	channel := createProviderChannel(t, "login-array", f.server.URL, `["a","b"]`, false)
 
-	_, err := StorePluginLoginCredential(channel.Id, "login-array", nil, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`)})
+	_, err := StorePluginLoginCredential(channel.Id, "login-array", nil, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{}`)}, nil)
 
 	require.ErrorContains(t, err, "key format cannot hold plugin credentials")
 }
@@ -1007,10 +1013,156 @@ export function importCredential(ctx, entry) {
 	require.True(t, ok)
 	assert.Equal(t, "token-raw-token", second.AccountID)
 	assert.JSONEq(t, `{"token":"raw-token"}`, string(second.Data))
+	// An account line keeps its account to sign in again; a pasted credential has none.
+	assert.Equal(t, &jsplugin.AccountLogin{Email: "login@example.com", Password: "p@ss-word", TOTPSecret: secretValue}, first.AccountLogin)
+	assert.Nil(t, second.AccountLogin)
 
 	encoded, err := common.Marshal(imported)
 	require.NoError(t, err)
 	for _, secret := range []string{"p@ss-word", secretValue, "wrong", "refresh-login", "access-login"} {
 		assert.NotContains(t, string(encoded), secret)
+	}
+}
+
+func TestPluginAccountLogin(t *testing.T) {
+	useProviderPluginDatabase(t)
+	server := newFakeAuthServer(t)
+	const key = "codex"
+	source := `
+export const meta = {apiVersion: 1, key: "` + key + `", name: "Codex", version: "1.0.0", author: {name: "Test"},
+  relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/chat"}]};
+export function login() { return {type: "fields", fields: [{name: "api_token", label: "Token"}]}; }
+export function importCredential(ctx, entry) {
+  const tokens = entry && entry.tokens ? entry.tokens : {};
+  if (!tokens.access_token) throw new Error("missing access token");
+  return {credential: {access_token: tokens.access_token, refresh_token: tokens.refresh_token}, headers: {Authorization: "Bearer " + tokens.access_token}, accountId: tokens.account_id, label: tokens.account_id.slice(5) + "@example.com"};
+}`
+	_, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(key)) })
+
+	const secretValue = "JBSWY3DPEHPK3PXP"
+	line := func(email string, login *jsplugin.AccountLogin) string {
+		return credentialLine(t, jsplugin.Credential{Plugin: key, Data: json.RawMessage(`{"access_token":"old"}`), AccountID: "acct-" + email, Label: email, AccountLogin: login})
+	}
+	channel := createProviderChannel(t, key, server.URL, strings.Join([]string{
+		line("a@example.com", &jsplugin.AccountLogin{Email: "a@example.com", Password: "correct", TOTPSecret: secretValue}),
+		line("b@example.com", nil),
+		line("c@example.com", nil),
+	}, "\n"), true)
+
+	var mu sync.Mutex
+	var signedIn []accountlogin.Credential
+	originalLogin := loginPluginAccount
+	loginPluginAccount = func(ctx context.Context, cred accountlogin.Credential, _ accountlogin.Options) (*accountlogin.CodexLoginResult, error) {
+		mu.Lock()
+		signedIn = append(signedIn, cred)
+		mu.Unlock()
+		if cred.Password != "correct" {
+			return nil, errors.New("TOTP code was rejected")
+		}
+		authJSON, err := common.Marshal(map[string]any{
+			"OPENAI_API_KEY": nil,
+			"tokens": map[string]any{
+				"id_token": "id-new", "access_token": "access-" + cred.Email, "refresh_token": "refresh-new", "account_id": "acct-" + cred.Email,
+			},
+			"last_refresh": "2026-12-18T00:00:00Z",
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &accountlogin.CodexLoginResult{AuthJSON: authJSON, Email: cred.Email, AccountID: "acct-" + cred.Email}, nil
+	}
+	t.Cleanup(func() { loginPluginAccount = originalLogin })
+	fieldNames := func(fields []jsplugin.LoginField) []string {
+		names := make([]string, 0, len(fields))
+		for _, field := range fields {
+			names = append(names, field.Name)
+		}
+		return names
+	}
+
+	t.Run("a line that keeps its account signs in with it", func(t *testing.T) {
+		index := 0
+		result, err := StartPluginAccountLogin(context.Background(), loginAdmin, channel.Id, &index, false)
+		require.NoError(t, err)
+		assert.Equal(t, jsplugin.LoginStepDone, result.Step.Type)
+		assert.Equal(t, "acct-a@example.com", result.Step.Credential.AccountID)
+		mu.Lock()
+		require.Len(t, signedIn, 1)
+		assert.Equal(t, accountlogin.Credential{Email: "a@example.com", Password: "correct", TOTPSecret: secretValue}, signedIn[0])
+		mu.Unlock()
+		stored := storedCredential(t, channel.Id, index)
+		assert.Equal(t, "access-a@example.com", stored.Headers["Authorization"][len("Bearer "):])
+		assert.Equal(t, &jsplugin.AccountLogin{Email: "a@example.com", Password: "correct", TOTPSecret: secretValue}, stored.AccountLogin)
+	})
+
+	t.Run("a line without an account asks for it and keeps it", func(t *testing.T) {
+		index := 1
+		started, err := StartPluginAccountLogin(context.Background(), loginAdmin, channel.Id, &index, false)
+		require.NoError(t, err)
+		require.NotEmpty(t, started.Flow)
+		assert.Equal(t, jsplugin.LoginStepFields, started.Step.Type)
+		// The line's label is the account's email, so the form does not ask for it.
+		assert.Equal(t, []string{"password", "totp_secret"}, fieldNames(started.Step.Fields))
+
+		done, err := ContinuePluginLogin(context.Background(), loginAdmin, channel.Id, started.Flow,
+			PluginLoginInput{Fields: map[string]string{"password": "correct", "totp_secret": secretValue}})
+		require.NoError(t, err)
+		assert.Equal(t, jsplugin.LoginStepDone, done.Step.Type)
+		mu.Lock()
+		require.Len(t, signedIn, 2)
+		assert.Equal(t, accountlogin.Credential{Email: "b@example.com", Password: "correct", TOTPSecret: secretValue}, signedIn[1])
+		mu.Unlock()
+		stored := storedCredential(t, channel.Id, index)
+		assert.Equal(t, "access-b@example.com", stored.Headers["Authorization"][len("Bearer "):])
+		assert.Equal(t, &jsplugin.AccountLogin{Email: "b@example.com", Password: "correct", TOTPSecret: secretValue}, stored.AccountLogin)
+	})
+
+	t.Run("a failed sign-in leaves the form to submit again", func(t *testing.T) {
+		index := 2
+		started, err := StartPluginAccountLogin(context.Background(), loginAdmin, channel.Id, &index, false)
+		require.NoError(t, err)
+		_, err = ContinuePluginLogin(context.Background(), loginAdmin, channel.Id, started.Flow,
+			PluginLoginInput{Fields: map[string]string{"password": "wrong", "totp_secret": "not-base32!"}})
+		require.ErrorContains(t, err, "Sign-in failed: TOTP secret is invalid")
+		_, err = ContinuePluginLogin(context.Background(), loginAdmin, channel.Id, started.Flow,
+			PluginLoginInput{Fields: map[string]string{"password": "wrong"}})
+		require.ErrorContains(t, err, "Sign-in failed: TOTP code was rejected")
+		_, err = ContinuePluginLogin(context.Background(), loginAdmin, channel.Id, started.Flow,
+			PluginLoginInput{Fields: map[string]string{"password": "correct"}})
+		require.NoError(t, err)
+		assert.Equal(t, &jsplugin.AccountLogin{Email: "c@example.com", Password: "correct"}, storedCredential(t, channel.Id, index).AccountLogin)
+	})
+
+	t.Run("an added account gives its email", func(t *testing.T) {
+		started, err := StartPluginAccountLogin(context.Background(), loginAdmin, channel.Id, nil, true)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"email", "password", "totp_secret"}, fieldNames(started.Step.Fields))
+		_, err = ContinuePluginLogin(context.Background(), loginAdmin, channel.Id, started.Flow,
+			PluginLoginInput{Fields: map[string]string{"email": "d@example.com", "password": ""}})
+		require.ErrorContains(t, err, "Login field password is required")
+		done, err := ContinuePluginLogin(context.Background(), loginAdmin, channel.Id, started.Flow,
+			PluginLoginInput{Fields: map[string]string{"email": "d@example.com", "password": "correct"}})
+		require.NoError(t, err)
+		assert.Equal(t, jsplugin.LoginStepDone, done.Step.Type)
+		assert.Equal(t, 3, done.Step.Credential.Index)
+		assert.Equal(t, &jsplugin.AccountLogin{Email: "d@example.com", Password: "correct"}, storedCredential(t, channel.Id, 3).AccountLogin)
+	})
+
+	t.Run("a plugin the gateway cannot sign in to is refused", func(t *testing.T) {
+		registerProviderPlugin(t, "login-other", "fields")
+		other := createProviderChannel(t, "login-other", server.URL, "", false)
+		_, err := StartPluginAccountLogin(context.Background(), loginAdmin, other.Id, nil, false)
+		require.ErrorContains(t, err, "This plugin's accounts are signed in in a browser")
+		var flows int64
+		require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("provider = ?", "login-other").Count(&flows).Error)
+		assert.Zero(t, flows, "no flow is left behind")
+	})
+
+	views, err := common.Marshal(PluginCredentialViews(storedChannel(t, channel.Id)))
+	require.NoError(t, err)
+	for _, secret := range []string{"correct", secretValue, "refresh-new"} {
+		assert.NotContains(t, string(views), secret)
 	}
 }

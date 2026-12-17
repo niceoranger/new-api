@@ -474,6 +474,7 @@ func TestRefreshMergesItsResult(t *testing.T) {
 	line := credentialLine(t, jsplugin.Credential{
 		Plugin: "refresh-merge", Data: json.RawMessage(`{"refresh":"refresh-0"}`), Query: map[string]string{"old": "1"},
 		ExpiresAt: 1, AccountID: "acct-1", Label: "kept label",
+		AccountLogin: &jsplugin.AccountLogin{Email: "user@example.com", Password: "secret-password"},
 	})
 	channel := createProviderChannel(t, "refresh-merge", server.URL, line, false)
 
@@ -483,6 +484,7 @@ func TestRefreshMergesItsResult(t *testing.T) {
 	stored := storedCredential(t, channel.Id, 0)
 	assert.Equal(t, "acct-1", stored.AccountID)
 	assert.Equal(t, "kept label", stored.Label)
+	assert.Equal(t, &jsplugin.AccountLogin{Email: "user@example.com", Password: "secret-password"}, stored.AccountLogin)
 	assert.Equal(t, "Bearer access-1", stored.Headers["Authorization"])
 	assert.Empty(t, stored.Query, "the result replaces headers and query")
 	assert.Greater(t, stored.ExpiresAt, time.Now().Unix())
@@ -608,7 +610,7 @@ func TestRefreshReloginDisablesAndNotifies(t *testing.T) {
 			assert.LessOrEqual(t, server.refreshCalls.Load(), calls+1)
 
 			// A login clears the flag and enables what was disabled.
-			view, err := StorePluginLoginCredential(channel.Id, key, &index, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{"refresh":"new"}`), AccountID: "acct-1"})
+			view, err := StorePluginLoginCredential(channel.Id, key, &index, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{"refresh":"new"}`), AccountID: "acct-1"}, nil)
 			require.NoError(t, err)
 			assert.Equal(t, index, view.Index)
 			after = storedChannel(t, channel.Id)
