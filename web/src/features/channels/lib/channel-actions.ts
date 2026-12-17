@@ -156,7 +156,9 @@ export async function handleDisableChannel(
       CHANNEL_STATUS.MANUAL_DISABLED
     )
     if (response.success) {
-      toast.success(i18next.t(SUCCESS_MESSAGES.DISABLED))
+      toast.success(i18next.t(SUCCESS_MESSAGES.DISABLED), {
+        style: { color: 'var(--destructive)' },
+      })
       queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
       onSuccess?.()
     } else {
