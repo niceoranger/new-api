@@ -854,12 +854,12 @@ func TestDataNodeProofAdmissionDatabaseMatrix(t *testing.T) {
 			preferenceOnly := withProof("admission-subscription-only", 20)
 			require.NoError(t, db.Model(&User{}).Where("id = ?", user.Id).Update("setting", `{"billing_preference":" subscription_only "}`).Error)
 			_, err := ReserveDataNodeQuota("node-a", preferenceOnly, nil)
-			assert.ErrorIs(t, err, ErrDataNodeAccountUnavailable)
+			assert.ErrorIs(t, err, ErrDataNodeSubscriptionUnsupported)
 			active := UserSubscription{UserId: user.Id, Status: "active", EndTime: now + 3600}
 			require.NoError(t, db.Create(&active).Error)
 			require.NoError(t, db.Model(&User{}).Where("id = ?", user.Id).Update("setting", `{"billing_preference":"wallet_first"}`).Error)
 			_, err = ReserveDataNodeQuota("node-a", preferenceOnly, nil)
-			assert.ErrorIs(t, err, ErrDataNodeAccountUnavailable)
+			assert.ErrorIs(t, err, ErrDataNodeSubscriptionUnsupported)
 			var reservationCount int64
 			require.NoError(t, db.Model(&DataNodeReservation{}).Where("user_id = ?", user.Id).Count(&reservationCount).Error)
 			assert.Zero(t, reservationCount)
@@ -1011,6 +1011,43 @@ func TestDataNodeSweepExpiredReservationsDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, 1, storedUser.RequestCount)
 			assert.Equal(t, 450, storedToken.RemainQuota)
 			assert.Equal(t, 200, storedToken.UsedQuota)
+
+			// Late settlement for a sweeper-expired reservation collects the full
+			// actual charge once connectivity returns (net delta = -actual).
+			lateSettled, err := SettleDataNodeQuota("node-a", nodebilling.SettleRequest{RequestID: "sweep-1", ActualQuota: 120})
+			require.NoError(t, err)
+			assert.Equal(t, nodebilling.ReservationSettled, lateSettled.Status)
+			require.NoError(t, db.First(&storedUser, user.Id).Error)
+			require.NoError(t, db.First(&storedToken, token.Id).Error)
+			assert.Equal(t, 730, storedUser.Quota)
+			assert.Equal(t, 170, storedUser.UsedQuota)
+			assert.Equal(t, 2, storedUser.RequestCount)
+			assert.Equal(t, 330, storedToken.RemainQuota)
+			assert.Equal(t, 320, storedToken.UsedQuota)
+
+			// External callers cannot spoof the sweeper's expiration release reason.
+			_, err = ReleaseDataNodeQuota("node-a", nodebilling.ReleaseRequest{RequestID: "sweep-3", Reason: nodebilling.ExpiredReleaseReason})
+			assert.Error(t, err)
+
+			// Cursor pagination skips expired rows whose user was hard-deleted.
+			ghostUser := User{Username: "ghost-sweep", AffCode: "ghost-aff", Status: common.UserStatusEnabled, Group: "default", Quota: 500, AuthVersion: 1}
+			require.NoError(t, db.Create(&ghostUser).Error)
+			ghostToken := Token{UserId: ghostUser.Id, Key: "ghost-token-key", Status: common.TokenStatusEnabled, RemainQuota: 500, ExpiredTime: -1}
+			require.NoError(t, db.Create(&ghostToken).Error)
+			_, err = ReserveDataNodeQuota("node-a", dataNodeTestRequest(ghostUser, ghostToken, "sweep-ghost", 50), nil)
+			require.NoError(t, err)
+			_, err = ReserveDataNodeQuota("node-a", dataNodeTestRequest(user, token, "sweep-after-ghost", 40), nil)
+			require.NoError(t, err)
+			require.NoError(t, db.Unscoped().Delete(&User{}, ghostUser.Id).Error)
+			require.NoError(t, db.Model(&DataNodeReservation{}).
+				Where("request_id IN ?", []string{"sweep-ghost", "sweep-after-ghost"}).
+				Update("created_at", now-1000).Error)
+			released, err = SweepExpiredDataNodeReservations(now, 600, 1)
+			require.NoError(t, err)
+			assert.Equal(t, 1, released)
+			stored = DataNodeReservation{}
+			require.NoError(t, db.Where("request_id = ?", "sweep-after-ghost").First(&stored).Error)
+			assert.Equal(t, nodebilling.ReservationReleased, stored.Status)
 		})
 	}
 }

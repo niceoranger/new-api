@@ -4,6 +4,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -14,12 +15,36 @@ func GetSubscription(c *gin.Context) {
 	var err error
 	var token *model.Token
 	var expiredTime int64
-	if common.DisplayTokenStatEnabled {
+	var unlimited bool
+	displayType := operation_setting.GetQuotaDisplayType()
+	quotaPerUnit := common.QuotaPerUnit
+	usdExchangeRate := operation_setting.USDExchangeRate
+	if common.IsDataNode {
+		summary, summaryErr := service.FetchRemoteBillingSummary(c)
+		if summaryErr != nil {
+			err = summaryErr
+		} else {
+			remainQuota = summary.RemainQuota
+			usedQuota = summary.UsedQuota
+			expiredTime = summary.ExpiredTime
+			unlimited = summary.UnlimitedQuota
+			if summary.QuotaDisplayType != "" {
+				displayType = summary.QuotaDisplayType
+			}
+			if summary.QuotaPerUnit > 0 {
+				quotaPerUnit = summary.QuotaPerUnit
+			}
+			if summary.USDExchangeRate > 0 {
+				usdExchangeRate = summary.USDExchangeRate
+			}
+		}
+	} else if common.DisplayTokenStatEnabled {
 		tokenId := c.GetInt("token_id")
 		token, err = model.GetTokenById(tokenId)
 		expiredTime = token.ExpiredTime
 		remainQuota = token.RemainQuota
 		usedQuota = token.UsedQuota
+		unlimited = token.UnlimitedQuota
 	} else {
 		userId := c.GetInt("id")
 		remainQuota, err = model.GetUserQuota(userId, false)
@@ -45,15 +70,15 @@ func GetSubscription(c *gin.Context) {
 	// - USD: 直接除以 QuotaPerUnit
 	// - CNY: 先转 USD 再乘汇率
 	// - TOKENS: 直接使用 tokens 数量
-	switch operation_setting.GetQuotaDisplayType() {
+	switch displayType {
 	case operation_setting.QuotaDisplayTypeCNY:
-		amount = amount / common.QuotaPerUnit * operation_setting.USDExchangeRate
+		amount = amount / quotaPerUnit * usdExchangeRate
 	case operation_setting.QuotaDisplayTypeTokens:
 		// amount 保持 tokens 数值
 	default:
-		amount = amount / common.QuotaPerUnit
+		amount = amount / quotaPerUnit
 	}
-	if token != nil && token.UnlimitedQuota {
+	if unlimited {
 		amount = 100000000
 	}
 	subscription := OpenAISubscriptionResponse{
@@ -72,7 +97,26 @@ func GetUsage(c *gin.Context) {
 	var quota int
 	var err error
 	var token *model.Token
-	if common.DisplayTokenStatEnabled {
+	displayType := operation_setting.GetQuotaDisplayType()
+	quotaPerUnit := common.QuotaPerUnit
+	usdExchangeRate := operation_setting.USDExchangeRate
+	if common.IsDataNode {
+		summary, summaryErr := service.FetchRemoteBillingSummary(c)
+		if summaryErr != nil {
+			err = summaryErr
+		} else {
+			quota = summary.UsedQuota
+			if summary.QuotaDisplayType != "" {
+				displayType = summary.QuotaDisplayType
+			}
+			if summary.QuotaPerUnit > 0 {
+				quotaPerUnit = summary.QuotaPerUnit
+			}
+			if summary.USDExchangeRate > 0 {
+				usdExchangeRate = summary.USDExchangeRate
+			}
+		}
+	} else if common.DisplayTokenStatEnabled {
 		tokenId := c.GetInt("token_id")
 		token, err = model.GetTokenById(tokenId)
 		quota = token.UsedQuota
@@ -91,13 +135,13 @@ func GetUsage(c *gin.Context) {
 		return
 	}
 	amount := float64(quota)
-	switch operation_setting.GetQuotaDisplayType() {
+	switch displayType {
 	case operation_setting.QuotaDisplayTypeCNY:
-		amount = amount / common.QuotaPerUnit * operation_setting.USDExchangeRate
+		amount = amount / quotaPerUnit * usdExchangeRate
 	case operation_setting.QuotaDisplayTypeTokens:
 		// tokens 保持原值
 	default:
-		amount = amount / common.QuotaPerUnit
+		amount = amount / quotaPerUnit
 	}
 	usage := OpenAIUsageResponse{
 		Object:     "list",

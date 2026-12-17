@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -123,7 +123,7 @@ func ValidateSnapshot(s *nodebilling.Snapshot) error {
 	tokens := map[int]bool{}
 	for _, t := range s.Tokens {
 		if t.ID <= 0 || tokens[t.ID] || !users[t.UserID] || len(t.Lookup) != 64 || !isHexString(t.Lookup) ||
-			len(t.Name) > 255 || len(t.Group) > 64 || len(t.Models) > 65535 || (t.AllowIPs != nil && len(*t.AllowIPs) > 4096) {
+			len(t.Name) > 255 || len(t.Group) > 64 || len(t.Models) > 65535 || len(t.AutoGroups) > 65535 || (t.AllowIPs != nil && len(*t.AllowIPs) > 4096) {
 			return fmt.Errorf("%w: invalid token", ErrSnapshotInvalid)
 		}
 		if t.Expires != -1 && t.Expires <= 0 || (!t.Unlimited && t.RemainQuota < 0) {
@@ -134,9 +134,14 @@ func ValidateSnapshot(s *nodebilling.Snapshot) error {
 	channels := map[int]bool{}
 	for _, ch := range s.Channels {
 		if ch.ID <= 0 || channels[ch.ID] || ch.Type <= 0 || ch.Name == "" || len(ch.Name) > 255 || len(ch.Models) > 65535 || len(ch.Groups) > 1024 ||
+			optionalLen(ch.OpenAIOrganization) > 255 || optionalLen(ch.Tag) > 255 ||
+			optionalLen(ch.ParamOverride) > 65535 || optionalLen(ch.HeaderOverride) > 65535 ||
 			(len(ch.Key) > 65535 || optionalLen(ch.BaseURL) > 1024 || len(ch.Other) > 65535 || len(ch.OtherSettings) > 65535 ||
 				optionalLen(ch.Setting) > 65535 || optionalLen(ch.ModelMapping) > 65535 || optionalLen(ch.StatusMapping) > 65535) {
 			return fmt.Errorf("%w: invalid channel", ErrSnapshotInvalid)
+		}
+		if ch.ChannelInfo != nil && (ch.ChannelInfo.MultiKeySize < 0 || len(ch.ChannelInfo.MultiKeyStatusList) > 10000 || len(ch.ChannelInfo.MultiKeyMode) > 32) {
+			return fmt.Errorf("%w: invalid channel info", ErrSnapshotInvalid)
 		}
 		channels[ch.ID] = true
 	}
@@ -183,36 +188,38 @@ type dataNodeSnapshotState struct {
 
 func (dataNodeSnapshotState) TableName() string { return "data_node_snapshot_state" }
 
+type snapshotMeta struct {
+	loaded       bool
+	fingerprint  string
+	fetchedAt    int64
+	expiresAt    int64
+	priceVersion string
+}
+
 // SnapshotCache is the data node's local SQLite replica of control-plane
-// configuration. A new snapshot replaces the previous one in one transaction.
+// configuration. A new snapshot replaces the previous one in one transaction,
+// while freshness and pricing metadata are mirrored in memory for O(1) reads.
 type SnapshotCache struct {
-	db  *gorm.DB
-	now func() time.Time
+	db       *gorm.DB
+	now      func() time.Time
+	mu       sync.RWMutex
+	lifetime time.Duration
+	meta     snapshotMeta
 }
 
 func OpenSnapshotCache(path string) (*SnapshotCache, error) {
-	if strings.TrimSpace(path) == "" || path == ":memory:" {
-		return nil, errors.New("data node snapshot path must be a file")
+	if strings.TrimSpace(path) == "" || path != strings.TrimSpace(path) ||
+		path == ":memory:" || strings.HasPrefix(strings.ToLower(path), "file:") || strings.ContainsAny(path, "?#\x00") {
+		return nil, errors.New("data node snapshot path must be a plain file")
 	}
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(absolute), 0o700); err != nil {
+	if err := prepareStoreFile(absolute); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(absolute, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := file.Chmod(0o600); err != nil {
-		file.Close()
-		return nil, err
-	}
-	if err := file.Close(); err != nil {
-		return nil, err
-	}
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)", absolute)
+	dsn := absolute + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})
 	if err != nil {
 		return nil, err
@@ -229,7 +236,78 @@ func OpenSnapshotCache(path string) (*SnapshotCache, error) {
 	conn.SetMaxIdleConns(1)
 	conn.SetConnMaxLifetime(0)
 	conn.SetConnMaxIdleTime(0)
-	return &SnapshotCache{db: db, now: time.Now}, nil
+	cache := &SnapshotCache{db: db, now: time.Now, lifetime: nodebilling.SnapshotLifetime}
+	var state dataNodeSnapshotState
+	if err := db.Select("fingerprint", "fetched_at", "expires_at", "price_version").Where("id = ?", 1).First(&state).Error; err == nil {
+		cache.meta = snapshotMeta{
+			loaded:       true,
+			fingerprint:  state.Fingerprint,
+			fetchedAt:    state.FetchedAt,
+			expiresAt:    state.ExpiresAt,
+			priceVersion: state.PriceVersion,
+		}
+	}
+	return cache, nil
+}
+
+// SetLifetime sets how long an applied or confirmed snapshot stays fresh.
+// Callers using a refresh interval longer than the default should scale this
+// to at least 3x the interval so snapshots do not expire between ticks.
+func (c *SnapshotCache) SetLifetime(d time.Duration) {
+	if c == nil || d <= 0 {
+		return
+	}
+	c.mu.Lock()
+	c.lifetime = d
+	c.mu.Unlock()
+}
+
+func (c *SnapshotCache) currentLifetime() time.Duration {
+	c.mu.RLock()
+	d := c.lifetime
+	c.mu.RUnlock()
+	if d <= 0 {
+		return nodebilling.SnapshotLifetime
+	}
+	return d
+}
+
+// Fresh reports whether the cached snapshot metadata is valid at the given time
+// without touching SQLite or decoding the snapshot payload.
+func (c *SnapshotCache) Fresh(at time.Time) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	ok := c.meta.loaded && at.Unix() < c.meta.expiresAt
+	c.mu.RUnlock()
+	return ok
+}
+
+// Fingerprint returns the active snapshot fingerprint when fresh at at.
+func (c *SnapshotCache) Fingerprint(at time.Time) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.meta.loaded || at.Unix() >= c.meta.expiresAt {
+		return "", false
+	}
+	return c.meta.fingerprint, true
+}
+
+// PriceVersionAt returns the cached pricing version when fresh at at.
+func (c *SnapshotCache) PriceVersionAt(at time.Time) string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.meta.loaded || at.Unix() >= c.meta.expiresAt {
+		return ""
+	}
+	return c.meta.priceVersion
 }
 
 func (c *SnapshotCache) Close() error {
@@ -260,14 +338,15 @@ func (c *SnapshotCache) Apply(snapshot *nodebilling.Snapshot, fingerprint string
 		return err
 	}
 	fetched := fetchedAt.Unix()
+	expiresAt := fetchedAt.Add(c.currentLifetime()).Unix()
+	priceVersion := nodebilling.PriceVersion(snapshot.Options, snapshot.CountToken)
 	state := dataNodeSnapshotState{
 		ID: 1, Fingerprint: fingerprint, Payload: string(payload), FetchedAt: fetched,
-		ExpiresAt:    fetchedAt.Add(nodebilling.SnapshotLifetime).Unix(),
-		PriceVersion: nodebilling.PriceVersion(snapshot.Options, snapshot.CountToken),
+		ExpiresAt: expiresAt, PriceVersion: priceVersion,
 	}
-	return c.db.Transaction(func(tx *gorm.DB) error {
+	err = c.db.Transaction(func(tx *gorm.DB) error {
 		var current dataNodeSnapshotState
-		err := tx.Where("id = ?", 1).First(&current).Error
+		err := tx.Select("fetched_at").Where("id = ?", 1).First(&current).Error
 		if err == nil && fetched < current.FetchedAt {
 			return ErrSnapshotRollback
 		}
@@ -276,10 +355,26 @@ func (c *SnapshotCache) Apply(snapshot *nodebilling.Snapshot, fingerprint string
 		}
 		return tx.Save(&state).Error
 	})
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.meta = snapshotMeta{
+		loaded:       true,
+		fingerprint:  fingerprint,
+		fetchedAt:    fetched,
+		expiresAt:    expiresAt,
+		priceVersion: priceVersion,
+	}
+	c.mu.Unlock()
+	return nil
 }
 
 // Current returns the snapshot if it has not expired.
 func (c *SnapshotCache) Current(at time.Time) (*nodebilling.Snapshot, string, error) {
+	if !c.Fresh(at) {
+		return nil, "", ErrSnapshotStale
+	}
 	var state dataNodeSnapshotState
 	if err := c.db.Where("id = ?", 1).First(&state).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -301,24 +396,27 @@ func (c *SnapshotCache) Current(at time.Time) (*nodebilling.Snapshot, string, er
 }
 
 func (c *SnapshotCache) PriceVersion() string {
-	if c == nil || c.db == nil {
+	if c == nil {
 		return ""
 	}
-	var state dataNodeSnapshotState
-	if err := c.db.Where("id = ?", 1).First(&state).Error; err != nil {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.meta.loaded {
 		return ""
 	}
-	return state.PriceVersion
+	return c.meta.priceVersion
 }
 
 // Confirm extends the validity of an unchanged snapshot after a signed
 // not-modified response. Time and the stored fingerprint must still match.
 func (c *SnapshotCache) Confirm(fingerprint string, at time.Time) error {
+	fetched := at.Unix()
+	expiresAt := at.Add(c.currentLifetime()).Unix()
 	result := c.db.Model(&dataNodeSnapshotState{}).
-		Where("id = ? AND fingerprint = ? AND fetched_at <= ?", 1, fingerprint, at.Unix()).
+		Where("id = ? AND fingerprint = ? AND fetched_at <= ?", 1, fingerprint, fetched).
 		Updates(map[string]any{
-			"fetched_at": at.Unix(),
-			"expires_at": at.Add(nodebilling.SnapshotLifetime).Unix(),
+			"fetched_at": fetched,
+			"expires_at": expiresAt,
 		})
 	if result.Error != nil {
 		return result.Error
@@ -326,5 +424,11 @@ func (c *SnapshotCache) Confirm(fingerprint string, at time.Time) error {
 	if result.RowsAffected != 1 {
 		return ErrSnapshotStale
 	}
+	c.mu.Lock()
+	if c.meta.loaded && c.meta.fingerprint == fingerprint {
+		c.meta.fetchedAt = fetched
+		c.meta.expiresAt = expiresAt
+	}
+	c.mu.Unlock()
 	return nil
 }

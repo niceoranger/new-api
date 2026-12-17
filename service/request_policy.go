@@ -162,6 +162,9 @@ func MarkRequestPolicySuccess(c *gin.Context, stream *relaycommon.StreamStatus) 
 	if c != nil {
 		channelID = c.GetInt("channel_id")
 	}
+	if common.IsDataNode && state.Successful && channelID > 0 {
+		model.ClearDataNodeChannelCooldown(channelID)
+	}
 	state.AddEvent(PolicyEvent{ChannelID: channelID, Decision: decision})
 }
 

@@ -538,6 +538,30 @@ func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preCon
 	})
 }
 
+// NotifyUserQuotaAfterDataNodeSettlement sends the low-quota reminder once a
+// data-node settlement crosses the user's configured threshold.
+func NotifyUserQuotaAfterDataNodeSettlement(userID int, balanceBefore, balanceAfter int64) {
+	if userID <= 0 || balanceAfter >= balanceBefore {
+		return
+	}
+	gopool.Go(func() {
+		user, err := model.GetUserById(userID, false)
+		if err != nil || user == nil || user.Status != common.UserStatusEnabled {
+			return
+		}
+		userSetting := user.GetSetting()
+		if !quotaReminderDue(userSetting, balanceBefore, balanceAfter) {
+			return
+		}
+		lang := userSetting.Language
+		prompt := i18n.Translate(lang, i18n.MsgNotifyQuotaLowTitle)
+		content, values := quotaNotifyContent(lang, userSetting.NotifyType, prompt, logger.FormatQuota(int(balanceAfter)))
+		if err := NotifyUser(user.Id, user.Email, userSetting, dto.NewNotify(dto.NotifyTypeQuotaExceed, prompt, content, values)); err != nil {
+			common.SysError(common.LogText("failed to send quota notify to user %d: %s", user.Id, err.Error()))
+		}
+	})
+}
+
 func checkAndSendSubscriptionQuotaNotify(relayInfo *relaycommon.RelayInfo) {
 	gopool.Go(func() {
 		if relayInfo == nil {

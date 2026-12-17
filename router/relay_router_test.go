@@ -146,6 +146,51 @@ func TestGeminiRelayHandsLongRunningPredictionToPluginRoute(t *testing.T) {
 	}
 }
 
+func TestSetDataNodeRouterExposesCoreEndpointsAndCORSBeforeSnapshotGate(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	oldDataNode, oldReady := common.IsDataNode, common.DataNodeReady
+	t.Cleanup(func() {
+		common.IsDataNode, common.DataNodeReady = oldDataNode, oldReady
+	})
+	common.IsDataNode = true
+	common.DataNodeReady = func() bool { return false }
+
+	engine := gin.New()
+	SetDataNodeRouter(engine)
+
+	routes := make(map[string]bool)
+	for _, r := range engine.Routes() {
+		routes[r.Method+" "+r.Path] = true
+	}
+	for _, expected := range []string{
+		"POST /v1/responses",
+		"POST /v1/images/generations",
+		"POST /v1/images/edits",
+		"POST /v1/chat/completions",
+		"POST /v1/messages",
+		"GET /v1/dashboard/billing/subscription",
+		"GET /v1/dashboard/billing/usage",
+	} {
+		assert.True(t, routes[expected], "missing data node route %s", expected)
+	}
+
+	// Stale snapshot 503 and OPTIONS preflight must still carry CORS headers.
+	staleReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
+	staleReq.Header.Set("Origin", "https://www.wende-ai.cn")
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, staleReq)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Equal(t, "*", rec.Header().Get("Access-Control-Allow-Origin"))
+
+	preflight := httptest.NewRequest(http.MethodOptions, "/v1/responses", nil)
+	preflight.Header.Set("Origin", "https://www.wende-ai.cn")
+	preflight.Header.Set("Access-Control-Request-Method", "POST")
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, preflight)
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Equal(t, "*", rec.Header().Get("Access-Control-Allow-Origin"))
+}
+
 func setupRelayRouterTestDB(t *testing.T) {
 	t.Helper()
 

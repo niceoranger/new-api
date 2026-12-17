@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 )
 
@@ -119,6 +120,124 @@ func (r *Registry) register(source string, options Options, factory bool) (*Load
 
 func (r *Registry) Get(platform string) (*LoadedPlugin, bool) {
 	return r.Generation().Get(platform)
+}
+
+// ActiveFactory returns the active built-in plugin for key only when the master
+// switch is enabled, key is not disabled, key is not shadowed by an override,
+// and the published generation currently serves that exact factory plugin.
+func (r *Registry) ActiveFactory(key string) (*LoadedPlugin, bool) {
+	if key == "" || !r.masterEnabled.Load() {
+		return nil, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if _, disabled := r.disabledFactory[key]; disabled {
+		return nil, false
+	}
+	if _, overridden := r.override[key]; overridden {
+		return nil, false
+	}
+	if _, activeOverridden := r.activeOverride[key]; activeOverridden {
+		return nil, false
+	}
+	plugin, ok := r.factory[key]
+	if !ok || plugin == nil {
+		return nil, false
+	}
+	gen := r.generation.Load()
+	if gen == nil {
+		return nil, false
+	}
+	active, ok := gen.Get(key)
+	if !ok || active != plugin {
+		return nil, false
+	}
+	return plugin, true
+}
+
+// RestrictToStaticAPIKeyProviders disables every built-in plugin except
+// relay-only provider plugins that use static API keys without credential
+// refresh, revocation, or token exchange.
+func (r *Registry) RestrictToStaticAPIKeyProviders() {
+	r.mu.RLock()
+	disabled := make([]string, 0, len(r.factory))
+	for key, plugin := range r.factory {
+		if !IsStaticAPIKeyProviderPlugin(plugin) {
+			disabled = append(disabled, key)
+		}
+	}
+	r.mu.RUnlock()
+	r.SetDisabledFactoryKeys(disabled)
+}
+
+// IsStaticAPIKeyProviderPlugin reports whether plugin is a relay-only provider
+// plugin eligible for read-only execution on a data node (no task or request
+// transform part, and no refresh, exchangeKey, revoke, or credentialRejected
+// hooks).
+func IsStaticAPIKeyProviderPlugin(plugin *LoadedPlugin) bool {
+	if plugin == nil || !plugin.Meta.HasProviderPart() {
+		return false
+	}
+	if plugin.Meta.HasTaskPart() || plugin.Meta.HasTransformPart() {
+		return false
+	}
+	for _, hook := range []string{"refresh", "exchangeKey", "revoke", "credentialRejected"} {
+		if plugin.HasProviderHook(hook) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsStaticAPIKeyCredential reports whether cred belongs to a static-API-key
+// provider plugin and carries only a non-expiring, active {"api_key": "..."}
+// payload with no injected headers or query parameters.
+func IsStaticAPIKeyCredential(plugin *LoadedPlugin, cred *Credential) bool {
+	if !IsStaticAPIKeyProviderPlugin(plugin) || cred == nil {
+		return false
+	}
+	if cred.Plugin != plugin.Meta.Key || cred.NeedsLogin || cred.ExpiresAt != 0 {
+		return false
+	}
+	if len(cred.Headers) != 0 || len(cred.Query) != 0 {
+		return false
+	}
+	var fields map[string]any
+	if err := common.Unmarshal(cred.Data, &fields); err != nil || len(fields) != 1 {
+		return false
+	}
+	apiKey, ok := fields["api_key"].(string)
+	return ok && strings.TrimSpace(apiKey) != ""
+}
+
+// IsStaticAPIKeyChannelKey reports whether rawKey is non-empty and every line
+// is either a plain static API key or a static-API-key plugin credential for
+// plugin.
+func IsStaticAPIKeyChannelKey(plugin *LoadedPlugin, rawKey string) bool {
+	if !IsStaticAPIKeyProviderPlugin(plugin) {
+		return false
+	}
+	trimmed := strings.TrimSpace(rawKey)
+	if trimmed == "" {
+		return false
+	}
+	for rawLine := range strings.SplitSeq(trimmed, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		cred, ok := ParseCredential(line)
+		if !ok {
+			if strings.HasPrefix(line, "{") && strings.Contains(line, CredentialType) {
+				return false
+			}
+			continue
+		}
+		if !IsStaticAPIKeyCredential(plugin, cred) {
+			return false
+		}
+	}
+	return true
 }
 
 // GetIgnoringMasterSwitch returns the plugin of key as Get does, and with

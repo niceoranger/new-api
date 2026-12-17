@@ -45,45 +45,65 @@ type Snapshot struct {
 	Options    map[string]string `json:"options"`
 	CountToken bool              `json:"count_token"`
 	LogConsume bool              `json:"log_consume"`
+	ErrorLog   bool              `json:"error_log,omitempty"`
 }
 
 type SnapshotUser struct {
-	ID       int    `json:"id"`
-	Username string `json:"username"`
-	Group    string `json:"group"`
-	RecordIP bool   `json:"record_ip"`
-	Language string `json:"language"`
+	ID                    int    `json:"id"`
+	Username              string `json:"username"`
+	Group                 string `json:"group"`
+	RecordIP              bool   `json:"record_ip"`
+	Language              string `json:"language"`
+	IsAdmin               bool   `json:"is_admin,omitempty"`
+	AcceptUnsetRatioModel bool   `json:"accept_unset_ratio_model,omitempty"`
 }
 
 type SnapshotToken struct {
-	ID            int     `json:"id"`
-	UserID        int     `json:"user_id"`
-	Lookup        string  `json:"lookup"`
-	Name          string  `json:"name"`
-	Expires       int64   `json:"expires"`
-	Group         string  `json:"group"`
-	LimitsEnabled bool    `json:"limits_enabled"`
-	Models        string  `json:"models"`
-	AllowIPs      *string `json:"allow_ips"`
-	Unlimited     bool    `json:"unlimited_quota"`
-	RemainQuota   int     `json:"remain_quota"`
+	ID              int     `json:"id"`
+	UserID          int     `json:"user_id"`
+	Lookup          string  `json:"lookup"`
+	Name            string  `json:"name"`
+	Expires         int64   `json:"expires"`
+	Group           string  `json:"group"`
+	LimitsEnabled   bool    `json:"limits_enabled"`
+	Models          string  `json:"models"`
+	AllowIPs        *string `json:"allow_ips"`
+	Unlimited       bool    `json:"unlimited_quota"`
+	RemainQuota     int     `json:"remain_quota"`
+	AutoGroups      string  `json:"auto_groups,omitempty"`
+	CrossGroupRetry bool    `json:"cross_group_retry,omitempty"`
+}
+
+// SnapshotChannelInfo carries multi-key routing configuration without the
+// mutable polling index, which each node keeps in memory across reloads.
+type SnapshotChannelInfo struct {
+	IsMultiKey         bool        `json:"is_multi_key"`
+	MultiKeySize       int         `json:"multi_key_size,omitempty"`
+	MultiKeyStatusList map[int]int `json:"multi_key_status_list,omitempty"`
+	MultiKeyMode       string      `json:"multi_key_mode,omitempty"`
 }
 
 type SnapshotChannel struct {
-	ID            int     `json:"id"`
-	Type          int     `json:"type"`
-	Name          string  `json:"name"`
-	Key           string  `json:"key"`
-	Models        string  `json:"models"`
-	Groups        string  `json:"groups"`
-	Priority      *int64  `json:"priority"`
-	Weight        *uint   `json:"weight"`
-	ModelMapping  *string `json:"model_mapping"`
-	StatusMapping *string `json:"status_mapping"`
-	BaseURL       *string `json:"base_url"`
-	Other         string  `json:"other"`
-	OtherSettings string  `json:"settings"`
-	Setting       *string `json:"setting"`
+	ID                 int                  `json:"id"`
+	Type               int                  `json:"type"`
+	Name               string               `json:"name"`
+	Key                string               `json:"key"`
+	OpenAIOrganization *string              `json:"openai_organization,omitempty"`
+	Models             string               `json:"models"`
+	Groups             string               `json:"groups"`
+	Priority           *int64               `json:"priority"`
+	Weight             *uint                `json:"weight"`
+	AutoBan            *int                 `json:"auto_ban,omitempty"`
+	Tag                *string              `json:"tag,omitempty"`
+	ModelMapping       *string              `json:"model_mapping"`
+	StatusMapping      *string              `json:"status_mapping"`
+	BaseURL            *string              `json:"base_url"`
+	Other              string               `json:"other"`
+	OtherSettings      string               `json:"settings"`
+	Setting            *string              `json:"setting"`
+	ParamOverride      *string              `json:"param_override,omitempty"`
+	HeaderOverride     *string              `json:"header_override,omitempty"`
+	ChannelInfo        *SnapshotChannelInfo `json:"channel_info,omitempty"`
 }
 
 type SnapshotAbility struct {
@@ -110,7 +130,7 @@ func VerifyTokenProof(req ReserveRequest, key string) bool {
 func snapshotMAC(secret []byte, purpose, node, nonce, fingerprint string, status int, body []byte) string {
 	sum := sha256.Sum256(body)
 	mac := hmac.New(sha256.New, secret)
-	_, _ = fmt.Fprintf(mac, "%s\n%s\n%s\n%d\n%x", purpose, node, nonce, status, sum)
+	_, _ = fmt.Fprintf(mac, "%s\n%s\n%s\n%s\n%d\n%x", purpose, node, nonce, fingerprint, status, sum)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -123,7 +143,19 @@ func VerifySnapshotResponse(secret []byte, node, nonce, fingerprint string, stat
 	return hmac.Equal([]byte(expected), []byte(signature))
 }
 
+// SnapshotContentFingerprint hashes the stable routing and auth view of a
+// snapshot. Mutable token RemainQuota is excluded so every billing mutation on
+// the control plane does not invalidate NotModified responses; exhausted tokens
+// are omitted from Tokens by buildSnapshot and still change the fingerprint.
 func SnapshotContentFingerprint(snapshot *Snapshot) (string, error) {
+	if snapshot != nil && len(snapshot.Tokens) > 0 {
+		copied := *snapshot
+		copied.Tokens = append([]SnapshotToken(nil), snapshot.Tokens...)
+		for i := range copied.Tokens {
+			copied.Tokens[i].RemainQuota = 0
+		}
+		snapshot = &copied
+	}
 	payload, err := common.Marshal(snapshot)
 	if err != nil {
 		return "", err

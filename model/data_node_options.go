@@ -29,9 +29,12 @@ var dataNodeOptionKeys = []string{
 	"billing_setting.billing_mode", "billing_setting.billing_expr", operation_setting.ToolPriceOptionKey,
 	"QuotaPerUnit", "SelfUseModeEnabled", "quota_setting.enable_free_model_pre_consume", "quota_setting.pre_consume_multiplier",
 	"GroupRatio", "GroupGroupRatio", "UserUsableGroups", "group_ratio_setting.group_special_usable_group",
+	"AutoGroups", "MaxTokenAutoGroups",
 	"ModelRequestRateLimitEnabled", "ModelRequestRateLimitDurationMinutes", "ModelRequestRateLimitCount",
 	"ModelRequestRateLimitSuccessCount", "ModelRequestRateLimitGroup",
 	"RetryTimes", "AutomaticRetryStatusCodes",
+	"AutomaticDisableChannelEnabled", "AutomaticDisableStatusCodes",
+	"general_setting.ping_interval_enabled", "general_setting.ping_interval_seconds",
 	// Model suffix resolution determines both the channel match and the billing name.
 	"global.thinking_model_blacklist", "global.effort_tail_model_ids", "claude.thinking_adapter_enabled", "gemini.thinking_adapter_enabled",
 	"global.pass_through_request_enabled", "global.chat_completions_to_responses_policy",
@@ -61,7 +64,14 @@ func DataNodeOptions() map[string]string {
 	options["GroupGroupRatio"] = ratio_setting.GroupGroupRatio2JSONString()
 	options["group_ratio_setting.group_special_usable_group"] = ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.MarshalJSONString()
 	options["UserUsableGroups"] = setting.UserUsableGroups2JSONString()
+	options["AutoGroups"] = setting.AutoGroups2JsonString()
+	options["MaxTokenAutoGroups"] = strconv.Itoa(setting.GetMaxTokenAutoGroups())
 	options["ModelRequestRateLimitGroup"] = setting.ModelRequestRateLimitGroup2JSONString()
+	options["AutomaticDisableChannelEnabled"] = strconv.FormatBool(common.AutomaticDisableChannelEnabled)
+	options["AutomaticDisableStatusCodes"] = operation_setting.AutomaticDisableStatusCodesToString()
+	general := operation_setting.GetGeneralSetting()
+	options["general_setting.ping_interval_enabled"] = strconv.FormatBool(general.PingIntervalEnabled)
+	options["general_setting.ping_interval_seconds"] = strconv.Itoa(general.PingIntervalSeconds)
 	modes := billing_setting.GetBillingModeCopy()
 	expressions := billing_setting.GetBillingExprCopy()
 	for model, expression := range expressions {
@@ -176,9 +186,31 @@ func validateDataNodeOption(key, value string) error {
 	case operation_setting.ToolPriceOptionKey:
 		return operation_setting.ValidateToolPricesJSON(value)
 	case "SelfUseModeEnabled", "ModelRequestRateLimitEnabled", "quota_setting.enable_free_model_pre_consume",
-		"claude.thinking_adapter_enabled", "gemini.thinking_adapter_enabled", "global.pass_through_request_enabled":
+		"claude.thinking_adapter_enabled", "gemini.thinking_adapter_enabled", "global.pass_through_request_enabled",
+		"AutomaticDisableChannelEnabled", "general_setting.ping_interval_enabled":
 		if value != "true" && value != "false" {
 			return fmt.Errorf("expected true or false")
+		}
+	case "general_setting.ping_interval_seconds":
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 || n > 3600 {
+			return fmt.Errorf("expected ping interval seconds between 1 and 3600")
+		}
+	case "AutomaticDisableStatusCodes":
+		if _, err := operation_setting.ParseHTTPStatusCodeRanges(value); err != nil {
+			return err
+		}
+	case "MaxTokenAutoGroups":
+		return setting.ValidateMaxTokenAutoGroups(value)
+	case "AutoGroups":
+		var groups []*string
+		if err := common.UnmarshalJsonStr(value, &groups); err != nil || groups == nil {
+			return fmt.Errorf("expected group names")
+		}
+		for _, name := range groups {
+			if name == nil || strings.TrimSpace(*name) == "" {
+				return fmt.Errorf("empty group name")
+			}
 		}
 	case "ModelRequestRateLimitCount", "ModelRequestRateLimitSuccessCount", "ModelRequestRateLimitDurationMinutes":
 		n, err := strconv.Atoi(value)

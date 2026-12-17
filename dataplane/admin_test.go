@@ -36,8 +36,24 @@ func TestDataNodeAdminCLIStatusRequeueAndUnresolved(t *testing.T) {
 	assert.NotContains(t, out.String(), "req-dead")
 
 	out.Reset()
+	require.Equal(t, 0, RunAdminCLI([]string{"-store", storePath, "list-dead"}, &out))
+	assert.Contains(t, out.String(), "request_id=req-dead")
+	assert.Contains(t, out.String(), "reservation_not_found")
+
+	out.Reset()
 	require.Equal(t, 0, RunAdminCLI([]string{"-store", storePath, "requeue-dead"}, &out))
 	assert.Contains(t, out.String(), "requeued=1")
+
+	out.Reset()
+	require.Equal(t, 0, RunAdminCLI([]string{"-store", storePath, "resolve-unresolved", "-request-id", "req-open", "-action", "settle", "-actual-quota", "42"}, &out))
+	assert.Contains(t, out.String(), "action=settle actual_quota=42")
+
+	out.Reset()
+	require.Equal(t, 0, RunAdminCLI([]string{"-store", storePath, "export"}, &out))
+	assert.Contains(t, out.String(), `"record_type":"execution"`)
+	assert.Contains(t, out.String(), `"record_type":"outbox"`)
+	assert.NotContains(t, out.String(), "reserve_json")
+	assert.NotContains(t, out.String(), "log_json")
 
 	store, err = OpenStore(storePath)
 	require.NoError(t, err)
@@ -45,6 +61,22 @@ func TestDataNodeAdminCLIStatusRequeueAndUnresolved(t *testing.T) {
 	events, err = store.Events()
 	require.NoError(t, err)
 	assert.Equal(t, OutboxPending, events[0].State)
+	// Prune deletes only old acked/terminal records and keeps pending ones.
+	require.NoError(t, store.RecordReserved("req-old", 10, now-40*86400))
+	require.NoError(t, store.EnqueueSettle("req-old", 10, now-40*86400))
+	oldEvents, err := store.Events()
+	require.NoError(t, err)
+	for _, ev := range oldEvents {
+		if ev.RequestID == "req-old" {
+			require.NoError(t, store.MarkAcked(ev.Id, now-40*86400))
+		}
+	}
+	require.NoError(t, store.Close())
+
+	out.Reset()
+	require.Equal(t, 0, RunAdminCLI([]string{"-store", storePath, "prune", "-days", "30"}, &out))
+	assert.Contains(t, out.String(), "pruned_events=1")
+	assert.Contains(t, out.String(), "pruned_executions=1")
 
 	out.Reset()
 	require.Equal(t, 2, RunAdminCLI([]string{"-store", storePath, "bogus"}, &out))

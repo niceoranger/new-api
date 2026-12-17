@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 
 	"github.com/stretchr/testify/assert"
@@ -245,4 +246,45 @@ func TestGapsCheckPluginKeys(t *testing.T) {
 			assert.Equal(t, tc.wantParams, message.Params)
 		})
 	}
+}
+
+func TestDataNodeBlocksPluginCredentialRefreshAndExchange(t *testing.T) {
+	prevDataNode := common.IsDataNode
+	prevDB := model.DB
+	common.IsDataNode = true
+	model.DB = nil
+	t.Cleanup(func() {
+		common.IsDataNode = prevDataNode
+		model.DB = prevDB
+		model.ClearDataNodeChannelCooldown(901)
+	})
+
+	staticPlugin, err := jsplugin.CompilePlugin(`export const meta = { apiVersion: 1, key: "static-ok", name: "Static", version: "1.0.0", author: { name: "t" }, relay: [{ incoming_path: "/v1/chat/completions", upstream_path: "/v1/chat/completions" }] };`, jsplugin.Options{Key: "static-ok"})
+	require.NoError(t, err)
+	refreshPlugin, err := jsplugin.CompilePlugin(`export const meta = { apiVersion: 1, key: "oauth-no", name: "OAuth", version: "1.0.0", author: { name: "t" }, relay: [{ incoming_path: "/v1/chat/completions", upstream_path: "/v1/chat/completions" }] }; export function refresh() { return {}; }`, jsplugin.Options{Key: "oauth-no"})
+	require.NoError(t, err)
+
+	staticLine, err := (jsplugin.Credential{Plugin: "static-ok", Data: json.RawMessage(`{"api_key":"sk-1"}`)}).Line()
+	require.NoError(t, err)
+	expiringLine, err := (jsplugin.Credential{Plugin: "static-ok", Data: json.RawMessage(`{"api_key":"sk-2"}`), ExpiresAt: time.Now().Add(time.Hour).Unix()}).Line()
+	require.NoError(t, err)
+	oauthLine, err := (jsplugin.Credential{Plugin: "oauth-no", Data: json.RawMessage(`{"api_key":"sk-3"}`)}).Line()
+	require.NoError(t, err)
+
+	got, err := FreshPluginCredentialLine(context.Background(), staticPlugin, 901, 0, staticLine)
+	require.NoError(t, err)
+	assert.Equal(t, staticLine, got)
+
+	_, err = FreshPluginCredentialLine(context.Background(), staticPlugin, 901, 0, expiringLine)
+	assert.Error(t, err)
+	_, err = FreshPluginCredentialLine(context.Background(), refreshPlugin, 901, 0, oauthLine)
+	assert.Error(t, err)
+	_, err = RefreshPluginCredential(context.Background(), 901, 0, staticLine)
+	assert.Error(t, err)
+	_, err = PluginKeyToken(context.Background(), staticPlugin, 901, "sk-1", nil, "https://vendor.example", "")
+	assert.Error(t, err)
+
+	// Must mark in-memory cooldown without dereferencing nil model.DB.
+	DisablePluginCredentialForLogin(901, "static", false, true, staticLine)
+	assert.True(t, model.IsDataNodeChannelInCooldown(901))
 }

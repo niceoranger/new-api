@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -95,7 +97,18 @@ func NewClient(baseURL, nodeID string, secret []byte, httpClient *http.Client) (
 	parsed.Path = ""
 	parsed.RawPath = ""
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 15 * time.Second}
+		var transport *http.Transport
+		if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+			transport = base.Clone()
+		} else {
+			transport = &http.Transport{}
+		}
+		transport.MaxIdleConns = 256
+		transport.MaxIdleConnsPerHost = 128
+		transport.IdleConnTimeout = 90 * time.Second
+		transport.TLSHandshakeTimeout = 10 * time.Second
+		transport.ForceAttemptHTTP2 = true
+		httpClient = &http.Client{Timeout: 15 * time.Second, Transport: transport}
 	}
 	// A path-bound signature must not follow redirects, even with a custom transport.
 	client := *httpClient
@@ -127,7 +140,29 @@ func (c *Client) Release(ctx context.Context, req nodebilling.ReleaseRequest) (*
 	return c.call(ctx, ReleasePath, req)
 }
 
-func (c *Client) call(ctx context.Context, path string, payload any) (*nodebilling.Reservation, error) {
+func (c *Client) BillingSummary(ctx context.Context, req nodebilling.BillingSummaryRequest) (*nodebilling.BillingSummary, error) {
+	if err := req.Validate(); err != nil {
+		return nil, &InvalidRequestError{Err: err}
+	}
+	envelope, err := c.postEnvelope(ctx, nodebilling.BillingSummaryPath, req)
+	if err != nil {
+		return nil, err
+	}
+	if envelope.Summary == nil {
+		return nil, errors.New("missing control billing summary")
+	}
+	return envelope.Summary, nil
+}
+
+func (c *Client) ReportErrorLog(ctx context.Context, req nodebilling.ErrorLogRequest) error {
+	if err := req.Validate(); err != nil {
+		return &InvalidRequestError{Err: err}
+	}
+	_, err := c.postEnvelope(ctx, nodebilling.ErrorLogPath, req)
+	return err
+}
+
+func (c *Client) postEnvelope(ctx context.Context, path string, payload any) (*nodebilling.Response, error) {
 	body, err := common.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -175,6 +210,14 @@ func (c *Client) call(ctx context.Context, path string, payload any) (*nodebilli
 	if envelope.Error != nil {
 		return nil, &APIError{Status: response.StatusCode, Code: envelope.Error.Code, Message: envelope.Error.Message}
 	}
+	return &envelope, nil
+}
+
+func (c *Client) call(ctx context.Context, path string, payload any) (*nodebilling.Reservation, error) {
+	envelope, err := c.postEnvelope(ctx, path, payload)
+	if err != nil {
+		return nil, err
+	}
 	r := envelope.Reservation
 	if r == nil || r.NodeID != c.nodeID {
 		return nil, errors.New("missing or mismatched control reservation")
@@ -212,9 +255,16 @@ type Sender struct {
 	Store     *Store
 	Now       func() time.Time
 	Batch     int
+	Workers   int
 	BaseDelay time.Duration
 	MaxDelay  time.Duration
 }
+
+const (
+	defaultSenderBatch            = 128
+	defaultSenderWorkers          = 16
+	maxConsecutiveTransportErrors = 3
+)
 
 func (s *Sender) FlushOnce(ctx context.Context) (FlushResult, error) {
 	result := FlushResult{}
@@ -225,10 +275,16 @@ func (s *Sender) FlushOnce(ctx context.Context) (FlushResult, error) {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	now := nowFn()
-	events, err := s.Store.PendingEvents(now.Unix(), s.Batch)
+	batch := s.Batch
+	if batch <= 0 {
+		batch = defaultSenderBatch
+	}
+	events, err := s.Store.PendingEvents(nowFn().Unix(), batch)
 	if err != nil {
 		return result, err
+	}
+	if len(events) == 0 {
+		return result, nil
 	}
 	baseDelay := s.BaseDelay
 	if baseDelay <= 0 {
@@ -238,13 +294,19 @@ func (s *Sender) FlushOnce(ctx context.Context) (FlushResult, error) {
 	if maxDelay <= 0 {
 		maxDelay = 5 * time.Minute
 	}
+	workers := s.Workers
+	if workers <= 0 {
+		workers = defaultSenderWorkers
+	}
+	workers = min(workers, len(events))
+
+	var mu sync.Mutex
 	var firstErr error
 	var storeErr error
-	for _, event := range events {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		result.Processed++
+	var consecutiveTransport atomic.Int32
+	var transportDown atomic.Bool
+
+	process := func(event DataNodeOutboxEvent) {
 		var callErr error
 		switch event.Kind {
 		case OutboxKindSettle:
@@ -265,27 +327,43 @@ func (s *Sender) FlushOnce(ctx context.Context) (FlushResult, error) {
 		default:
 			callErr = fmt.Errorf("unknown outbox event kind %q", event.Kind)
 		}
-		// A transition the store refuses to record is reported separately and
-		// is not counted: the event keeps its previous state and is picked up
-		// by a later pass.
+		doneAt := nowFn()
 		if callErr == nil {
-			if markErr := s.Store.MarkAcked(event.Id, now.Unix()); markErr != nil {
+			consecutiveTransport.Store(0)
+			if markErr := s.Store.MarkAcked(event.Id, doneAt.Unix()); markErr != nil {
+				mu.Lock()
+				result.Processed++
 				storeErr = errors.Join(storeErr, markErr)
-				continue
+				mu.Unlock()
+				return
 			}
+			mu.Lock()
+			result.Processed++
 			result.Acked++
-			continue
+			mu.Unlock()
+			return
 		}
-		if firstErr == nil {
-			firstErr = callErr
+		var apiErr *APIError
+		var invalidErr *InvalidRequestError
+		if errors.As(callErr, &apiErr) || errors.As(callErr, &invalidErr) {
+			consecutiveTransport.Store(0)
+		} else if consecutiveTransport.Add(1) >= maxConsecutiveTransportErrors {
+			transportDown.Store(true)
 		}
 		if IsPermanent(callErr) {
-			if markErr := s.Store.MarkDead(event.Id, callErr.Error(), now.Unix()); markErr != nil {
-				storeErr = errors.Join(storeErr, markErr)
-				continue
+			markErr := s.Store.MarkDead(event.Id, callErr.Error(), doneAt.Unix())
+			mu.Lock()
+			result.Processed++
+			if firstErr == nil {
+				firstErr = callErr
 			}
-			result.Dead++
-			continue
+			if markErr != nil {
+				storeErr = errors.Join(storeErr, markErr)
+			} else {
+				result.Dead++
+			}
+			mu.Unlock()
+			return
 		}
 		delay := baseDelay
 		for range event.Attempts {
@@ -298,12 +376,68 @@ func (s *Sender) FlushOnce(ctx context.Context) (FlushResult, error) {
 		if delay > maxDelay {
 			delay = maxDelay
 		}
-		nextAt := now.Add(delay).Unix()
-		if markErr := s.Store.MarkRetry(event.Id, callErr.Error(), nextAt, now.Unix()); markErr != nil {
-			storeErr = errors.Join(storeErr, markErr)
-			continue
+		nextAt := doneAt.Add(delay).Unix()
+		markErr := s.Store.MarkRetry(event.Id, callErr.Error(), nextAt, doneAt.Unix())
+		mu.Lock()
+		result.Processed++
+		if firstErr == nil {
+			firstErr = callErr
 		}
-		result.Retried++
+		if markErr != nil {
+			storeErr = errors.Join(storeErr, markErr)
+		} else {
+			result.Retried++
+		}
+		mu.Unlock()
+	}
+
+	if workers == 1 {
+		for _, event := range events {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+			if transportDown.Load() {
+				break
+			}
+			process(event)
+		}
+		return result, errors.Join(firstErr, storeErr)
+	}
+
+	queue := make(chan DataNodeOutboxEvent)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for event := range queue {
+				if ctx.Err() != nil || transportDown.Load() {
+					continue
+				}
+				process(event)
+			}
+		})
+	}
+	var ctxErr error
+	for _, event := range events {
+		if err := ctx.Err(); err != nil {
+			ctxErr = err
+			break
+		}
+		if transportDown.Load() {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			ctxErr = ctx.Err()
+		case queue <- event:
+		}
+		if ctxErr != nil {
+			break
+		}
+	}
+	close(queue)
+	wg.Wait()
+	if ctxErr != nil {
+		return result, ctxErr
 	}
 	return result, errors.Join(firstErr, storeErr)
 }

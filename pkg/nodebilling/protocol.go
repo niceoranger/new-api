@@ -21,9 +21,13 @@ const (
 	HeaderTimestamp = "X-Data-Timestamp"
 	HeaderSignature = "X-Data-Signature"
 
-	ReservationReserved = "reserved"
-	ReservationSettled  = "settled"
-	ReservationReleased = "released"
+	ReservationReserved  = "reserved"
+	ReservationSettled   = "settled"
+	ReservationReleased  = "released"
+	ExpiredReleaseReason = "expired without settlement"
+
+	BillingSummaryPath = "/internal/data-node/v1/billing-summary"
+	ErrorLogPath       = "/internal/data-node/v1/error-log"
 
 	MaxBodyBytes   = 32 << 10
 	MaxClockSkew   = 5 * time.Minute
@@ -64,6 +68,7 @@ const (
 	CodeReservationConflict     = "reservation_conflict"
 	CodeReservationStateInvalid = "reservation_state_invalid"
 	CodeQuotaOverflow           = "quota_overflow"
+	CodeSubscriptionUnsupported = "subscription_unsupported"
 )
 
 func IsProtocolErrorCode(code string) bool {
@@ -82,7 +87,8 @@ func IsBusinessErrorCode(code string) bool {
 	switch code {
 	case CodeAccountUnavailable, CodeTokenUnavailable, CodeInsufficientQuota,
 		CodeGroupNotAllowed, CodeModelNotAllowed, CodeReservationNotFound,
-		CodeReservationConflict, CodeReservationStateInvalid, CodeQuotaOverflow:
+		CodeReservationConflict, CodeReservationStateInvalid, CodeQuotaOverflow,
+		CodeSubscriptionUnsupported:
 		return true
 	}
 	return false
@@ -100,9 +106,12 @@ type ReserveRequest struct {
 	PriceVersion   string `json:"price_version"`
 	ClientIP       string `json:"client_ip,omitempty"`
 	TokenProof     string `json:"token_proof,omitempty"`
-	// Only the control plane sets admission limits.
-	MaxOpenHolds         int `json:"-"`
-	MaxRequestsPerMinute int `json:"-"`
+	// Only the control plane sets admission checks and limits.
+	MaxOpenHolds         int    `json:"-"`
+	MaxRequestsPerMinute int    `json:"-"`
+	ExpectedPriceVersion string `json:"-"`
+	ScopeDenied          bool   `json:"-"`
+	AllowZeroBalance     bool   `json:"-"`
 }
 
 // Proof binds this hold to the API key supplied to the relay, independently
@@ -172,8 +181,113 @@ type Reservation struct {
 }
 
 type Response struct {
-	Reservation *Reservation `json:"reservation,omitempty"`
-	Error       *APIError    `json:"error,omitempty"`
+	Reservation *Reservation    `json:"reservation,omitempty"`
+	Summary     *BillingSummary `json:"summary,omitempty"`
+	Error       *APIError       `json:"error,omitempty"`
+}
+
+// BillingSummaryRequest asks the control plane for a token or wallet balance
+// summary for OpenAI-compatible dashboard endpoints. Proof binds the request
+// to the caller's API key so a node cannot query arbitrary accounts.
+type BillingSummaryRequest struct {
+	Nonce      string `json:"nonce"`
+	UserID     int    `json:"user_id"`
+	TokenID    int    `json:"token_id"`
+	TokenProof string `json:"token_proof"`
+}
+
+func (r BillingSummaryRequest) Proof(key string) string {
+	mac := hmac.New(sha256.New, []byte(key))
+	_, _ = fmt.Fprintf(mac, "summary-v1\n%s\n%d\n%d", r.Nonce, r.UserID, r.TokenID)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func VerifyBillingSummaryProof(req BillingSummaryRequest, key string) bool {
+	return hmac.Equal([]byte(req.Proof(key)), []byte(req.TokenProof))
+}
+
+func (r BillingSummaryRequest) Validate() error {
+	if err := validateIdentifier("nonce", r.Nonce, MaxRequestID); err != nil {
+		return err
+	}
+	if r.UserID <= 0 || r.TokenID <= 0 {
+		return errors.New("user_id and token_id must be positive")
+	}
+	if decoded, err := hex.DecodeString(r.TokenProof); err != nil || len(decoded) != sha256.Size {
+		return errors.New("invalid token proof")
+	}
+	return nil
+}
+
+type BillingSummary struct {
+	RemainQuota      int     `json:"remain_quota"`
+	UsedQuota        int     `json:"used_quota"`
+	ExpiredTime      int64   `json:"expired_time"`
+	UnlimitedQuota   bool    `json:"unlimited_quota"`
+	QuotaDisplayType string  `json:"quota_display_type"`
+	QuotaPerUnit     float64 `json:"quota_per_unit"`
+	USDExchangeRate  float64 `json:"usd_exchange_rate"`
+}
+
+// ErrorLogRequest reports a best-effort failed relay attempt from a data node
+// to the control plane's log database, kept separate from the billing outbox.
+type ErrorLogRequest struct {
+	UserID            int    `json:"user_id"`
+	TokenID           int    `json:"token_id"`
+	Username          string `json:"username"`
+	TokenName         string `json:"token_name"`
+	ModelName         string `json:"model_name"`
+	ChannelID         int    `json:"channel_id"`
+	Group             string `json:"group"`
+	Content           string `json:"content"`
+	UseTime           int    `json:"use_time"`
+	IsStream          bool   `json:"is_stream"`
+	IP                string `json:"ip,omitempty"`
+	RequestID         string `json:"request_id"`
+	UpstreamRequestID string `json:"upstream_request_id,omitempty"`
+	Other             string `json:"other,omitempty"`
+	CreatedAt         int64  `json:"created_at"`
+}
+
+func (r ErrorLogRequest) Validate() error {
+	if r.UserID < 0 || r.TokenID < 0 || r.ChannelID < 0 {
+		return errors.New("error log identifiers must be non-negative")
+	}
+	if r.CreatedAt <= 0 || r.UseTime < 0 || r.UseTime > common.MaxQuota {
+		return errors.New("invalid error log timestamp or duration")
+	}
+	if len(r.ModelName) > MaxModelLength || len(r.Group) > MaxGroupLength ||
+		len(r.Username) > 255 || len(r.TokenName) > 255 || len(r.IP) > 64 ||
+		len(r.RequestID) > 64 || len(r.UpstreamRequestID) > 128 {
+		return errors.New("error log identifier fields are too long")
+	}
+	for _, v := range []string{r.ModelName, r.Group, r.Username, r.TokenName, r.Content, r.Other, r.IP, r.RequestID, r.UpstreamRequestID} {
+		if !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
+			return errors.New("invalid error log text")
+		}
+	}
+	if len(r.Content)+len(r.Other) > MaxLogBytes {
+		return errors.New("error log is too large")
+	}
+	return nil
+}
+
+// ReconcileRecord is a sanitized JSONL record exported by data-node-admin and
+// compared against control-plane reservations by data-node-reconcile.
+type ReconcileRecord struct {
+	RecordType    string `json:"record_type"`
+	NodeID        string `json:"node_id"`
+	RequestID     string `json:"request_id"`
+	State         string `json:"state"`
+	Kind          string `json:"kind,omitempty"`
+	ReservedQuota int64  `json:"reserved_quota,omitempty"`
+	ActualQuota   *int64 `json:"actual_quota,omitempty"`
+	ChannelID     int    `json:"channel_id,omitempty"`
+	Attempts      int    `json:"attempts,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	CreatedAt     int64  `json:"created_at,omitempty"`
+	UpdatedAt     int64  `json:"updated_at,omitempty"`
 }
 
 // APIError is the control plane's error envelope for one request.

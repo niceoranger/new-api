@@ -31,12 +31,49 @@ var (
 	remoteLedger        RemoteQuotaLedger
 	remotePriceVersion  func() string
 	remoteSnapshotStale func()
+	remoteBillingQuery  func(context.Context, nodebilling.BillingSummaryRequest) (*nodebilling.BillingSummary, error)
+	remoteErrorLogSink  func(nodebilling.ErrorLogRequest)
 )
 
 // SetRemoteSnapshotStaleNotifier requests an immediate snapshot refresh when
 // the control plane rejects a hold because its pricing version is stale.
 func SetRemoteSnapshotStaleNotifier(notify func()) {
 	remoteSnapshotStale = notify
+}
+
+// SetRemoteBillingSummary registers the control-plane balance query hook used
+// by OpenAI-compatible dashboard endpoints on a data node.
+func SetRemoteBillingSummary(fn func(context.Context, nodebilling.BillingSummaryRequest) (*nodebilling.BillingSummary, error)) {
+	remoteBillingQuery = fn
+}
+
+// SetRemoteErrorLogSink registers a non-blocking sink for forwarding failed
+// relay error logs to the control plane without blocking billing delivery.
+func SetRemoteErrorLogSink(sink func(nodebilling.ErrorLogRequest)) {
+	remoteErrorLogSink = sink
+}
+
+// FetchRemoteBillingSummary queries the control plane for the authenticated
+// caller's current quota summary using a proof bound to their API key.
+func FetchRemoteBillingSummary(c *gin.Context) (*nodebilling.BillingSummary, error) {
+	if remoteBillingQuery == nil {
+		return nil, errors.New("remote billing summary is unavailable")
+	}
+	req := nodebilling.BillingSummaryRequest{
+		Nonce:   nodebilling.NewRequestID(),
+		UserID:  c.GetInt("id"),
+		TokenID: c.GetInt("token_id"),
+	}
+	req.TokenProof = req.Proof(c.GetString("token_key"))
+	return remoteBillingQuery(c.Request.Context(), req)
+}
+
+// ForwardRemoteErrorLog delivers a failed relay log if a sink is registered.
+func ForwardRemoteErrorLog(req nodebilling.ErrorLogRequest) {
+	if remoteErrorLogSink == nil {
+		return
+	}
+	remoteErrorLogSink(req)
 }
 
 func RemoteBilling() bool { return remoteLedger != nil }
@@ -49,6 +86,9 @@ func EnableRemoteBilling(ledger RemoteQuotaLedger, priceVersion func() string) {
 
 func DisableRemoteBilling() {
 	remoteLedger, remotePriceVersion = nil, nil
+	remoteSnapshotStale = nil
+	remoteBillingQuery = nil
+	remoteErrorLogSink = nil
 	model.RemoteConsumeLogSink = nil
 }
 
@@ -70,11 +110,14 @@ func forwardConsumeLog(c *gin.Context, row *model.Log) bool {
 		Group: row.Group, Ip: row.Ip, RequestId: row.RequestId,
 		UpstreamRequestId: row.UpstreamRequestId, Other: row.Other,
 	}
-	// Large diagnostics must never prevent the outbox from settling a charge.
+	// Large diagnostics (including JSON escaping overhead) must never prevent
+	// the consume log and its token counts from traveling with the settlement.
 	if len(log.UpstreamRequestId) > 128 {
 		log.UpstreamRequestId = ""
 	}
 	if err := log.Validate(); err != nil {
+		log.Content, log.Other = "", ""
+	} else if encoded, err := common.Marshal(log); err != nil || len(encoded) > nodebilling.MaxLogBytes {
 		log.Content, log.Other = "", ""
 	}
 	if err := session.ledger.AttachLog(session.holds[0], log); err != nil {
@@ -122,10 +165,19 @@ func (s *RemoteBillingSession) Reserve(target int) error {
 	if len(s.holds) > 0 && target <= s.held {
 		return nil
 	}
+	priceVersion := s.priceVersion
+	// Incremental holds on long-lived sessions (such as Realtime WebSocket turns)
+	// use the current local pricing version so an unrelated option update does
+	// not terminate the session.
+	if len(s.holds) > 0 && remotePriceVersion != nil {
+		if latest := remotePriceVersion(); latest != "" {
+			priceVersion = latest
+		}
+	}
 	req := nodebilling.ReserveRequest{
 		RequestID: nodebilling.NewRequestID(), UserID: s.info.UserId, TokenID: s.info.TokenId,
 		Model: s.info.OriginModelName, Group: s.info.UsingGroup, ClientIP: s.clientIP,
-		EstimatedQuota: int64(target - s.held), PriceVersion: s.priceVersion,
+		EstimatedQuota: int64(target - s.held), PriceVersion: priceVersion,
 	}
 	req.TokenProof = req.Proof(s.info.TokenKey)
 	r, err := s.ledger.Reserve(s.ctx, req)
@@ -158,6 +210,8 @@ func (s *RemoteBillingSession) reserveError(err error, required int64) error {
 			}
 		case nodebilling.CodeTokenUnavailable, nodebilling.CodeAccountUnavailable:
 			code, status, message = types.ErrorCodeAccessDenied, http.StatusUnauthorized, i18n.Translate(s.lang, i18n.MsgTokenInvalid)
+		case nodebilling.CodeSubscriptionUnsupported:
+			code, status, message = types.ErrorCodeAccessDenied, http.StatusForbidden, i18n.Translate(s.lang, i18n.MsgQuotaDataNodeSubscriptionUnsupported)
 		case nodebilling.CodeGroupNotAllowed, nodebilling.CodeModelNotAllowed:
 			code, status, message = types.ErrorCodeAccessDenied, http.StatusForbidden, i18n.Translate(s.lang, i18n.MsgRelayRequestRejected)
 		case nodebilling.CodeRateLimited:

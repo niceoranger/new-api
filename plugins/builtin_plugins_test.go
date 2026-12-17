@@ -506,3 +506,35 @@ func TestBuiltInPluginsAddressNewAPIUpstreamOnNativeRoutes(t *testing.T) {
 		}
 	})
 }
+
+func TestDataNodeStaticAPIKeyProviderPluginClassification(t *testing.T) {
+	wantStatic := map[string]bool{
+		"ollama-cloud": true,
+		"opencode-go":  true,
+		"xai-api":      true,
+		"zhipu-glm":    true,
+	}
+	for _, key := range providerPluginKeys {
+		plugin, ok := jsplugin.DefaultRegistry.ActiveFactory(key)
+		require.True(t, ok, "missing built-in provider plugin %s", key)
+		assert.Equal(t, wantStatic[key], jsplugin.IsStaticAPIKeyProviderPlugin(plugin), key)
+	}
+	for _, key := range expectedKeys {
+		plugin, ok := jsplugin.DefaultRegistry.ActiveFactory(key)
+		require.True(t, ok, "missing built-in task plugin %s", key)
+		assert.False(t, jsplugin.IsStaticAPIKeyProviderPlugin(plugin), "task plugin %s must not be static provider", key)
+	}
+	for key := range requestPluginHooks {
+		plugin, ok := jsplugin.DefaultRegistry.ActiveFactory(key)
+		require.True(t, ok, "missing built-in request plugin %s", key)
+		assert.False(t, jsplugin.IsStaticAPIKeyProviderPlugin(plugin), "request plugin %s must not be static provider", key)
+	}
+
+	reg := jsplugin.NewRegistry()
+	for _, hook := range []string{"refresh", "exchangeKey", "revoke", "credentialRejected"} {
+		src := `export const meta = { apiVersion: 1, key: "p-` + strings.ToLower(hook) + `", name: "P", version: "1.0.0", author: { name: "t" }, relay: [{ incoming_path: "/v1/chat/completions", upstream_path: "/v1/chat/completions" }] }; export function ` + hook + `() { return {}; }`
+		plugin, err := reg.RegisterFactory(src, jsplugin.Options{Key: "p-" + strings.ToLower(hook)})
+		require.NoError(t, err, hook)
+		assert.False(t, jsplugin.IsStaticAPIKeyProviderPlugin(plugin), "hook %s must disqualify plugin", hook)
+	}
+}

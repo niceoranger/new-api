@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,8 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/nodebilling"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 )
@@ -29,9 +32,11 @@ const (
 )
 
 type Handler struct {
-	secrets map[string][]byte
-	scopes  map[string]NodeScope
-	now     func() time.Time
+	secrets              map[string][]byte
+	scopes               map[string]NodeScope
+	maxOpenHolds         int
+	maxRequestsPerMinute int
+	now                  func() time.Time
 }
 
 func NewHandler(secrets map[string][]byte, scopes ...map[string]NodeScope) (*Handler, error) {
@@ -87,7 +92,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.release(w, r, nodeID, body)
 	case r.Method == http.MethodPost && r.URL.Path == nodebilling.SnapshotPath:
 		h.snapshot(w, r, nodeID, secret, body)
-	case r.URL.Path == reservePath || r.URL.Path == settlePath || r.URL.Path == releasePath || r.URL.Path == nodebilling.SnapshotPath:
+	case r.Method == http.MethodPost && r.URL.Path == nodebilling.BillingSummaryPath:
+		h.billingSummary(w, r, nodeID, body)
+	case r.Method == http.MethodPost && r.URL.Path == nodebilling.ErrorLogPath:
+		h.errorLog(w, r, nodeID, body)
+	case r.URL.Path == reservePath || r.URL.Path == settlePath || r.URL.Path == releasePath ||
+		r.URL.Path == nodebilling.SnapshotPath || r.URL.Path == nodebilling.BillingSummaryPath || r.URL.Path == nodebilling.ErrorLogPath:
 		w.Header().Set("Allow", http.MethodPost)
 		writeError(w, http.StatusMethodNotAllowed, nodebilling.CodeMethodNotAllowed, "method not allowed")
 	default:
@@ -132,23 +142,38 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request, nodeID string,
 		writeError(w, http.StatusBadRequest, nodebilling.CodeInvalidRequest, err.Error())
 		return
 	}
-	if !userInScope(h.scopeFor(nodeID), req.UserID) {
-		writeError(w, http.StatusForbidden, nodebilling.CodeAccountUnavailable, "account is unavailable")
-		return
+	scope := h.scopeFor(nodeID)
+	req.ScopeDenied = !userInScope(scope, req.UserID)
+	if scope != nil {
+		req.ExpectedPriceVersion = nodebilling.PriceVersion(model.DataNodeOptions(), constant.CountToken)
 	}
-	if h.scopeFor(nodeID) != nil {
-		current := nodebilling.PriceVersion(model.DataNodeOptions(), constant.CountToken)
-		if req.PriceVersion != current {
-			writeError(w, http.StatusConflict, nodebilling.CodeSnapshotStale, "pricing snapshot is stale")
-			return
-		}
-	}
+	req.MaxOpenHolds = h.maxOpenHolds
+	req.MaxRequestsPerMinute = h.maxRequestsPerMinute
+	req.AllowZeroBalance = req.EstimatedQuota == 0 &&
+		!operation_setting.GetQuotaSetting().EnableFreeModelPreConsume &&
+		isFreeDataNodeModel(req.Model, req.Group)
 	reservation, err := model.ReserveDataNodeQuota(nodeID, req, validateReservePrincipal(req))
 	if err != nil {
 		writeModelError(w, nodeID, req.RequestID, err)
 		return
 	}
 	writeReservation(w, reservation)
+}
+
+func isFreeDataNodeModel(modelName, group string) bool {
+	if ratio_setting.ContainsGroupRatio(group) && ratio_setting.GetGroupRatio(group) == 0 {
+		return true
+	}
+	if billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeTieredExpr {
+		return false
+	}
+	if price, ok := ratio_setting.GetModelPrice(modelName, false); ok {
+		return price == 0
+	}
+	if ratio, ok, _ := ratio_setting.GetModelRatio(modelName); ok {
+		return ratio == 0
+	}
+	return false
 }
 
 func (h *Handler) settle(w http.ResponseWriter, r *http.Request, nodeID string, body []byte) {
@@ -160,10 +185,14 @@ func (h *Handler) settle(w http.ResponseWriter, r *http.Request, nodeID string, 
 		writeError(w, http.StatusBadRequest, nodebilling.CodeInvalidRequest, err.Error())
 		return
 	}
-	reservation, err := model.SettleDataNodeQuota(nodeID, req)
+	outcome, err := model.SettleDataNodeQuotaWithResult(nodeID, req)
 	if err != nil {
 		writeModelError(w, nodeID, req.RequestID, err)
 		return
+	}
+	reservation := outcome.Reservation
+	if outcome.Applied && outcome.UserBalanceAfter < outcome.UserBalanceBefore {
+		service.NotifyUserQuotaAfterDataNodeSettlement(reservation.UserID, outcome.UserBalanceBefore, outcome.UserBalanceAfter)
 	}
 	if err := model.RecordDataNodeConsumeLog(reservation, req.Log); err != nil {
 		// The hold is settled. The response still fails so the data node sends
@@ -180,8 +209,8 @@ func (h *Handler) release(w http.ResponseWriter, r *http.Request, nodeID string,
 	if !decodeJSONRequest(w, r, body, &req) {
 		return
 	}
-	if err := req.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, nodebilling.CodeInvalidRequest, err.Error())
+	if err := req.Validate(); err != nil || req.Reason == nodebilling.ExpiredReleaseReason {
+		writeError(w, http.StatusBadRequest, nodebilling.CodeInvalidRequest, "invalid release request")
 		return
 	}
 	reservation, err := model.ReleaseDataNodeQuota(nodeID, req)
@@ -192,28 +221,122 @@ func (h *Handler) release(w http.ResponseWriter, r *http.Request, nodeID string,
 	writeReservation(w, reservation)
 }
 
+func (h *Handler) billingSummary(w http.ResponseWriter, r *http.Request, nodeID string, body []byte) {
+	var req nodebilling.BillingSummaryRequest
+	if !decodeJSONRequest(w, r, body, &req) {
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, nodebilling.CodeInvalidRequest, err.Error())
+		return
+	}
+	if !userInScope(h.scopeFor(nodeID), req.UserID) {
+		writeError(w, http.StatusForbidden, nodebilling.CodeAccountUnavailable, "account is unavailable")
+		return
+	}
+	var user model.User
+	if err := model.DB.Where("id = ? AND status = ?", req.UserID, common.UserStatusEnabled).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusForbidden, nodebilling.CodeAccountUnavailable, "account is unavailable")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
+		return
+	}
+	var token model.Token
+	if err := model.DB.Where("id = ? AND user_id = ? AND status = ?", req.TokenID, req.UserID, common.TokenStatusEnabled).First(&token).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusUnauthorized, nodebilling.CodeTokenUnavailable, "token is unavailable")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
+		return
+	}
+	if (token.ExpiredTime != -1 && token.ExpiredTime < h.now().Unix()) || !nodebilling.VerifyBillingSummaryProof(req, token.Key) {
+		writeError(w, http.StatusUnauthorized, nodebilling.CodeTokenUnavailable, "token is unavailable")
+		return
+	}
+	summary := &nodebilling.BillingSummary{
+		QuotaDisplayType: operation_setting.GetQuotaDisplayType(),
+		QuotaPerUnit:     common.QuotaPerUnit,
+		USDExchangeRate:  operation_setting.USDExchangeRate,
+	}
+	if common.DisplayTokenStatEnabled {
+		summary.RemainQuota = token.RemainQuota
+		summary.UsedQuota = token.UsedQuota
+		summary.UnlimitedQuota = token.UnlimitedQuota
+		if token.ExpiredTime > 0 {
+			summary.ExpiredTime = token.ExpiredTime
+		}
+	} else {
+		summary.RemainQuota = user.Quota
+		summary.UsedQuota = user.UsedQuota
+	}
+	writeJSON(w, http.StatusOK, nodebilling.Response{Summary: summary})
+}
+
+func (h *Handler) errorLog(w http.ResponseWriter, r *http.Request, nodeID string, body []byte) {
+	var req nodebilling.ErrorLogRequest
+	if !decodeJSONRequest(w, r, body, &req) {
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, nodebilling.CodeInvalidRequest, err.Error())
+		return
+	}
+	if req.UserID > 0 && !userInScope(h.scopeFor(nodeID), req.UserID) {
+		writeError(w, http.StatusForbidden, nodebilling.CodeAccountUnavailable, "account is unavailable")
+		return
+	}
+	if constant.ErrorLogEnabled {
+		if err := model.RecordDataNodeErrorLog(nodeID, req); err != nil {
+			common.SysError(common.LogText("data node error log was not stored: node=%s request_id=%s error=%v", nodeID, req.RequestID, err))
+			writeError(w, http.StatusInternalServerError, "internal_error", "error log was not stored")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, nodebilling.Response{})
+}
+
 func validateReservePrincipal(req nodebilling.ReserveRequest) model.DataNodePrincipalCheck {
 	return func(user *model.User, token *model.Token) error {
-		group := user.Group
-		if token.Group != "" {
-			// Auto-group routing depends on live channel availability and is not
-			// part of the first fixed-group data-node pilot.
-			if token.Group == "auto" {
+		if token.Group == "auto" {
+			var allowed []string
+			if token.AutoGroups == "" {
+				allowed = service.GetUserAutoGroup(user.Group)
+			} else {
+				parsed, err := token.GetAutoGroups()
+				if err != nil {
+					return model.ErrDataNodeGroupNotAllowed
+				}
+				allowed = service.FilterUserTokenAutoGroups(user.Group, parsed)
+			}
+			if !slices.Contains(allowed, req.Group) {
 				return model.ErrDataNodeGroupNotAllowed
 			}
-			if !service.GroupInUserUsableGroups(user.Group, token.Group) {
+		} else {
+			group := user.Group
+			if token.Group != "" {
+				if !service.GroupInUserUsableGroups(user.Group, token.Group) {
+					return model.ErrDataNodeGroupNotAllowed
+				}
+				if !ratio_setting.ContainsGroupRatio(token.Group) {
+					return model.ErrDataNodeGroupNotAllowed
+				}
+				group = token.Group
+			}
+			if req.Group != group {
 				return model.ErrDataNodeGroupNotAllowed
 			}
-			if !ratio_setting.ContainsGroupRatio(token.Group) {
-				return model.ErrDataNodeGroupNotAllowed
-			}
-			group = token.Group
-		}
-		if req.Group != group {
-			return model.ErrDataNodeGroupNotAllowed
 		}
 		if req.TokenProof == "" || !nodebilling.VerifyTokenProof(req, token.Key) {
 			return model.ErrDataNodeTokenUnavailable
+		}
+		if allowIPs := token.GetIpLimits(); len(allowIPs) > 0 {
+			ip := net.ParseIP(req.ClientIP)
+			if ip == nil || !common.IsIpInCIDRList(ip, allowIPs) {
+				return model.ErrDataNodeTokenUnavailable
+			}
 		}
 		if token.ModelLimitsEnabled {
 			limits := token.GetModelLimitsMap()
@@ -257,6 +380,12 @@ func writeModelError(w http.ResponseWriter, nodeID, requestID string, err error)
 		writeError(w, http.StatusConflict, nodebilling.CodeReservationStateInvalid, "reservation state does not allow this operation")
 	case errors.Is(err, model.ErrDataNodeQuotaOverflow):
 		writeError(w, http.StatusConflict, nodebilling.CodeQuotaOverflow, "quota update would overflow")
+	case errors.Is(err, model.ErrDataNodeRateLimited):
+		writeError(w, http.StatusTooManyRequests, nodebilling.CodeRateLimited, "too many reservation requests")
+	case errors.Is(err, model.ErrDataNodeSnapshotStale):
+		writeError(w, http.StatusConflict, nodebilling.CodeSnapshotStale, "pricing snapshot is stale")
+	case errors.Is(err, model.ErrDataNodeSubscriptionUnsupported):
+		writeError(w, http.StatusForbidden, nodebilling.CodeSubscriptionUnsupported, "subscription billing is not supported on data nodes")
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		writeError(w, http.StatusNotFound, "reservation_not_found", "reservation not found")
 	default:
@@ -305,6 +434,18 @@ func reservationTTLFromEnv() (int64, error) {
 		return 0, errors.New("DATA_NODE_RESERVATION_TTL_SECONDS must be between 300 and 604800")
 	}
 	return ttl, nil
+}
+
+func nonNegativeIntEnv(name string, maxValue int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 || value > maxValue {
+		return 0, fmt.Errorf("%s must be between 0 and %d", name, maxValue)
+	}
+	return value, nil
 }
 
 func runReservationSweeper(ctx context.Context, ttl int64) {
@@ -383,10 +524,20 @@ func StartFromEnv() (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	maxOpenHolds, err := nonNegativeIntEnv("DATA_NODE_MAX_OPEN_HOLDS", 100000)
+	if err != nil {
+		return nil, err
+	}
+	maxRPM, err := nonNegativeIntEnv("DATA_NODE_MAX_REQUESTS_PER_MINUTE", 100000)
+	if err != nil {
+		return nil, err
+	}
 	handler, err := NewHandler(secrets, scopes)
 	if err != nil {
 		return nil, err
 	}
+	handler.maxOpenHolds = maxOpenHolds
+	handler.maxRequestsPerMinute = maxRPM
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return nil, err

@@ -112,4 +112,15 @@ func TestSnapshotCachePersistsExpiresAndRejectsRollback(t *testing.T) {
 	assert.ErrorIs(t, err, ErrSnapshotRollback)
 
 	require.ErrorIs(t, cache.Apply(&nodebilling.Snapshot{Version: 2}, fingerprint, now.Add(time.Second)), ErrSnapshotInvalid)
+
+	// Custom lifetime scales expiry for refresh intervals longer than 30s.
+	cache.SetLifetime(5 * time.Minute)
+	require.NoError(t, cache.Confirm(fingerprint, now.Add(2*time.Minute)))
+	assert.True(t, cache.Fresh(now.Add(6*time.Minute)))
+	assert.False(t, cache.Fresh(now.Add(7*time.Minute)))
+	fp, ok := cache.Fingerprint(now.Add(6 * time.Minute))
+	assert.True(t, ok)
+	assert.Equal(t, fingerprint, fp)
+	assert.NotEmpty(t, cache.PriceVersionAt(now.Add(6*time.Minute)))
+	assert.Empty(t, cache.PriceVersionAt(now.Add(7*time.Minute)))
 }

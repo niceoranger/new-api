@@ -6,20 +6,30 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/nodebilling"
 )
 
+const (
+	errorLogQueueSize      = 128
+	minRefreshSyncInterval = time.Second
+)
+
 // NodeRuntime adds signed snapshot synchronization to the billing runtime.
 type NodeRuntime struct {
-	Runtime  *Runtime
-	cache    *SnapshotCache
-	apply    func(*nodebilling.Snapshot) error
-	now      func() time.Time
-	interval time.Duration
-	refresh  chan struct{}
+	Runtime       *Runtime
+	cache         *SnapshotCache
+	apply         func(*nodebilling.Snapshot) error
+	now           func() time.Time
+	interval      time.Duration
+	refresh       chan struct{}
+	errorLogs     chan nodebilling.ErrorLogRequest
+	syncedInitial atomic.Bool
+	wg            sync.WaitGroup
 }
 
 // StartNodeFromEnv builds the data-node runtime and opens its local snapshot
@@ -49,7 +59,18 @@ func StartNodeFromEnv(apply func(*nodebilling.Snapshot) error) (*NodeRuntime, er
 		}
 		interval = time.Duration(seconds) * time.Second
 	}
-	return &NodeRuntime{Runtime: runtime, cache: cache, apply: apply, now: time.Now, interval: interval, refresh: make(chan struct{}, 1)}, nil
+	// Scale snapshot validity with longer intervals so nodes do not expire
+	// between scheduled ticks.
+	cache.SetLifetime(max(nodebilling.SnapshotLifetime, interval*3))
+	return &NodeRuntime{
+		Runtime:   runtime,
+		cache:     cache,
+		apply:     apply,
+		now:       time.Now,
+		interval:  interval,
+		refresh:   make(chan struct{}, 1),
+		errorLogs: make(chan nodebilling.ErrorLogRequest, errorLogQueueSize),
+	}, nil
 }
 
 // Sync refreshes the snapshot at most once. A full snapshot is applied to the
@@ -62,7 +83,11 @@ func (n *NodeRuntime) Sync(ctx context.Context) (bool, error) {
 // InitialSync always pulls and applies a full snapshot at process start, so a
 // persisted snapshot cache can never mask a missing or replaced local replica.
 func (n *NodeRuntime) InitialSync(ctx context.Context) (bool, error) {
-	return n.sync(ctx, true)
+	updated, err := n.sync(ctx, true)
+	if err == nil {
+		n.syncedInitial.Store(true)
+	}
+	return updated, err
 }
 
 func (n *NodeRuntime) sync(ctx context.Context, forceFull bool) (bool, error) {
@@ -71,7 +96,7 @@ func (n *NodeRuntime) sync(ctx context.Context, forceFull bool) (bool, error) {
 	}
 	fingerprint := ""
 	if !forceFull {
-		if _, fp, err := n.cache.Current(n.now()); err == nil {
+		if fp, ok := n.cache.Fingerprint(n.now()); ok {
 			fingerprint = fp
 		}
 	}
@@ -109,12 +134,76 @@ func (n *NodeRuntime) RequestSnapshotRefresh() {
 	}
 }
 
-// Run refreshes snapshots and drains billing events until ctx is cancelled.
+// BillingSummary queries the control plane for the caller's balance summary.
+func (n *NodeRuntime) BillingSummary(ctx context.Context, req nodebilling.BillingSummaryRequest) (*nodebilling.BillingSummary, error) {
+	if n == nil || n.Runtime == nil || n.Runtime.sender == nil || n.Runtime.sender.Client == nil {
+		return nil, errors.New("data node runtime is not initialized")
+	}
+	return n.Runtime.sender.Client.BillingSummary(ctx, req)
+}
+
+// EnqueueErrorLog queues a failed relay log for best-effort delivery. It drops
+// logs when full so upstream failure storms cannot block requests or billing.
+func (n *NodeRuntime) EnqueueErrorLog(req nodebilling.ErrorLogRequest) {
+	if n == nil || n.errorLogs == nil {
+		return
+	}
+	select {
+	case n.errorLogs <- req:
+	default:
+	}
+}
+
+// FlushOnce executes a single bounded outbox drain pass (used on shutdown).
+func (n *NodeRuntime) FlushOnce(ctx context.Context) (FlushResult, error) {
+	if n == nil || n.Runtime == nil {
+		return FlushResult{}, nil
+	}
+	return n.Runtime.FlushOnce(ctx)
+}
+
+// Start launches the background loops and tracks them so Wait can guarantee
+// clean shutdown before Close releases SQLite handles.
+func (n *NodeRuntime) Start(ctx context.Context) {
+	if n == nil {
+		return
+	}
+	n.wg.Go(func() { n.Run(ctx) })
+}
+
+// Wait blocks until all background loops started via Start have returned.
+func (n *NodeRuntime) Wait() {
+	if n == nil {
+		return
+	}
+	n.wg.Wait()
+}
+
+// Run refreshes snapshots, forwards error logs, and drains billing events until
+// ctx is cancelled.
 func (n *NodeRuntime) Run(ctx context.Context) {
 	if n == nil || n.Runtime == nil {
 		return
 	}
-	go n.Runtime.Run(ctx, time.Second)
+	var childWG sync.WaitGroup
+	childWG.Go(func() { n.Runtime.Run(ctx, time.Second) })
+	if n.errorLogs != nil && n.Runtime.sender != nil && n.Runtime.sender.Client != nil {
+		client := n.Runtime.sender.Client
+		childWG.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case req := <-n.errorLogs:
+					sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					_ = client.ReportErrorLog(sendCtx, req)
+					cancel()
+				}
+			}
+		})
+	}
+	defer childWG.Wait()
+
 	interval := n.interval
 	if interval <= 0 {
 		interval = nodebilling.SnapshotInterval
@@ -122,8 +211,10 @@ func (n *NodeRuntime) Run(ctx context.Context) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	lastError := ""
-	for {
+	lastSync := time.Time{}
+	runSync := func() {
 		_, err := n.Sync(ctx)
+		lastSync = time.Now()
 		if err != nil && ctx.Err() == nil {
 			if text := err.Error(); text != lastError {
 				common.SysError(common.LogText("data node snapshot refresh failed: %v", err))
@@ -132,11 +223,23 @@ func (n *NodeRuntime) Run(ctx context.Context) {
 		} else {
 			lastError = ""
 		}
+	}
+	if !n.syncedInitial.Load() {
+		runSync()
+	} else {
+		lastSync = time.Now()
+	}
+	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			runSync()
 		case <-n.refresh:
+			if time.Since(lastSync) < minRefreshSyncInterval {
+				continue
+			}
+			runSync()
 		}
 	}
 }
@@ -146,10 +249,7 @@ func (n *NodeRuntime) PriceVersion() string {
 	if n == nil || n.cache == nil {
 		return ""
 	}
-	if _, _, err := n.cache.Current(n.now()); err != nil {
-		return ""
-	}
-	return n.cache.PriceVersion()
+	return n.cache.PriceVersionAt(n.now())
 }
 
 // SnapshotFresh reports whether the local replica is within its validity window.
@@ -157,8 +257,7 @@ func (n *NodeRuntime) SnapshotFresh() bool {
 	if n == nil || n.cache == nil {
 		return false
 	}
-	_, _, err := n.cache.Current(n.now())
-	return err == nil
+	return n.cache.Fresh(n.now())
 }
 
 // Close closes the snapshot cache and the billing store.

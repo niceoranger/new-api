@@ -636,6 +636,14 @@ func GetUserById(id int, selectAll bool) (*User, error) {
 	if id == 0 {
 		return nil, common.NewMessage("ID is empty!")
 	}
+	if common.IsDataNode {
+		if cached, found, active := lookupDataNodeUser(id, selectAll); active {
+			if !found {
+				return nil, gorm.ErrRecordNotFound
+			}
+			return cached, nil
+		}
+	}
 	user := User{Id: id}
 	var err error = nil
 	if selectAll {
@@ -1506,6 +1514,11 @@ func ResetUserPasswordByEmail(email string, password string) error {
 func IsAdmin(userId int) bool {
 	if userId == 0 {
 		return false
+	}
+	if common.IsDataNode {
+		if cached, found, active := lookupDataNodeUser(userId, false); active {
+			return found && cached.Role >= common.RoleAdminUser
+		}
 	}
 	var user User
 	err := DB.Where("id = ?", userId).Select("role").Find(&user).Error

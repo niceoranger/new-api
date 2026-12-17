@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/dataplane"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -26,6 +27,7 @@ import (
 // control task, local wallet write, or password login exists in this process.
 func runDataNode() {
 	common.SysLog(common.LogText("API Gateway %s started", common.Version))
+	jsplugin.DefaultRegistry.RestrictToStaticAPIKeyProviders()
 	if os.Getenv("GIN_MODE") != "debug" {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -58,9 +60,11 @@ func runDataNode() {
 	}
 	service.EnableRemoteBilling(nodeRuntime.Runtime.Ledger, nodeRuntime.PriceVersion)
 	service.SetRemoteSnapshotStaleNotifier(nodeRuntime.RequestSnapshotRefresh)
+	service.SetRemoteBillingSummary(nodeRuntime.BillingSummary)
+	service.SetRemoteErrorLogSink(nodeRuntime.EnqueueErrorLog)
 	defer service.DisableRemoteBilling()
 	common.DataNodeReady = nodeRuntime.SnapshotFresh
-	go nodeRuntime.Run(ctx)
+	nodeRuntime.Start(ctx)
 
 	server := gin.New()
 	if err := middleware.ConfigureTrustedProxies(server); err != nil {
@@ -104,6 +108,12 @@ func runDataNode() {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 	}
 	cancel()
+	nodeRuntime.Wait()
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if _, err := nodeRuntime.FlushOnce(flushCtx); err != nil {
+		common.SysError(common.LogText("data node final outbox flush failed: %v", err))
+	}
+	flushCancel()
 	common.DataNodeReady = nil
 }
 

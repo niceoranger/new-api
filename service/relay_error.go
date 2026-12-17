@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/nodebilling"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -91,7 +93,30 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	upstreamURLs := common.UpstreamAddresses(c)
 	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode(upstreamURLs...))))
 	if RemoteBilling() {
-		// The snapshot is read-only. Reporting a failure must never mutate it.
+		// The snapshot is read-only. Apply an in-memory cooldown so subsequent
+		// requests skip a failing channel/key without mutating the replica.
+		var cooldown time.Duration
+		source := RelayErrorSource(err)
+		switch {
+		case source == "channel" || (channelError.AutoBan && (ShouldDisableChannel(err) ||
+			err.StatusCode == http.StatusUnauthorized ||
+			err.StatusCode == http.StatusPaymentRequired ||
+			err.StatusCode == http.StatusForbidden ||
+			operation_setting.ShouldDisableByStatusCode(err.StatusCode))):
+			cooldown = 60 * time.Second
+		case err.StatusCode == http.StatusTooManyRequests:
+			cooldown = 15 * time.Second
+		case err.StatusCode >= http.StatusInternalServerError:
+			cooldown = 10 * time.Second
+		}
+		if cooldown > 0 {
+			if channelError.IsMultiKey {
+				model.MarkDataNodeChannelKeyCooldown(channelError.ChannelId, common.GetContextKeyInt(c, constant.ContextKeyChannelMultiKeyIndex), cooldown)
+			} else {
+				model.MarkDataNodeChannelCooldown(channelError.ChannelId, cooldown)
+			}
+		}
+		RecordRelayErrorLog(c, channelError.ChannelId, err, relayInfo)
 		return
 	}
 	if ShouldDisableChannel(err) && channelError.AutoBan {
@@ -107,7 +132,7 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 // RecordRelayErrorLog writes the error log of a failed relay request when
 // error logs are on. channelId is 0 for a request that reached no channel.
 func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
-	if RemoteBilling() || !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
+	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
 		return
 	}
 	userId := c.GetInt("id")
@@ -131,5 +156,38 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		startTime = time.Now()
 	}
 	useTimeSeconds := int(time.Since(startTime).Seconds())
-	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+	content := err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...)
+	if RemoteBilling() {
+		req := nodebilling.ErrorLogRequest{
+			UserID:            userId,
+			TokenID:           tokenId,
+			Username:          c.GetString("username"),
+			TokenName:         tokenName,
+			ModelName:         modelName,
+			ChannelID:         channelId,
+			Group:             userGroup,
+			Content:           content,
+			UseTime:           max(useTimeSeconds, 0),
+			IsStream:          common.GetContextKeyBool(c, constant.ContextKeyIsStream),
+			IP:                c.ClientIP(),
+			RequestID:         c.GetString(common.RequestIdKey),
+			UpstreamRequestID: c.GetString(common.UpstreamRequestIdKey),
+			Other:             other.JSONString(),
+			CreatedAt:         common.GetTimestamp(),
+		}
+		if len(req.UpstreamRequestID) > 128 {
+			req.UpstreamRequestID = ""
+		}
+		if len(req.Content)+len(req.Other) > nodebilling.MaxLogBytes {
+			req.Other = ""
+			if len(req.Content) > nodebilling.MaxLogBytes {
+				req.Content = common.LocalLogPreview(req.Content)
+			}
+		}
+		if req.Validate() == nil {
+			ForwardRemoteErrorLog(req)
+		}
+		return
+	}
+	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, content, tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
 }

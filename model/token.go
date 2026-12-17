@@ -297,6 +297,13 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		if lookupErr != nil {
 			return nil, lookupErr
 		}
+		if cached, found, active := lookupDataNodeToken(lookup); active {
+			if !found {
+				return nil, gorm.ErrRecordNotFound
+			}
+			cached.Key = key
+			return cached, nil
+		}
 		token = &Token{}
 		if err = DB.Where(commonKeyCol+" = ?", lookup).First(token).Error; err != nil {
 			return nil, err

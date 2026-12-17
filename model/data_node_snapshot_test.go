@@ -1,12 +1,17 @@
 package model
 
 import (
+	"encoding/json"
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/nodebilling"
+	_ "github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -88,4 +93,118 @@ func TestApplyDataNodeSnapshotRebuildsLocalReplicaWithoutRawKeys(t *testing.T) {
 	assert.Equal(t, int64(1), count)
 	require.NoError(t, db.Model(&Ability{}).Count(&count).Error)
 	assert.Equal(t, int64(1), count)
+
+	// Enabling memory cache with an un-ratioed/missing group in channel.Groups
+	// must not panic, and multi-key / override / role fields must be preserved.
+	common.MemoryCacheEnabled = true
+	org := "org-123"
+	tag := "overseas"
+	autoBan := 1
+	headerOverride := `{"X-Custom":"1"}`
+	paramOverride := `{"temperature":0.2}`
+	snapshot.Users[0].IsAdmin = true
+	snapshot.Users[0].AcceptUnsetRatioModel = true
+	snapshot.Tokens[0].AutoGroups = `["default"]`
+	snapshot.Tokens[0].CrossGroupRetry = true
+	snapshot.Channels = []nodebilling.SnapshotChannel{
+		{
+			ID: 33, Type: constant.ChannelTypeOpenAI, Name: "multi-channel", Key: "k1\nk2",
+			OpenAIOrganization: &org, Models: "gpt-4o-mini", Groups: "default, missing-group",
+			AutoBan: &autoBan, Tag: &tag, HeaderOverride: &headerOverride, ParamOverride: &paramOverride,
+			ChannelInfo: &nodebilling.SnapshotChannelInfo{
+				IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: string(constant.MultiKeyModePolling),
+				MultiKeyStatusList: map[int]int{0: common.ChannelStatusEnabled, 1: common.ChannelStatusEnabled},
+			},
+		},
+		{
+			ID: 34, Type: constant.ChannelTypeOpenAI, Name: "backup-channel", Key: "k-backup",
+			Models: "gpt-4o-mini", Groups: "default", AutoBan: &autoBan,
+		},
+	}
+	snapshot.Abilities = []nodebilling.SnapshotAbility{
+		{ChannelID: 33, Model: "gpt-4o-mini", Group: "default"},
+		{ChannelID: 34, Model: "gpt-4o-mini", Group: "default"},
+	}
+	require.NoError(t, ApplyDataNodeSnapshot(snapshot))
+	assert.True(t, IsAdmin(11))
+	settingMap, err = GetUserSetting(11, true)
+	require.NoError(t, err)
+	assert.True(t, settingMap.AcceptUnsetRatioModel)
+
+	// In-memory replica serves token lookups even without querying SQLite.
+	token, err = GetTokenByKey(rawKey, false)
+	require.NoError(t, err)
+	assert.Equal(t, `["default"]`, token.AutoGroups)
+	assert.True(t, token.CrossGroupRetry)
+	_, err = GetTokenByKey("unknown-key", false)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+	cachedCh, err := CacheGetChannel(33)
+	require.NoError(t, err)
+	assert.True(t, cachedCh.ChannelInfo.IsMultiKey)
+	assert.True(t, cachedCh.GetAutoBan())
+	assert.Equal(t, "org-123", *cachedCh.OpenAIOrganization)
+	assert.Equal(t, headerOverride, *cachedCh.HeaderOverride)
+	assert.Equal(t, paramOverride, *cachedCh.ParamOverride)
+	assert.NotEmpty(t, GetModelSupportEndpointTypes("gpt-4o-mini"))
+
+	// Local cooldown deprioritizes failing channels and keys without mutating the snapshot.
+	MarkDataNodeChannelKeyCooldown(33, 0, time.Minute)
+	key, idx, keyErr := cachedCh.GetNextEnabledKey()
+	require.Nil(t, keyErr)
+	assert.Equal(t, 1, idx)
+	assert.Equal(t, "k2", key)
+
+	MarkDataNodeChannelCooldown(33, time.Minute)
+	assert.True(t, IsDataNodeChannelInCooldown(33))
+	selected, err := GetRandomSatisfiedChannel("default", "gpt-4o-mini", 0, nil)
+	require.NoError(t, err)
+	require.NotNil(t, selected)
+	assert.Equal(t, 34, selected.Id)
+	MarkDataNodeChannelCooldown(34, time.Minute)
+	fallback, err := GetRandomSatisfiedChannel("default", "gpt-4o-mini", 0, nil)
+	require.NoError(t, err)
+	require.NotNil(t, fallback, "cooldown must fall back when all candidates are cooling down")
+	ClearDataNodeChannelCooldown(33)
+	ClearDataNodeChannelCooldown(34)
+	assert.False(t, IsDataNodeChannelInCooldown(33))
+
+	// Data node plugin restriction permits only built-in static-API-key providers
+	// and rejects unsupported task plugin channels or non-static credentials.
+	prevDisabled := jsplugin.DefaultRegistry.Snapshot().DisabledFactory
+	t.Cleanup(func() { jsplugin.DefaultRegistry.SetDisabledFactoryKeys(prevDisabled) })
+	jsplugin.DefaultRegistry.RestrictToStaticAPIKeyProviders()
+	_, xaiOK := jsplugin.DefaultRegistry.ActiveFactory("xai-api")
+	_, codexOK := jsplugin.DefaultRegistry.ActiveFactory("codex")
+	assert.True(t, xaiOK)
+	assert.False(t, codexOK)
+
+	xaiSetting := `{"task_plugin_key":"xai-api"}`
+	codexSetting := `{"task_plugin_key":"codex"}`
+	xaiCred, err := (jsplugin.Credential{Plugin: "xai-api", Data: json.RawMessage(`{"api_key":"sk-xai-static"}`)}).Line()
+	require.NoError(t, err)
+	expiringCred, err := (jsplugin.Credential{Plugin: "xai-api", Data: json.RawMessage(`{"api_key":"sk-xai-exp"}`), ExpiresAt: 1_900_000_000}).Line()
+	require.NoError(t, err)
+
+	snapshot.Channels = []nodebilling.SnapshotChannel{{
+		ID: 35, Type: constant.ChannelTypeTaskPlugin, Name: "xai-node", Key: xaiCred,
+		Setting: &xaiSetting, Models: "grok-3", Groups: "default",
+	}}
+	snapshot.Abilities = []nodebilling.SnapshotAbility{{ChannelID: 35, Model: "grok-3", Group: "default"}}
+	require.NoError(t, ApplyDataNodeSnapshot(snapshot))
+	assert.NotEmpty(t, GetModelSupportEndpointTypes("grok-3"))
+	selected, err = GetRandomSatisfiedChannel("default", "grok-3", 0, nil)
+	require.NoError(t, err)
+	require.NotNil(t, selected)
+	assert.Equal(t, 35, selected.Id)
+
+	for _, bad := range []nodebilling.SnapshotChannel{
+		{ID: 36, Type: constant.ChannelTypeTaskPlugin, Name: "nil-setting", Key: "sk", Models: "m", Groups: "default"},
+		{ID: 37, Type: constant.ChannelTypeTaskPlugin, Name: "codex-ch", Key: "sk", Setting: &codexSetting, Models: "m", Groups: "default"},
+		{ID: 38, Type: constant.ChannelTypeTaskPlugin, Name: "expiring-ch", Key: expiringCred, Setting: &xaiSetting, Models: "m", Groups: "default"},
+	} {
+		snapshot.Channels = []nodebilling.SnapshotChannel{bad}
+		snapshot.Abilities = []nodebilling.SnapshotAbility{{ChannelID: bad.ID, Model: bad.Models, Group: "default"}}
+		assert.Error(t, ApplyDataNodeSnapshot(snapshot), bad.Name)
+	}
 }

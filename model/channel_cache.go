@@ -61,14 +61,18 @@ func InitChannelCache() {
 		if channel.Status != common.ChannelStatusEnabled {
 			continue // skip disabled channels
 		}
-		groups := strings.SplitSeq(channel.Group, ",")
-		for group := range groups {
+		for rawGroup := range strings.SplitSeq(channel.Group, ",") {
+			group := strings.TrimSpace(rawGroup)
+			groupModels, ok := newGroup2model2channels[group]
+			if !ok {
+				continue
+			}
 			models := channel.GetModels()
 			for _, model := range models {
-				if _, ok := newGroup2model2channels[group][model]; !ok {
-					newGroup2model2channels[group][model] = make([]int, 0)
+				if _, ok := groupModels[model]; !ok {
+					groupModels[model] = make([]int, 0)
 				}
-				newGroup2model2channels[group][model] = append(newGroup2model2channels[group][model], channel.Id)
+				groupModels[model] = append(groupModels[model], channel.Id)
 			}
 		}
 	}
@@ -108,6 +112,7 @@ func InitChannelCache() {
 	// invalidating the pricing cache, otherwise the reversed order deadlocks.
 	InvalidatePricingCache()
 	rebuildTaskAliasView()
+	pruneExpiredDataNodeCooldowns(time.Now())
 	common.SysLog(common.LogText("channels synced from database"))
 }
 
@@ -144,6 +149,9 @@ func GetRandomSatisfiedChannel(
 
 	if len(channels) == 0 {
 		return nil, nil
+	}
+	if common.IsDataNode && len(channels) > 1 {
+		channels = filterDataNodeHealthyChannels(channels)
 	}
 
 	if len(channels) == 1 {

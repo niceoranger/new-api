@@ -28,6 +28,10 @@ func shouldCloseActiveWebSocketsAfterDisable(channelId int) (bool, *model.Channe
 
 // disable & notify
 func DisableChannel(channelError types.ChannelError, reason string) {
+	if common.IsDataNode {
+		model.MarkDataNodeChannelCooldown(channelError.ChannelId, 60*time.Second)
+		return
+	}
 	common.SysLog(common.LogText("channel %q (#%d) failed, disabling it, reason: %s", channelError.ChannelName, channelError.ChannelId, common.LocalLogPreview(reason)))
 
 	// 检查是否启用自动禁用功能

@@ -158,6 +158,9 @@ var pluginCredentialRefresher = &PluginCredentialRefresher{}
 // to use from now on: the refreshed one, or the one another node stored
 // meanwhile.
 func RefreshPluginCredential(ctx context.Context, channelID, keyIndex int, line string) (string, error) {
+	if common.IsDataNode {
+		return "", errors.New("plugin credential refresh is not supported on data node")
+	}
 	return pluginCredentialRefresher.Refresh(ctx, channelID, keyIndex, line)
 }
 
@@ -282,6 +285,10 @@ func refreshPluginCredentialLine(channelID, keyIndex int, used string) (string, 
 // so the automatic disabling setting does not apply: only the channel's own
 // switch, autoBan, keeps such a key in use.
 func DisablePluginCredentialForLogin(channelID int, channelName string, multiKey, autoBan bool, line string) {
+	if common.IsDataNode {
+		model.MarkDataNodeChannelCooldown(channelID, 60*time.Second)
+		return
+	}
 	DisableChannel(types.ChannelError{
 		ChannelId:   channelID,
 		ChannelType: constant.ChannelTypeTaskPlugin,
@@ -323,6 +330,9 @@ func pluginTokenKey(plugin *jsplugin.LoadedPlugin, channelID int, line string, c
 // returned {error} is a *jsplugin.UpstreamError; a throw or an invalid result
 // is ErrPluginKeyExchangeFailed, logged by category only.
 func PluginKeyToken(ctx context.Context, plugin *jsplugin.LoadedPlugin, channelID int, line string, config json.RawMessage, baseURL, proxy string) (json.RawMessage, error) {
+	if common.IsDataNode {
+		return nil, errors.New("plugin key exchange is not supported on data node")
+	}
 	key := pluginTokenKey(plugin, channelID, line, config, baseURL)
 	pluginTokens.mutex.Lock()
 	cached, ok := pluginTokens.tokens[key]
@@ -387,6 +397,12 @@ func FreshPluginCredentialLine(ctx context.Context, plugin *jsplugin.LoadedPlugi
 	}
 	if credential.NeedsLogin {
 		return "", ErrPluginCredentialNeedsLogin
+	}
+	if common.IsDataNode {
+		if !jsplugin.IsStaticAPIKeyCredential(plugin, credential) {
+			return "", errors.New("plugin credential is not supported on data node")
+		}
+		return line, nil
 	}
 	now := time.Now()
 	if !credential.ExpiresWithin(now, PluginCredentialRequestMargin) || !plugin.HasProviderHook("refresh") {

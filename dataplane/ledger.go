@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -228,9 +229,10 @@ func RunFlushLoop(ctx context.Context, sender *Sender, interval time.Duration) {
 // Runtime wires the data node's control client, local store, and outbox
 // sender from the environment.
 type Runtime struct {
-	Store  *Store
-	Ledger *Ledger
-	sender *Sender
+	Store         *Store
+	Ledger        *Ledger
+	sender        *Sender
+	retentionDays int
 }
 
 // StartFromEnv enables control-plane billing when DATA_NODE_CONTROL_URL is
@@ -246,6 +248,14 @@ func StartFromEnv() (*Runtime, error) {
 	if storePath == "" || storePath == ":memory:" {
 		return nil, errors.New("DATA_NODE_STORE_PATH must name a durable local SQLite file")
 	}
+	retentionDays := 30
+	if raw := strings.TrimSpace(os.Getenv("DATA_NODE_RETENTION_DAYS")); raw != "" {
+		days, err := strconv.Atoi(raw)
+		if err != nil || days < 0 || days > 3650 {
+			return nil, errors.New("DATA_NODE_RETENTION_DAYS must be between 0 and 3650")
+		}
+		retentionDays = days
+	}
 	client, err := NewClient(controlURL, os.Getenv("DATA_NODE_ID"), []byte(os.Getenv("DATA_NODE_SECRET")), nil)
 	if err != nil {
 		return nil, err
@@ -258,7 +268,7 @@ func StartFromEnv() (*Runtime, error) {
 		_ = store.Close()
 		return nil, err
 	}
-	runtime := &Runtime{Store: store, Ledger: NewLedger(client, store)}
+	runtime := &Runtime{Store: store, Ledger: NewLedger(client, store), retentionDays: retentionDays}
 	runtime.sender = &Sender{Client: client, Store: store}
 	unresolved, err := store.UnresolvedReservations()
 	if err != nil {
@@ -272,6 +282,14 @@ func StartFromEnv() (*Runtime, error) {
 	return runtime, nil
 }
 
+// FlushOnce runs a single bounded outbox drain pass.
+func (r *Runtime) FlushOnce(ctx context.Context) (FlushResult, error) {
+	if r == nil || r.sender == nil {
+		return FlushResult{}, nil
+	}
+	return r.sender.FlushOnce(ctx)
+}
+
 // Run replays unfinished pre-dispatch intents, then drains the outbox, until
 // ctx is cancelled. Recovery never releases confirmed holds automatically.
 func (r *Runtime) Run(ctx context.Context, interval time.Duration) {
@@ -282,6 +300,7 @@ func (r *Runtime) Run(ctx context.Context, interval time.Duration) {
 	defer ticker.Stop()
 	lastError := ""
 	lastRecoveryError := ""
+	lastPrune := time.Time{}
 	for {
 		if r != nil && r.Ledger != nil {
 			if _, err := r.Ledger.RecoverPendingReservations(ctx); err != nil && ctx.Err() == nil {
@@ -304,6 +323,13 @@ func (r *Runtime) Run(ctx context.Context, interval time.Duration) {
 			}
 		} else {
 			lastError = ""
+		}
+		if r != nil && r.Store != nil && r.retentionDays > 0 && time.Since(lastPrune) >= time.Hour {
+			cutoff := time.Now().AddDate(0, 0, -r.retentionDays).Unix()
+			if _, _, pruneErr := r.Store.PruneTerminal(cutoff); pruneErr != nil && ctx.Err() == nil {
+				common.SysError(common.LogText("data node store prune failed: %v", pruneErr))
+			}
+			lastPrune = time.Now()
 		}
 		select {
 		case <-ctx.Done():

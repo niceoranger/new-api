@@ -58,6 +58,20 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "data-node-admin" {
 		os.Exit(dataplane.RunAdminCLI(os.Args[2:], os.Stdout))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "data-node-reconcile" {
+		_ = godotenv.Load(".env")
+		common.InitEnv()
+		if err := model.InitDB(); err != nil {
+			common.FatalLog(common.LogText("failed to initialize database: %s", err.Error()))
+		}
+		code := controlplane.RunReconcileCLI(os.Args[2:], os.Stdout)
+		if model.DB != nil {
+			if sqlDB, err := model.DB.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
+		}
+		os.Exit(code)
+	}
 	startTime := time.Now()
 	kitutil.SetLogging(common.SysLog, func(message string) {
 		logger.LogError(nil, message)

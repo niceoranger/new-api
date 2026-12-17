@@ -83,7 +83,7 @@ func TestBusinessErrorCodesAreAnAllowlist(t *testing.T) {
 	for _, code := range []string{
 		CodeAccountUnavailable, CodeTokenUnavailable, CodeInsufficientQuota, CodeGroupNotAllowed,
 		CodeModelNotAllowed, CodeReservationNotFound, CodeReservationConflict,
-		CodeReservationStateInvalid, CodeQuotaOverflow,
+		CodeReservationStateInvalid, CodeQuotaOverflow, CodeSubscriptionUnsupported,
 	} {
 		assert.True(t, IsBusinessErrorCode(code), code)
 		assert.False(t, IsProtocolErrorCode(code), code)
@@ -139,4 +139,33 @@ func TestSettleRequestValidatesConsumeLog(t *testing.T) {
 			assert.Error(t, (SettleRequest{RequestID: "r", ActualQuota: 5, Log: &changed}).Validate())
 		})
 	}
+}
+
+func TestSnapshotFingerprintIgnoresRemainQuotaAndSignatureCoversFingerprint(t *testing.T) {
+	snap := &Snapshot{
+		Version: 1,
+		Tokens:  []SnapshotToken{{ID: 1, UserID: 2, Lookup: strings.Repeat("a", 64), RemainQuota: 500}},
+	}
+	fp1, err := SnapshotContentFingerprint(snap)
+	require.NoError(t, err)
+	snap.Tokens[0].RemainQuota = 250
+	fp2, err := SnapshotContentFingerprint(snap)
+	require.NoError(t, err)
+	assert.Equal(t, fp1, fp2)
+	assert.Equal(t, 250, snap.Tokens[0].RemainQuota, "caller slice must not be mutated")
+
+	secret := []byte(strings.Repeat("k", 32))
+	body := []byte(`{"fingerprint":"` + fp1 + `"}`)
+	sig := SignSnapshotResponse(secret, "node-a", "nonce-1", fp1, 200, body)
+	assert.True(t, VerifySnapshotResponse(secret, "node-a", "nonce-1", fp1, 200, body, sig))
+	assert.False(t, VerifySnapshotResponse(secret, "node-a", "nonce-1", strings.Repeat("b", 64), 200, body, sig))
+
+	summaryReq := BillingSummaryRequest{Nonce: "n-1", UserID: 2, TokenID: 3}
+	summaryReq.TokenProof = summaryReq.Proof("raw-key")
+	require.NoError(t, summaryReq.Validate())
+	assert.True(t, VerifyBillingSummaryProof(summaryReq, "raw-key"))
+	assert.False(t, VerifyBillingSummaryProof(summaryReq, "other-key"))
+
+	require.NoError(t, (ErrorLogRequest{UserID: 1, TokenID: 2, ChannelID: 3, CreatedAt: 1_800_000_000, Content: "err"}).Validate())
+	assert.Error(t, (ErrorLogRequest{UserID: -1, CreatedAt: 1_800_000_000}).Validate())
 }

@@ -86,6 +86,12 @@ func TestDataNodeOptionsSnapshotAndApply(t *testing.T) {
 	assert.Contains(t, options["ModelRatio"], "data-node-test")
 	assert.Contains(t, options["tool_price_setting.prices"], "data-node-search")
 	assert.Contains(t, options["group_ratio_setting.group_special_usable_group"], "special")
+	assert.Contains(t, options, "general_setting.ping_interval_enabled")
+	assert.Contains(t, options, "general_setting.ping_interval_seconds")
+	assert.Contains(t, options, "AutomaticDisableChannelEnabled")
+	assert.Contains(t, options, "AutomaticDisableStatusCodes")
+	assert.Contains(t, options, "AutoGroups")
+	assert.Contains(t, options, "MaxTokenAutoGroups")
 	for key, value := range options {
 		if key == "GroupRatio" {
 			continue

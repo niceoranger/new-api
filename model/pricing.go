@@ -125,6 +125,33 @@ func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
 	return make([]constant.EndpointType, 0)
 }
 
+// RefreshDataNodeModelEndpoints rebuilds supported endpoint metadata from the
+// local ability and channel replica without querying control-plane-only tables
+// such as models or vendors.
+func RefreshDataNodeModelEndpoints() {
+	updatePricingLock.Lock()
+	defer updatePricingLock.Unlock()
+	enableAbilities, err := GetAllEnableAbilityWithChannels()
+	if err != nil {
+		common.SysLog(common.LogText("GetAllEnableAbilityWithChannels error: %v", err))
+		return
+	}
+	advancedCustomConfigs := loadPricingAdvancedCustomConfigs(enableAbilities)
+	rebuilt := make(map[string][]constant.EndpointType)
+	for _, ability := range enableAbilities {
+		endpoints := rebuilt[ability.Model]
+		for _, et := range getPricingEndpointTypesForAbility(ability, advancedCustomConfigs) {
+			if !slices.Contains(endpoints, et) {
+				endpoints = append(endpoints, et)
+			}
+		}
+		rebuilt[ability.Model] = endpoints
+	}
+	modelSupportEndpointsLock.Lock()
+	modelSupportEndpointTypes = rebuilt
+	modelSupportEndpointsLock.Unlock()
+}
+
 func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCustomConfigs map[int]*dto.AdvancedCustomConfig) []constant.EndpointType {
 	if !pricingUsesRelayRoutes(ability.ChannelType) {
 		return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)

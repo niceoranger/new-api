@@ -1,7 +1,9 @@
 package controlplane
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,15 +12,22 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/nodebilling"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
+const snapshotQueryBatchSize = 500
+
 // NodeScope is the explicit set of principals and upstream channels a node
-// may learn about. An empty list is never a wildcard.
+// may learn about. An empty list is never a wildcard; full-node access must be
+// opted into explicitly with all_users / all_channels.
 type NodeScope struct {
-	UserIDs    []int `json:"user_ids"`
-	ChannelIDs []int `json:"channel_ids"`
+	UserIDs     []int `json:"user_ids,omitempty"`
+	ChannelIDs  []int `json:"channel_ids,omitempty"`
+	AllUsers    bool  `json:"all_users,omitempty"`
+	AllChannels bool  `json:"all_channels,omitempty"`
 }
 
 func parseNodeScopes(secrets map[string][]byte, raw string) (map[string]NodeScope, error) {
@@ -32,23 +41,28 @@ func parseNodeScopes(secrets map[string][]byte, raw string) (map[string]NodeScop
 	scopes := make(map[string]NodeScope, len(secrets))
 	for nodeID := range secrets {
 		scope, ok := parsed[nodeID]
-		if !ok || len(scope.UserIDs) == 0 || len(scope.ChannelIDs) == 0 {
-			return nil, fmt.Errorf("every data node needs user_ids and channel_ids in DATA_NODE_SCOPES")
+		if !ok || (!scope.AllUsers && len(scope.UserIDs) == 0) || (!scope.AllChannels && len(scope.ChannelIDs) == 0) {
+			return nil, fmt.Errorf("every data node needs user_ids/all_users and channel_ids/all_channels in DATA_NODE_SCOPES")
 		}
-		seenUsers := map[int]bool{}
+		if (scope.AllUsers && len(scope.UserIDs) > 0) || (scope.AllChannels && len(scope.ChannelIDs) > 0) {
+			return nil, fmt.Errorf("DATA_NODE_SCOPES cannot combine all_users/all_channels with explicit IDs")
+		}
+		seenUsers := make(map[int]bool, len(scope.UserIDs))
 		for _, id := range scope.UserIDs {
 			if id <= 0 || seenUsers[id] {
 				return nil, fmt.Errorf("invalid user id in DATA_NODE_SCOPES")
 			}
 			seenUsers[id] = true
 		}
-		seenChannels := map[int]bool{}
+		seenChannels := make(map[int]bool, len(scope.ChannelIDs))
 		for _, id := range scope.ChannelIDs {
 			if id <= 0 || seenChannels[id] {
 				return nil, fmt.Errorf("invalid channel id in DATA_NODE_SCOPES")
 			}
 			seenChannels[id] = true
 		}
+		slices.Sort(scope.UserIDs)
+		slices.Sort(scope.ChannelIDs)
 		scopes[nodeID] = scope
 	}
 	for nodeID := range parsed {
@@ -71,7 +85,7 @@ func (h *Handler) scopeFor(nodeID string) *NodeScope {
 }
 
 func userInScope(scope *NodeScope, userID int) bool {
-	if scope == nil {
+	if scope == nil || scope.AllUsers {
 		return true
 	}
 	return slices.Contains(scope.UserIDs, userID)
@@ -87,67 +101,178 @@ func buildSnapshot(nodeID string, scope *NodeScope, secret []byte) (*nodebilling
 		Options:    model.DataNodeOptions(),
 		CountToken: constant.CountToken,
 		LogConsume: common.LogConsumeEnabled,
+		ErrorLog:   constant.ErrorLogEnabled,
 	}
 	if scope == nil {
 		return snap, nil
 	}
-	for _, userID := range slices.Sorted(slices.Values(scope.UserIDs)) {
-		var user model.User
-		if err := model.DB.Where("id = ? AND status = ?", userID, common.UserStatusEnabled).First(&user).Error; err != nil {
-			continue
-		}
-		snap.Users = append(snap.Users, nodebilling.SnapshotUser{
-			ID: user.Id, Username: user.Username, Group: user.Group,
-			RecordIP: user.GetSetting().RecordIpLog, Language: user.GetSetting().Language,
-		})
-		var tokens []model.Token
-		if err := model.DB.Where("user_id = ? AND status = ?", userID, common.TokenStatusEnabled).Find(&tokens).Error; err != nil {
+
+	var users []model.User
+	if scope.AllUsers {
+		if err := model.DB.Where("status = ?", common.UserStatusEnabled).Order("id ASC").Find(&users).Error; err != nil {
 			return nil, err
 		}
-		for _, token := range tokens {
-			if token.ExpiredTime != -1 && token.ExpiredTime <= time.Now().Unix() {
-				continue
+	} else {
+		for chunk := range slices.Chunk(scope.UserIDs, snapshotQueryBatchSize) {
+			var batch []model.User
+			if err := model.DB.Where("id IN ? AND status = ?", chunk, common.UserStatusEnabled).Order("id ASC").Find(&batch).Error; err != nil {
+				return nil, err
 			}
-			if !token.UnlimitedQuota && token.RemainQuota <= 0 {
-				continue
-			}
-			if token.Key == "" {
-				continue
-			}
-			snap.Tokens = append(snap.Tokens, nodebilling.SnapshotToken{
-				ID: token.Id, UserID: token.UserId,
-				Lookup: nodebilling.TokenLookup(secret, nodeID, token.Key),
-				Name:   token.Name, Expires: token.ExpiredTime, Group: token.Group,
-				LimitsEnabled: token.ModelLimitsEnabled, Models: token.ModelLimits,
-				AllowIPs: token.AllowIps, Unlimited: token.UnlimitedQuota, RemainQuota: token.RemainQuota,
-			})
+			users = append(users, batch...)
 		}
+		slices.SortFunc(users, func(a, b model.User) int { return cmp.Compare(a.Id, b.Id) })
 	}
-	for _, channelID := range slices.Sorted(slices.Values(scope.ChannelIDs)) {
-		var channel model.Channel
-		if err := model.DB.Where("id = ? AND status = ?", channelID, common.ChannelStatusEnabled).First(&channel).Error; err != nil {
+
+	enabledUserIDs := make([]int, 0, len(users))
+	for _, user := range users {
+		userSetting := user.GetSetting()
+		snap.Users = append(snap.Users, nodebilling.SnapshotUser{
+			ID: user.Id, Username: user.Username, Group: user.Group,
+			RecordIP: userSetting.RecordIpLog, Language: userSetting.Language,
+			IsAdmin:               user.Role >= common.RoleAdminUser,
+			AcceptUnsetRatioModel: userSetting.AcceptUnsetRatioModel,
+		})
+		enabledUserIDs = append(enabledUserIDs, user.Id)
+	}
+
+	nowUnix := time.Now().Unix()
+	var tokens []model.Token
+	for chunk := range slices.Chunk(enabledUserIDs, snapshotQueryBatchSize) {
+		var batch []model.Token
+		if err := model.DB.Where("user_id IN ? AND status = ?", chunk, common.TokenStatusEnabled).Order("id ASC").Find(&batch).Error; err != nil {
+			return nil, err
+		}
+		tokens = append(tokens, batch...)
+	}
+	slices.SortFunc(tokens, func(a, b model.Token) int { return cmp.Compare(a.Id, b.Id) })
+	for _, token := range tokens {
+		if token.ExpiredTime != -1 && token.ExpiredTime <= nowUnix {
 			continue
+		}
+		if !token.UnlimitedQuota && token.RemainQuota <= 0 {
+			continue
+		}
+		if token.Key == "" {
+			continue
+		}
+		snap.Tokens = append(snap.Tokens, nodebilling.SnapshotToken{
+			ID: token.Id, UserID: token.UserId,
+			Lookup: nodebilling.TokenLookup(secret, nodeID, token.Key),
+			Name:   token.Name, Expires: token.ExpiredTime, Group: token.Group,
+			LimitsEnabled: token.ModelLimitsEnabled, Models: token.ModelLimits,
+			AllowIPs: token.AllowIps, Unlimited: token.UnlimitedQuota, RemainQuota: token.RemainQuota,
+			AutoGroups: token.AutoGroups, CrossGroupRetry: token.CrossGroupRetry,
+		})
+	}
+
+	var channels []model.Channel
+	if scope.AllChannels {
+		if err := model.DB.Where("status = ?", common.ChannelStatusEnabled).Order("id ASC").Find(&channels).Error; err != nil {
+			return nil, err
+		}
+	} else {
+		for chunk := range slices.Chunk(scope.ChannelIDs, snapshotQueryBatchSize) {
+			var batch []model.Channel
+			if err := model.DB.Where("id IN ? AND status = ?", chunk, common.ChannelStatusEnabled).Order("id ASC").Find(&batch).Error; err != nil {
+				return nil, err
+			}
+			channels = append(channels, batch...)
+		}
+		slices.SortFunc(channels, func(a, b model.Channel) int { return cmp.Compare(a.Id, b.Id) })
+	}
+
+	keptChannels := make([]model.Channel, 0, len(channels))
+	keptChannelIDs := make([]int, 0, len(channels))
+	for _, channel := range channels {
+		if channel.Type == constant.ChannelTypeTaskPlugin {
+			var chSetting dto.ChannelSettings
+			if channel.Setting != nil {
+				_ = common.UnmarshalJsonStr(*channel.Setting, &chSetting)
+			}
+			plugin, ok := jsplugin.DefaultRegistry.ActiveFactory(chSetting.TaskPluginKey)
+			if !ok || !jsplugin.IsStaticAPIKeyChannelKey(plugin, channel.Key) {
+				common.SysError(common.LogText("data node snapshot skipped unsupported task plugin channel: node=%s channel_id=%d plugin=%s", nodeID, channel.Id, chSetting.TaskPluginKey))
+				continue
+			}
+		}
+		keptChannels = append(keptChannels, channel)
+		keptChannelIDs = append(keptChannelIDs, channel.Id)
+	}
+
+	var abilities []model.Ability
+	for chunk := range slices.Chunk(keptChannelIDs, snapshotQueryBatchSize) {
+		var batch []model.Ability
+		if err := model.DB.Where("channel_id IN ? AND enabled = ?", chunk, true).Find(&batch).Error; err != nil {
+			return nil, err
+		}
+		abilities = append(abilities, batch...)
+	}
+	slices.SortFunc(abilities, func(a, b model.Ability) int {
+		if c := cmp.Compare(a.ChannelId, b.ChannelId); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Group, b.Group); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Model, b.Model)
+	})
+
+	channelActiveGroups := make(map[int]map[string]struct{}, len(keptChannels))
+	for _, ability := range abilities {
+		if !ratio_setting.ContainsGroupRatio(ability.Group) {
+			continue
+		}
+		snap.Abilities = append(snap.Abilities, nodebilling.SnapshotAbility{
+			ChannelID: ability.ChannelId, Model: ability.Model, Group: ability.Group,
+			Priority: ability.Priority, Weight: ability.Weight,
+		})
+		groups := channelActiveGroups[ability.ChannelId]
+		if groups == nil {
+			groups = make(map[string]struct{})
+			channelActiveGroups[ability.ChannelId] = groups
+		}
+		groups[ability.Group] = struct{}{}
+	}
+
+	for _, channel := range keptChannels {
+		active := channelActiveGroups[channel.Id]
+		filteredGroups := make([]string, 0, len(active))
+		seen := make(map[string]struct{}, len(active))
+		for rawGroup := range strings.SplitSeq(channel.Group, ",") {
+			group := strings.TrimSpace(rawGroup)
+			if group == "" {
+				continue
+			}
+			if _, ok := active[group]; !ok {
+				continue
+			}
+			if _, dup := seen[group]; dup {
+				continue
+			}
+			seen[group] = struct{}{}
+			filteredGroups = append(filteredGroups, group)
+		}
+		var info *nodebilling.SnapshotChannelInfo
+		if channel.ChannelInfo.IsMultiKey {
+			info = &nodebilling.SnapshotChannelInfo{
+				IsMultiKey:         true,
+				MultiKeySize:       channel.ChannelInfo.MultiKeySize,
+				MultiKeyStatusList: maps.Clone(channel.ChannelInfo.MultiKeyStatusList),
+				MultiKeyMode:       string(channel.ChannelInfo.MultiKeyMode),
+			}
 		}
 		snap.Channels = append(snap.Channels, nodebilling.SnapshotChannel{
 			ID: channel.Id, Type: channel.Type, Name: channel.Name, Key: channel.Key,
-			Models: channel.Models, Groups: channel.Group, Priority: channel.Priority,
-			Weight: channel.Weight, ModelMapping: channel.ModelMapping,
-			StatusMapping: channel.StatusCodeMapping, BaseURL: channel.BaseURL,
-			Other: channel.Other, OtherSettings: channel.OtherSettings, Setting: channel.Setting,
+			OpenAIOrganization: channel.OpenAIOrganization,
+			Models:             channel.Models, Groups: strings.Join(filteredGroups, ","),
+			Priority: channel.Priority, Weight: channel.Weight,
+			AutoBan: channel.AutoBan, Tag: channel.Tag,
+			ModelMapping: channel.ModelMapping, StatusMapping: channel.StatusCodeMapping,
+			BaseURL: channel.BaseURL, Other: channel.Other,
+			OtherSettings: channel.OtherSettings, Setting: channel.Setting,
+			ParamOverride: channel.ParamOverride, HeaderOverride: channel.HeaderOverride,
+			ChannelInfo: info,
 		})
-		var abilities []model.Ability
-		if err := model.DB.Where("channel_id = ? AND enabled = ?", channelID, true).Find(&abilities).Error; err != nil {
-			return nil, err
-		}
-		for _, ability := range abilities {
-			if !ratio_setting.ContainsGroupRatio(ability.Group) {
-				continue
-			}
-			snap.Abilities = append(snap.Abilities, nodebilling.SnapshotAbility{
-				ChannelID: ability.ChannelId, Model: ability.Model, Group: ability.Group,
-				Priority: ability.Priority, Weight: ability.Weight,
-			})
-		}
 	}
 	return snap, nil
 }

@@ -3,6 +3,7 @@ package dataplane
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -587,4 +588,153 @@ func (s *Store) Execution(requestID string) (*DataNodeExecution, error) {
 		return nil, err
 	}
 	return &execution, nil
+}
+
+// OutboxStats summarizes outbox and execution counts using SQL aggregation so
+// status checks stay constant-memory regardless of history size.
+type OutboxStats struct {
+	Pending    int64
+	Acked      int64
+	Dead       int64
+	Unresolved int64
+}
+
+func (s *Store) Stats() (OutboxStats, error) {
+	var stats OutboxStats
+	var rows []struct {
+		State string
+		Count int64
+	}
+	if err := s.db.Model(&DataNodeOutboxEvent{}).Select("state, COUNT(*) AS count").Group("state").Scan(&rows).Error; err != nil {
+		return stats, err
+	}
+	for _, row := range rows {
+		switch row.State {
+		case OutboxPending:
+			stats.Pending = row.Count
+		case OutboxAcked:
+			stats.Acked = row.Count
+		case OutboxDead:
+			stats.Dead = row.Count
+		}
+	}
+	event := s.db.Model(&DataNodeOutboxEvent{}).Select("1").Where("request_id = data_node_executions.request_id")
+	if err := s.db.Model(&DataNodeExecution{}).Where("state = ? AND NOT EXISTS (?)", ExecutionReserved, event).Count(&stats.Unresolved).Error; err != nil {
+		return stats, err
+	}
+	return stats, nil
+}
+
+// DeadEvents returns dead-lettered outbox events without their log payload.
+func (s *Store) DeadEvents(limit int) ([]DataNodeOutboxEvent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var events []DataNodeOutboxEvent
+	err := s.db.Omit("log_json").Where("state = ?", OutboxDead).Order("id ASC").Limit(limit).Find(&events).Error
+	return events, err
+}
+
+// NodeID returns the node identifier bound to this store, if initialized.
+func (s *Store) NodeID() (string, error) {
+	var identity storeIdentity
+	if err := s.db.First(&identity, 1).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	return identity.NodeID, nil
+}
+
+// PruneTerminal removes acknowledged outbox events and terminal execution rows
+// strictly older than or equal to olderThanUnix. In-flight, pending, dead, and
+// unresolved rows are never removed.
+func (s *Store) PruneTerminal(olderThanUnix int64) (eventsDeleted int64, executionsDeleted int64, err error) {
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Where("state = ? AND acked_at > 0 AND acked_at <= ?", OutboxAcked, olderThanUnix).Delete(&DataNodeOutboxEvent{})
+		if res.Error != nil {
+			return res.Error
+		}
+		eventsDeleted = res.RowsAffected
+		res = tx.Where("state IN ? AND updated_at <= ?",
+			[]string{ExecutionReserveRejected, ExecutionSettled, ExecutionReleased}, olderThanUnix).Delete(&DataNodeExecution{})
+		if res.Error != nil {
+			return res.Error
+		}
+		executionsDeleted = res.RowsAffected
+		return nil
+	})
+	return eventsDeleted, executionsDeleted, err
+}
+
+// ExportJSONL writes sanitized execution and outbox records (excluding
+// ReserveJSON and LogJSON) for offline reconciliation with the control plane.
+func (s *Store) ExportJSONL(w io.Writer) error {
+	nodeID, err := s.NodeID()
+	if err != nil {
+		return err
+	}
+	const pageSize = 500
+	lastReq := ""
+	for {
+		var executions []DataNodeExecution
+		if err := s.db.Omit("reserve_json").Where("request_id > ?", lastReq).Order("request_id ASC").Limit(pageSize).Find(&executions).Error; err != nil {
+			return err
+		}
+		if len(executions) == 0 {
+			break
+		}
+		for _, ex := range executions {
+			lastReq = ex.RequestID
+			line, err := common.Marshal(nodebilling.ReconcileRecord{
+				RecordType: "execution", NodeID: nodeID, RequestID: ex.RequestID,
+				State: ex.State, ReservedQuota: ex.ReservedQuota, ActualQuota: ex.ActualQuota,
+				CreatedAt: ex.CreatedAt, UpdatedAt: ex.UpdatedAt,
+			})
+			if err != nil {
+				return err
+			}
+			if _, err := w.Write(append(line, '\n')); err != nil {
+				return err
+			}
+		}
+		if len(executions) < pageSize {
+			break
+		}
+	}
+	lastID := 0
+	for {
+		var events []DataNodeOutboxEvent
+		if err := s.db.Omit("log_json").Where("id > ?", lastID).Order("id ASC").Limit(pageSize).Find(&events).Error; err != nil {
+			return err
+		}
+		if len(events) == 0 {
+			break
+		}
+		for _, ev := range events {
+			lastID = ev.Id
+			var actual *int64
+			if ev.Kind == OutboxKindSettle {
+				v := ev.ActualQuota
+				actual = &v
+			}
+			line, err := common.Marshal(nodebilling.ReconcileRecord{
+				RecordType: "outbox", NodeID: nodeID, RequestID: ev.RequestID,
+				State: ev.State, Kind: ev.Kind, ActualQuota: actual,
+				ChannelID: ev.ChannelID, Attempts: ev.Attempts, LastError: ev.LastError,
+				Reason: ev.Reason, CreatedAt: ev.CreatedAt, UpdatedAt: ev.UpdatedAt,
+			})
+			if err != nil {
+				return err
+			}
+			if _, err := w.Write(append(line, '\n')); err != nil {
+				return err
+			}
+		}
+		if len(events) < pageSize {
+			break
+		}
+	}
+	return nil
 }
