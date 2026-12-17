@@ -42,7 +42,7 @@ import { createAppQueryClient } from '@/lib/query-client'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import type { TaskPluginOption } from '../../api'
+import type { TaskPluginOption, TaskPluginOptionResponse } from '../../api'
 import {
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_SGLANG,
@@ -56,7 +56,7 @@ import { ChannelMutateDrawer } from '../drawers/channel-mutate-drawer'
 const originalAuth = useAuthStore.getState().auth
 let client: QueryClient
 let editingChannel: Channel
-let pluginOptions: TaskPluginOption[]
+let pluginOptions: TaskPluginOptionResponse[]
 let requestPluginInstances: RequestPluginInstance[]
 const plugins: TaskPluginOption[] = [
   {
@@ -427,6 +427,34 @@ test('model mapping help supports keyboard activation and wraps long model names
   )
   expect(trigger).toHaveAttribute('aria-expanded', 'false')
 })
+
+test.each([null, undefined])(
+  'opening creation with plugin models set to %s allows selecting the provider',
+  async (models) => {
+    pluginOptions = [
+      {
+        key: 'workbuddy',
+        name: 'WorkBuddy',
+        provider: true,
+        task: false,
+        models,
+      },
+      ...plugins,
+    ]
+    const user = userEvent.setup()
+    render(<ConfigurationHarness initialOpen={false} />)
+    await user.click(screen.getByRole('button', { name: 'Open channel' }))
+    const provider = await screen.findByRole('option', { name: /WorkBuddy/ })
+    expect(provider).toHaveTextContent('0 models')
+    expect(screen.getByRole('option', { name: /Video A/ })).toHaveTextContent(
+      '1 models'
+    )
+    await user.click(provider)
+    expect(screen.getByRole('textbox', { name: /^Name\s*\*$/ })).toHaveValue(
+      'WorkBuddy'
+    )
+  }
+)
 
 test('selecting a plugin opens a prefilled channel and creates its explicit binding', async () => {
   const post = vi

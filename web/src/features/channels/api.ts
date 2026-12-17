@@ -153,15 +153,19 @@ export type PluginRelayRoute = {
   default_enabled: boolean
 }
 
+export type TaskPluginOptionResponse = Omit<TaskPluginOption, 'models'> & {
+  models?: string[] | null
+}
+
 /** The plugins a channel can be bound to: request processing alone is not one. */
 export async function getTaskPluginOptions(): Promise<TaskPluginOption[]> {
   const response = await api.get<{
     success: boolean
-    data: TaskPluginOption[]
+    data: TaskPluginOptionResponse[]
   }>('/api/task_plugin_options')
-  return (requireServerSuccess(response.data).data ?? []).filter(
-    (option) => option.task !== false || option.provider === true
-  )
+  return (requireServerSuccess(response.data).data ?? [])
+    .filter((option) => option.task !== false || option.provider === true)
+    .map((option) => ({ ...option, models: option.models ?? [] }))
 }
 
 export type CodexUsageResponse = {
