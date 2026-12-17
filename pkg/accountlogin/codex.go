@@ -33,6 +33,8 @@ type Options struct {
 	ChromePath  string
 	Headed      bool
 	NoSandbox   bool
+	// UserDataDir keeps and reuses a browser profile. Without it every login
+	// gets a temporary profile and signs in from an incognito window.
 	UserDataDir string
 	Timeout     time.Duration
 	// ChallengeGrace is how long a Cloudflare/CAPTCHA page may stay before the

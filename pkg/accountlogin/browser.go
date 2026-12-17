@@ -146,6 +146,13 @@ func launchBrowser(ctx context.Context, opts Options) (*browserSession, error) {
 	if !opts.Headed {
 		args = append([]string{"--headless=new"}, args...)
 	}
+	if trackDir {
+		// A temporary profile signs in from an incognito window, like an
+		// administrator does by hand: OpenAI counts paid accounts per device,
+		// which is the oai-did cookie of the browser context, and an
+		// off-the-record context never carries one over.
+		args = append([]string{"--incognito"}, args...)
+	}
 	if opts.NoSandbox {
 		args = append(args, "--no-sandbox")
 	}

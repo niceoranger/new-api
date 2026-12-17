@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/gorilla/websocket"
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -307,4 +308,136 @@ func TestLoginCodexRejectsChallengePage(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "manual verification is required")
 	assert.Less(t, time.Since(started), 20*time.Second)
+}
+
+func TestIsDeviceLimitPage(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		snap   pageSnapshot
+		expect bool
+	}{
+		{
+			name:   "route in an unlisted language",
+			snap:   pageSnapshot{URL: "https://auth.openai.com/device-limit", Title: "OpenAI", BodyText: "このデバイスで利用できる有料アカウントの数が上限に達しました。"},
+			expect: true,
+		},
+		{
+			name: "chinese copy",
+			snap: pageSnapshot{URL: "https://auth.openai.com/oauth/authorize?client_id=app_1", Title: "OpenAI", BodyText: `设备数量已达上限
+此设备的付费账户数量已达上限。请使用曾在此设备上使用过的账户登录，或在下方管理这项订阅。
+取消订阅并提交退款申请
+或
+登录其他账户`},
+			expect: true,
+		},
+		{
+			name:   "sign-in page",
+			snap:   pageSnapshot{URL: "https://auth.openai.com/log-in", Title: "Log in - OpenAI", BodyText: "Welcome to ChatGPT\nEmail address\nContinue\nUse another account"},
+			expect: false,
+		},
+		{
+			name:   "usage limit",
+			snap:   pageSnapshot{URL: "https://chatgpt.com/", Title: "ChatGPT", BodyText: "You've reached your usage limit. Upgrade to a paid account to keep going."},
+			expect: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expect, isDeviceLimitPage(tc.snap))
+		})
+	}
+}
+
+func TestLoginCodexStopsOnDeviceLimitPage(t *testing.T) {
+	if _, err := findChrome(""); err != nil {
+		t.Skip("Chrome/Chromium is not available")
+	}
+	limit := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html lang="en-US"><head><title>Device limit reached</title></head><body>
+<h1>Device limit reached</h1>
+<p>This device has reached its paid account limit. Log in with an account already used on this device or manage this subscription below.</p>
+<button>Cancel subscription and request refund</button>
+<p>or</p>
+<button>Log into another account</button>
+<p>Logging into another account won’t cancel this subscription or stop its renewal.</p>
+</body></html>`))
+	}))
+	defer limit.Close()
+	started := time.Now()
+	_, err := LoginCodex(context.Background(), Credential{
+		Email:    testLoginEmail,
+		Password: testLoginPassword,
+	}, Options{
+		AuthBaseURL: limit.URL,
+		TokenURL:    limit.URL + "/oauth/token",
+		RedirectURI: limit.URL + "/auth/callback",
+		Timeout:     30 * time.Second,
+	})
+	require.ErrorContains(t, err, "device limit reached")
+	assert.Less(t, time.Since(started), 20*time.Second)
+}
+
+// OpenAI counts paid accounts per device, the oai-did cookie of a browser
+// context, so a sign-in must never leave one where another login finds it.
+func TestLaunchBrowserContextIsolation(t *testing.T) {
+	if _, err := findChrome(""); err != nil {
+		t.Skip("Chrome/Chromium is not available")
+	}
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<!doctype html><title>probe</title><body>probe</body>"))
+	}))
+	defer origin.Close()
+	type cookieList struct {
+		Cookies []struct {
+			Name string `json:"name"`
+		} `json:"cookies"`
+	}
+	for _, reuseProfile := range []bool{false, true} {
+		name := "temporary profile signs in off the record"
+		if reuseProfile {
+			name = "reused profile keeps its state"
+		}
+		t.Run(name, func(t *testing.T) {
+			var profileDir string
+			if reuseProfile {
+				profileDir = t.TempDir()
+			}
+			ctx := context.Background()
+			session, err := launchBrowser(ctx, Options{UserDataDir: profileDir})
+			require.NoError(t, err)
+			t.Cleanup(session.Close)
+			_, err = session.call(ctx, "Network.setCookie", map[string]any{"name": "oai-did", "value": "device-1", "url": origin.URL})
+			require.NoError(t, err)
+			result, err := session.call(ctx, "Network.getCookies", map[string]any{"urls": []string{origin.URL}})
+			require.NoError(t, err)
+			var pageCookies cookieList
+			require.NoError(t, common.Unmarshal(result, &pageCookies))
+			require.Len(t, pageCookies.Cookies, 1, "the sign-in page holds the device cookie")
+
+			// The browser target of the same Chrome answers for the profile's
+			// default context, which a reused profile reads.
+			resp, err := http.Get("http://" + session.conn.RemoteAddr().String() + "/json/version")
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			var version struct {
+				BrowserWS string `json:"webSocketDebuggerUrl"`
+			}
+			require.NoError(t, common.DecodeJson(resp.Body, &version))
+			conn, _, err := websocket.DefaultDialer.Dial(version.BrowserWS, nil)
+			require.NoError(t, err)
+			browser := &browserSession{conn: conn, pending: make(map[int64]chan cdpMessage), closed: make(chan struct{})}
+			go browser.readLoop()
+			t.Cleanup(browser.Close)
+			result, err = browser.call(ctx, "Storage.getCookies", nil)
+			require.NoError(t, err)
+			var profileCookies cookieList
+			require.NoError(t, common.Unmarshal(result, &profileCookies))
+			if reuseProfile {
+				assert.Equal(t, "oai-did", profileCookies.Cookies[0].Name)
+			} else {
+				assert.Empty(t, profileCookies.Cookies)
+			}
+		})
+	}
 }

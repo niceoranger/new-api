@@ -182,6 +182,9 @@ func driveCodexLogin(ctx context.Context, session *browserSession, opts Options,
 				return code, err
 			}
 		}
+		if isDeviceLimitPage(snap) {
+			return "", errors.New("device limit reached: OpenAI counts this browser as a device that already holds its limit of paid accounts")
+		}
 		emailInput, passwordInput, otpInput := classifyLoginInputs(snap)
 		if emailInput == nil && passwordInput == nil && otpInput == nil && isVerificationChallenge(snap) {
 			if driver.challengeAt.IsZero() {
@@ -583,6 +586,23 @@ func isVerificationChallenge(snap pageSnapshot) bool {
 	// Cloudflare's translated title often has no inputs and only a short wait message.
 	if len(snap.Inputs) == 0 && len(snap.Actions) == 0 {
 		if strings.Contains(text, "cloudflare") || strings.Contains(text, "稍候") {
+			return true
+		}
+	}
+	return false
+}
+
+// isDeviceLimitPage reports the page OpenAI shows when its Sentinel warning
+// blocks a sign-in from a device that already holds its limit of paid
+// accounts. Nothing on the page continues this account's login. The page has
+// its own route, which does not depend on the interface language.
+func isDeviceLimitPage(snap pageSnapshot) bool {
+	text := strings.ToLower(snap.URL + " " + snap.Title + " " + snap.BodyText)
+	for _, marker := range []string{
+		"/device-limit", "device limit reached", "paid account limit",
+		"设备数量已达上限", "付费账户数量已达上限",
+	} {
+		if strings.Contains(text, marker) {
 			return true
 		}
 	}
