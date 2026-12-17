@@ -110,7 +110,7 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 			t.Cleanup(func() { assert.NoError(t, db.Unscoped().Delete(&token).Error) })
 			_, err = GetTokenByKey(token.Key, false)
 			require.NoError(t, err)
-			quotaResult, err = cacheTryReserveTokenQuota(token.Id, token.Key, 70)
+			quotaResult, err = cacheApplyTokenQuotaDelta(token.Id, token.Key, -70)
 			require.NoError(t, err)
 			require.Equal(t, cacheQuotaOK, quotaResult)
 
@@ -209,7 +209,7 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 				require.NoError(t, err)
 			})
 
-			t.Run("repair_during_quota_reservation", func(t *testing.T) {
+			t.Run("repair_during_quota_delta", func(t *testing.T) {
 				require.NoError(t, common.RDB.HSet(t.Context(), getTokenCacheKey(token.Key), "CacheMAC", "invalid").Err())
 				snapshotRead := make(chan struct{})
 				releaseRepair := make(chan struct{}, 1)
@@ -228,7 +228,7 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 					done <- err
 				}()
 				<-snapshotRead
-				result, err := cacheTryReserveTokenQuota(token.Id, token.Key, 10)
+				result, err := cacheApplyTokenQuotaDelta(token.Id, token.Key, -10)
 				require.NoError(t, err)
 				require.Equal(t, cacheQuotaOK, result)
 				releaseRepair <- struct{}{}

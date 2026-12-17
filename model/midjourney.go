@@ -2,34 +2,36 @@ package model
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 )
 
 type Midjourney struct {
-	Id          int    `json:"id"`
-	Code        int    `json:"code"`
-	UserId      int    `json:"user_id" gorm:"index"`
-	Action      string `json:"action" gorm:"type:varchar(40);index"`
-	MjId        string `json:"mj_id" gorm:"index"`
-	Prompt      string `json:"prompt"`
-	PromptEn    string `json:"prompt_en"`
-	Description string `json:"description"`
-	State       string `json:"state"`
-	SubmitTime  int64  `json:"submit_time" gorm:"index"`
-	StartTime   int64  `json:"start_time" gorm:"index"`
-	FinishTime  int64  `json:"finish_time" gorm:"index"`
-	ImageUrl    string `json:"image_url"`
-	VideoUrl    string `json:"video_url"`
-	VideoUrls   string `json:"video_urls"`
-	Status      string `json:"status" gorm:"type:varchar(20);index"`
-	Progress    string `json:"progress" gorm:"type:varchar(30);index"`
-	FailReason  string `json:"fail_reason"`
-	ChannelId   int    `json:"channel_id"`
-	Quota       int    `json:"quota"`
-	Buttons     string `json:"buttons"`
-	Properties  string `json:"properties"`
+	BillingPending bool   `json:"-" gorm:"-"`
+	Id             int    `json:"id"`
+	Code           int    `json:"code"`
+	UserId         int    `json:"user_id" gorm:"index"`
+	Action         string `json:"action" gorm:"type:varchar(40);index"`
+	MjId           string `json:"mj_id" gorm:"index"`
+	Prompt         string `json:"prompt"`
+	PromptEn       string `json:"prompt_en"`
+	Description    string `json:"description"`
+	State          string `json:"state"`
+	SubmitTime     int64  `json:"submit_time" gorm:"index"`
+	StartTime      int64  `json:"start_time" gorm:"index"`
+	FinishTime     int64  `json:"finish_time" gorm:"index"`
+	ImageUrl       string `json:"image_url"`
+	VideoUrl       string `json:"video_url"`
+	VideoUrls      string `json:"video_urls"`
+	Status         string `json:"status" gorm:"type:varchar(20);index"`
+	Progress       string `json:"progress" gorm:"type:varchar(30);index"`
+	FailReason     string `json:"fail_reason"`
+	ChannelId      int    `json:"channel_id"`
+	Quota          int    `json:"quota"`
+	Buttons        string `json:"buttons"`
+	Properties     string `json:"properties"`
 
 	TokenId          int    `json:"-" gorm:"default:0"`
 	BillingChannelId int    `json:"-" gorm:"default:0"`
@@ -173,9 +175,18 @@ func UpdateProgress(id int, progress string) error {
 }
 
 func (midjourney *Midjourney) Insert() error {
-	var err error
-	err = DB.Create(midjourney).Error
-	return err
+	if !midjourney.BillingPending {
+		return DB.Create(midjourney).Error
+	}
+	// Pollers must never see a refundable charge before settlement commits.
+	row := *midjourney
+	row.Quota, row.TokenId, row.BillingChannelId, row.SubscriptionId = 0, 0, 0, 0
+	row.BillingSource = ""
+	if err := DB.Create(&row).Error; err != nil {
+		return err
+	}
+	midjourney.Id = row.Id
+	return nil
 }
 
 func (midjourney *Midjourney) Update() error {
@@ -184,10 +195,29 @@ func (midjourney *Midjourney) Update() error {
 		Updates(midjourney).Error
 }
 
-func (midjourney *Midjourney) UpdateBillingState() error {
-	return DB.Model(midjourney).
-		Select("quota", "token_id", "billing_channel_id").
-		Updates(midjourney).Error
+func (task *Midjourney) markChargedTx(tx *gorm.DB, event *BillingEvent) error {
+	if task.Id <= 0 || task.UserId != event.UserID || task.SubscriptionId != event.SubscriptionID || event.ActualQuota == nil || int64(task.Quota) != *event.ActualQuota {
+		return errors.New("Midjourney billing identity mismatch")
+	}
+	claim := tx.Model(&Midjourney{}).Where("id = ? AND user_id = ? AND quota = 0 AND billing_source = ?", task.Id, event.UserID, "").Updates(map[string]any{
+		"quota": task.Quota, "token_id": event.TokenID, "billing_channel_id": task.GetBillingChannelId(), "billing_source": task.BillingSource, "subscription_id": event.SubscriptionID,
+	})
+	if claim.Error != nil {
+		return claim.Error
+	}
+	if claim.RowsAffected != 1 {
+		return errors.New("Midjourney task already billed or missing")
+	}
+	return recordDirectUsageTx(tx, event.UserID, task.GetBillingChannelId(), task.Quota)
+}
+
+func recordDirectUsageTx(tx *gorm.DB, userID, channelID, quota int) error {
+	if err := tx.Model(&User{}).Where("id = ?", userID).Updates(map[string]any{
+		"used_quota": gorm.Expr("used_quota + ?", quota), "request_count": gorm.Expr("request_count + 1"),
+	}).Error; err != nil {
+		return err
+	}
+	return recordDataNodeChannelUsage(tx, channelID, int64(quota))
 }
 
 func (midjourney *Midjourney) GetBillingChannelId() int {
@@ -197,17 +227,22 @@ func (midjourney *Midjourney) GetBillingChannelId() int {
 	return midjourney.ChannelId
 }
 
-// RefundMidjourneyBilling clears the charge and reverses its accounting in
-// one transaction. Only the caller that claims the charge gets a log entry.
+func (task *Midjourney) RefundEventID() string { return fmt.Sprintf("mj:refund:%d", task.Id) }
+
+// RefundMidjourneyBilling claims the marker once, including for legacy tasks.
 func RefundMidjourneyBilling(id int) (*Midjourney, error) {
 	var task Midjourney
-	var tokenKey string
+	var token Token
+	var event BillingEvent
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockForUpdate(tx).First(&task, id).Error; err != nil {
 			return err
 		}
 		if task.Quota <= 0 {
 			return nil
+		}
+		if task.Quota > common.MaxQuota || task.UserId <= 0 || task.TokenId < 0 {
+			return errors.New("invalid Midjourney refund")
 		}
 		claim := tx.Model(&Midjourney{}).Where("id = ? AND quota = ?", id, task.Quota).Update("quota", 0)
 		if claim.Error != nil {
@@ -217,47 +252,35 @@ func RefundMidjourneyBilling(id int) (*Midjourney, error) {
 			task.Quota = 0
 			return nil
 		}
-		used := gorm.Expr("used_quota - ?", task.Quota)
+		charge := DirectCharge{ID: task.RefundEventID(), Kind: "mj_refund", UserID: task.UserId, TokenID: task.TokenId, Delta: -task.Quota, PreConsumed: task.Quota, Log: Log{ChannelId: task.GetBillingChannelId(), RequestId: task.RefundEventID()}}
 		switch task.BillingSource {
 		case "subscription":
 			if task.SubscriptionId <= 0 {
 				return errors.New("subscription id is missing")
 			}
-			if err := postConsumeUserSubscriptionDeltaTx(tx, task.SubscriptionId, -int64(task.Quota)); err != nil {
-				return err
-			}
-			if err := tx.Model(&User{}).Where("id = ?", task.UserId).Update("used_quota", used).Error; err != nil {
-				return err
-			}
+			charge.SubscriptionID = task.SubscriptionId
 		case "", "wallet": // Older wallet tasks have no funding metadata.
-			if err := creditTopUpQuota(tx, task.UserId, task.Quota, map[string]any{"used_quota": used}); err != nil {
-				return err
-			}
 		default:
 			return errors.New("unknown Midjourney billing source")
 		}
-		if task.TokenId > 0 {
-			if err := increaseTokenQuotaTx(tx, task.TokenId, task.Quota); err != nil {
-				return err
-			}
-			if common.RedisEnabled {
-				if err := tx.Model(&Token{}).Where("id = ?", task.TokenId).Pluck("key", &tokenKey).Error; err != nil {
-					return err
-				}
-			}
+		event = charge.event()
+		if err := charge.post(tx, &event, &token, &SubscriptionSettleResult{}); err != nil {
+			return err
+		}
+		used := gorm.Expr("used_quota - ?", task.Quota)
+		if err := tx.Model(&User{}).Where("id = ?", task.UserId).Update("used_quota", used).Error; err != nil {
+			return err
 		}
 		return tx.Model(&Channel{}).Where("id = ?", task.GetBillingChannelId()).Update("used_quota", used).Error
 	})
+	if event.DeltaQuota != 0 {
+		invalidateWalletBalance(task.UserId)
+	}
+	if event.TokenDelta != 0 {
+		invalidateTokenBalance(token.Key)
+	}
 	if err != nil || task.Quota <= 0 {
 		return nil, err
-	}
-	if task.BillingSource != "subscription" {
-		syncCreditUserQuotaCache(task.UserId, task.Quota, "Midjourney refund")
-	}
-	if tokenKey != "" {
-		if _, err := cacheApplyTokenQuotaDelta(task.TokenId, tokenKey, int64(task.Quota)); err != nil {
-			common.SysLog(common.LogText("failed to increase token quota: %s", err.Error()))
-		}
 	}
 	return &task, nil
 }

@@ -18,10 +18,12 @@ import (
 // hold is recorded locally before the request may reach upstream; its outcome
 // is written to the durable outbox and delivered by the Sender.
 type Ledger struct {
-	client    *Client
-	store     *Store
-	now       func() time.Time
-	recoverMu sync.Mutex
+	client       *Client
+	store        *Store
+	now          func() time.Time
+	recoverMu    sync.Mutex
+	recoverAfter string
+	recoverDueBy int64
 }
 
 func NewLedger(client *Client, store *Store) *Ledger {
@@ -62,9 +64,26 @@ func reserveRejected(err error) bool {
 	return invalidReserveCode(controlErr.Code)
 }
 
+// A closed hold may already have been charged or released. Park it alongside
+// other unresolved holds, without granting dispatch or emitting a refund.
+func (l *Ledger) finishReserveError(id string, callErr error) (bool, error) {
+	var apiErr *nodebilling.APIError
+	if errors.As(callErr, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Code == nodebilling.CodeReservationStateInvalid {
+		err := l.store.finishReserve(id, ExecutionReserved, l.now().Unix())
+		if err == nil {
+			common.SysError(common.LogText("data node reservation already closed; manual reconciliation required: request_id=%s", id))
+		}
+		return true, err
+	}
+	if reserveRejected(callErr) {
+		return true, l.store.finishReserve(id, ExecutionReserveRejected, l.now().Unix())
+	}
+	return false, nil
+}
+
 // Reserve persists one unconfirmed intent before contacting the control plane.
-// Only this caller can promote it to reserved. If its answer is unknown, the
-// intent stays pending until startup recovery releases it. A repeated ID never
+// Only a successful synchronous call grants dispatch. Unknown results stay
+// pending for background recovery. A repeated ID never
 // grants another dispatch or releases the existing hold.
 func (l *Ledger) Reserve(ctx context.Context, req nodebilling.ReserveRequest) (*nodebilling.Reservation, error) {
 	if err := l.checkBoundNode(); err != nil {
@@ -85,10 +104,8 @@ func (l *Ledger) Reserve(ctx context.Context, req nodebilling.ReserveRequest) (*
 
 	reservation, callErr := l.client.Reserve(ctx, req)
 	if callErr != nil {
-		if reserveRejected(callErr) {
-			if err := l.store.finishReserve(req.RequestID, ExecutionReserveRejected, l.now().Unix()); err != nil {
-				return nil, errors.Join(callErr, err)
-			}
+		if _, err := l.finishReserveError(req.RequestID, callErr); err != nil {
+			return nil, errors.Join(callErr, err)
 		}
 		return nil, callErr
 	}
@@ -102,45 +119,66 @@ func (l *Ledger) Reserve(ctx context.Context, req nodebilling.ReserveRequest) (*
 	return reservation, nil
 }
 
-// RecoverPendingReservations replays only intents left without a final
-// outcome. It never touches reserved executions or any request currently owned
-// by a synchronous Reserve. A replay that obtains a hold is immediately moved
-// to the release outbox; a final refusal releases the intent without a hold.
+const (
+	recoveryBatch   = 32
+	recoveryTimeout = 15 * time.Second
+	recoveryBackoff = 30 * time.Second
+)
+
+// RecoverPendingReservations visits one page per pass. Freeze the end of a
+// sweep so continuously arriving intents cannot starve earlier IDs on wrap.
 func (l *Ledger) RecoverPendingReservations(ctx context.Context) (int, error) {
 	if err := l.checkBoundNode(); err != nil {
 		return 0, err
 	}
-	l.recoverMu.Lock()
+	if !l.recoverMu.TryLock() {
+		return 0, nil
+	}
 	defer l.recoverMu.Unlock()
-	var pending []DataNodeExecution
-	if err := l.store.db.Where("state = ?", ExecutionReservePending).Order("created_at, request_id").
-		Find(&pending).Error; err != nil {
+	ctx, cancel := context.WithTimeout(ctx, recoveryTimeout)
+	defer cancel()
+	if l.recoverAfter == "" {
+		l.recoverDueBy = l.now().Unix()
+	}
+	db := l.store.db.WithContext(ctx)
+	var ids []string
+	if err := db.Model(&DataNodeExecution{}).
+		Where("state = ? AND updated_at <= ? AND request_id > ?", ExecutionReservePending, l.recoverDueBy, l.recoverAfter).
+		Order("request_id").Limit(recoveryBatch+1).Pluck("request_id", &ids).Error; err != nil {
 		return 0, err
 	}
 	handled := 0
 	var firstErr error
-	for i := range pending {
+	for _, id := range ids[:min(len(ids), recoveryBatch)] {
 		if ctx.Err() != nil {
-			if firstErr == nil {
-				firstErr = ctx.Err()
+			return handled, errors.Join(firstErr, ctx.Err())
+		}
+		l.recoverAfter = id
+		if _, busy := l.store.inFlight.LoadOrStore(id, struct{}{}); busy {
+			continue
+		}
+		// The original caller may have confirmed the hold since the page was read.
+		var pending DataNodeExecution
+		row := db.Where("request_id = ? AND state = ? AND updated_at <= ?", id, ExecutionReservePending, l.recoverDueBy).Limit(1).Find(&pending)
+		err := row.Error
+		if err == nil && row.RowsAffected == 1 {
+			err = l.recoverIntent(ctx, pending)
+			if err == nil {
+				handled++
+			} else if ctx.Err() != context.Canceled {
+				// While pending, updated_at doubles as the durable next replay time.
+				retryErr := l.store.db.Model(&DataNodeExecution{}).Where("request_id = ? AND state = ?", id, ExecutionReservePending).
+					UpdateColumn("updated_at", l.now().Add(recoveryBackoff).Unix()).Error
+				err = errors.Join(err, retryErr)
 			}
-			break
 		}
-		execution := pending[i]
-		if _, busy := l.store.inFlight.Load(execution.RequestID); busy {
-			continue
+		l.store.inFlight.Delete(id)
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
-		if _, busy := l.store.inFlight.LoadOrStore(execution.RequestID, struct{}{}); busy {
-			continue
-		}
-		err := l.recoverIntent(ctx, execution)
-		if err == nil {
-			handled++
-		}
-		l.store.inFlight.Delete(execution.RequestID)
-		if err != nil {
-			firstErr = errors.Join(firstErr, err)
-		}
+	}
+	if len(ids) <= recoveryBatch {
+		l.recoverAfter = ""
 	}
 	return handled, firstErr
 }
@@ -150,21 +188,20 @@ func (l *Ledger) recoverIntent(ctx context.Context, execution DataNodeExecution)
 	if err := common.UnmarshalJsonStr(execution.ReserveJSON, &req); err != nil {
 		return err
 	}
+	if req.RequestID != execution.RequestID {
+		return errors.New("data node pending reservation request ID mismatch")
+	}
 	reservation, err := l.client.Reserve(ctx, req)
-	now := l.now().Unix()
 	if err != nil {
-		if reserveRejected(err) {
-			return l.store.finishReserve(req.RequestID, ExecutionReserveRejected, now)
+		if final, finishErr := l.finishReserveError(req.RequestID, err); final {
+			return finishErr
 		}
 		return err
 	}
 	if reservation == nil {
 		return errors.New("data node reservation recovery returned no reservation")
 	}
-	if err := l.store.finishReserve(req.RequestID, ExecutionReleasePending, now); err != nil {
-		return err
-	}
-	return nil
+	return l.store.finishReserve(req.RequestID, ExecutionReleasePending, l.now().Unix())
 }
 
 // UnresolvedReservations returns dispatchable records whose outcome cannot be
@@ -290,28 +327,40 @@ func (r *Runtime) FlushOnce(ctx context.Context) (FlushResult, error) {
 	return r.sender.FlushOnce(ctx)
 }
 
-// Run replays unfinished pre-dispatch intents, then drains the outbox, until
-// ctx is cancelled. Recovery never releases confirmed holds automatically.
+// Run keeps recovery independent of settlement and waits for both on shutdown.
 func (r *Runtime) Run(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = time.Second
 	}
+	var recovery sync.WaitGroup
+	if r != nil && r.Ledger != nil {
+		recovery.Go(func() {
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			lastError := ""
+			for ctx.Err() == nil {
+				if _, err := r.Ledger.RecoverPendingReservations(ctx); err != nil && ctx.Err() == nil {
+					if text := err.Error(); text != lastError {
+						common.SysError(common.LogText("data node reservation recovery failed: %v", err))
+						lastError = text
+					}
+				} else {
+					lastError = ""
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		})
+		defer recovery.Wait()
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	lastError := ""
-	lastRecoveryError := ""
 	lastPrune := time.Time{}
 	for {
-		if r != nil && r.Ledger != nil {
-			if _, err := r.Ledger.RecoverPendingReservations(ctx); err != nil && ctx.Err() == nil {
-				if text := err.Error(); text != lastRecoveryError {
-					common.SysError(common.LogText("data node reservation recovery failed: %v", err))
-					lastRecoveryError = text
-				}
-			} else {
-				lastRecoveryError = ""
-			}
-		}
 		var err error
 		if r != nil && r.sender != nil {
 			_, err = r.sender.FlushOnce(ctx)

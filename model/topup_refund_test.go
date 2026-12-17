@@ -75,6 +75,10 @@ func TestRefundTopUpClawsBackQuotaAndIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, deducted)
 	assert.Zero(t, shortfall)
+
+	var deltas []int64
+	require.NoError(t, DB.Model(&BillingEvent{}).Where("user_id = ? AND kind = ?", user.Id, "topup_refund").Pluck("delta_quota", &deltas).Error)
+	assert.Equal(t, []int64{-1000}, deltas)
 }
 
 func TestApplyGatewayCumulativeRefundIsProportionalAndIdempotent(t *testing.T) {
@@ -651,7 +655,7 @@ func TestCommercialHardeningDatabaseMatrix(t *testing.T) {
 	}
 
 	models := []any{
-		&User{}, &DeletedIdentityHash{}, &TopUp{}, &TopUpRefund{}, &InvoiceRequest{},
+		&User{}, &DeletedIdentityHash{}, &TopUp{}, &TopUpRefund{}, &InvoiceRequest{}, &BillingEvent{},
 		&SubscriptionPlan{}, &SubscriptionOrder{}, &UserSubscription{},
 		&SupportTicket{}, &SupportTicketMessage{}, &Checkin{}, &Midjourney{},
 		&Channel{}, &Ability{}, &TwoFA{}, &CustomOAuthProvider{},
@@ -887,6 +891,46 @@ func TestCommercialHardeningDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, 2, count)
 				require.NoError(t, db.First(u, u.Id).Error)
 				assert.Equal(t, "default", u.Group)
+			})
+
+			t.Run("wallet ledger", func(t *testing.T) {
+				user := &User{Username: "ledger_" + common.GetRandomString(8), AffCode: common.GetRandomString(6), Status: common.UserStatusEnabled}
+				require.NoError(t, db.Create(user).Error)
+				tradeNo := "ledger-" + common.GetRandomString(12)
+				quota := 1000
+				require.NoError(t, db.Create(&TopUp{
+					UserId: user.Id, TradeNo: tradeNo, Amount: 1, Money: 100, Currency: "CNY", ExactQuota: &quota,
+					PaymentMethod: PaymentMethodAlipayDirect, PaymentProvider: PaymentProviderAlipay, Status: common.TopUpStatusPending,
+				}).Error)
+				for _, duplicate := range []bool{false, true} {
+					done, err := RechargeDirectPay(tradeNo, PaymentProviderAlipay, "")
+					require.NoError(t, err)
+					assert.Equal(t, duplicate, done)
+					res, err := ApplyGatewayRefund(tradeNo, PaymentProviderAlipay, tradeNo+"-1", decimal.NewFromInt(30), "partial")
+					require.NoError(t, err)
+					assert.Equal(t, duplicate, res.AlreadyRefunded)
+				}
+				_, err := ApplyGatewayCumulativeRefund(tradeNo, PaymentProviderAlipay, tradeNo+"-2", decimal.NewFromInt(50), "partial")
+				require.NoError(t, err)
+				_, _, _, err = RefundTopUp(tradeNo, "remainder", 1, "")
+				require.NoError(t, err)
+				var events []BillingEvent
+				require.NoError(t, db.Where("user_id = ?", user.Id).Order("id").Find(&events).Error)
+				want := []struct {
+					kind           string
+					delta, balance int64
+				}{
+					{"topup", 1000, 1000},
+					{"topup_refund", -300, 700},
+					{"topup_refund", -200, 500},
+					{"topup_refund", -500, 0},
+				}
+				require.Len(t, events, len(want))
+				for i, expected := range want {
+					assert.Equal(t, expected.kind, events[i].Kind)
+					assert.Equal(t, expected.delta, events[i].DeltaQuota)
+					assert.Equal(t, expected.balance, events[i].UserBalanceAfter)
+				}
 			})
 
 			// 3. Soft-deleted user gateway refund + tombstone + VAT special invoice + encrypted channel key.

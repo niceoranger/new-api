@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/pkg/nodebilling"
@@ -83,6 +84,84 @@ func TestSnapshotFetchVerifiesSignatureAndConditionalReply(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = badClient.Snapshot(context.Background(), nodebilling.SnapshotRequest{Nonce: nodebilling.NewRequestID()})
 	assert.ErrorIs(t, err, ErrSnapshotInvalid)
+}
+
+func TestSnapshotSyncFailureRequiresFullRecovery(t *testing.T) {
+	secret := []byte(strings.Repeat("s", 32))
+	server := snapshotTestServer(t, secret, testSnapshot(), false)
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.URL, "node-a", secret, nil)
+	require.NoError(t, err)
+	cache, err := OpenSnapshotCache(filepath.Join(t.TempDir(), "snapshot.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, cache.Close()) })
+	now := time.Unix(1_800_000_000, 0)
+	var applyErr error
+	n := &NodeRuntime{
+		Runtime: &Runtime{sender: &Sender{Client: client}}, cache: cache,
+		now:   func() time.Time { return now },
+		apply: func(*nodebilling.Snapshot) error { return applyErr },
+	}
+	_, err = n.InitialSync(t.Context())
+	require.NoError(t, err)
+	for _, failure := range []error{ErrSnapshotInvalid, ErrSnapshotRollback} {
+		if failure == ErrSnapshotRollback {
+			now = now.Add(-time.Second) // Fail cache publication after replica apply.
+		} else {
+			applyErr = failure
+		}
+		_, err = n.InitialSync(t.Context())
+		require.ErrorIs(t, err, failure)
+		assert.False(t, n.SnapshotFresh())
+		assert.Empty(t, n.PriceVersion())
+		_, _, err = cache.Current(now)
+		assert.ErrorIs(t, err, ErrSnapshotStale)
+
+		applyErr = nil
+		now = now.Add(time.Second)
+		updated, err := n.Sync(t.Context())
+		require.NoError(t, err)
+		assert.True(t, updated, "identical content still requires full reapplication")
+		assert.True(t, n.SnapshotFresh())
+		assert.NotEmpty(t, n.PriceVersion())
+		updated, err = n.Sync(t.Context())
+		require.NoError(t, err)
+		assert.False(t, updated)
+	}
+}
+
+func TestSnapshotRefreshCoalescesThrottledRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		n := &NodeRuntime{interval: 5 * time.Second, refresh: make(chan struct{}, 1)}
+		n.syncedInitial.Store(true)
+		calls := make(chan struct{}, 4)
+		go n.runSnapshotRefresh(ctx, func() { calls <- struct{}{} })
+		synctest.Wait()
+		n.RequestSnapshotRefresh()
+		synctest.Wait()
+		time.Sleep(500 * time.Millisecond)
+		n.RequestSnapshotRefresh()
+		synctest.Wait()
+		assert.Zero(t, len(calls))
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		assert.Equal(t, 1, len(calls), "second request must not postpone the first deadline")
+
+		time.Sleep(3500 * time.Millisecond)
+		n.RequestSnapshotRefresh()
+		synctest.Wait()
+		assert.Equal(t, 2, len(calls), "refresh outside the window runs immediately")
+		n.RequestSnapshotRefresh()
+		synctest.Wait()
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		assert.Equal(t, 3, len(calls), "periodic sync satisfies the pending request")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Equal(t, 3, len(calls))
+	})
 }
 
 func TestSnapshotCachePersistsExpiresAndRejectsRollback(t *testing.T) {

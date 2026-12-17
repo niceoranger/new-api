@@ -217,11 +217,22 @@ func TestSnapshotEndpointIsScopedSignedAndConditional(t *testing.T) {
 		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: ch.Models, ChannelId: ch.Id, Enabled: true}).Error)
 	}
 	require.NoError(t, db.Model(&channel).Update("group", "default, unratioed-group").Error)
+	orphan := model.Channel{Name: "orphan", Key: "unused", Status: 1, Models: "m", Group: "unratioed-group"}
+	require.NoError(t, db.Create(&orphan).Error)
+	for _, group := range []string{"unratioed-group", "default"} {
+		require.NoError(t, db.Create(&model.Ability{Group: group, Model: "m", ChannelId: orphan.Id, Enabled: true}).Error)
+	}
 	handler.scopes["node-a"] = NodeScope{AllUsers: true, AllChannels: true}
 	code, response, _ = send(nodebilling.SnapshotRequest{Nonce: "nonce-all"})
 	require.Equal(t, http.StatusOK, code)
 	require.NotNil(t, response.Snapshot)
 	assert.Len(t, response.Snapshot.Users, 2)
+	for _, ability := range response.Snapshot.Abilities {
+		assert.NotEqual(t, orphan.Id, ability.ChannelID)
+	}
+	for _, ch := range response.Snapshot.Channels {
+		assert.NotEqual(t, orphan.Id, ch.ID)
+	}
 	var pluginNames []string
 	for _, ch := range response.Snapshot.Channels {
 		if ch.Type == constant.ChannelTypeTaskPlugin {
@@ -362,6 +373,18 @@ func TestNodeScopeParsingAutoGroupAllowIPsRateLimitSummaryAndReconcile(t *testin
 	assert.Contains(t, out.String(), "missing_on_control")
 	assert.Contains(t, out.String(), "dead_outbox")
 	assert.Contains(t, out.String(), "open_only_on_control")
+
+	_, err = model.SettleDataNodeQuota("node-a", nodebilling.SettleRequest{RequestID: okReq.RequestID, ActualQuota: 50})
+	require.NoError(t, err)
+	for _, state := range []string{"reserve_pending", "reserve_rejected"} {
+		record, err := common.Marshal(nodebilling.ReconcileRecord{RecordType: "execution", NodeID: "node-a", RequestID: okReq.RequestID, State: state})
+		require.NoError(t, err)
+		out.Reset()
+		diffs, err := ReconcileReader("node-a", bytes.NewReader(record), &out)
+		require.NoError(t, err)
+		assert.Equal(t, 1, diffs)
+		assert.Contains(t, out.String(), "node_state="+state+" control_status=settled")
+	}
 }
 
 func TestReservationTTLFromEnvValidation(t *testing.T) {

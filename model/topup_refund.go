@@ -290,6 +290,11 @@ func applyGatewayRefund(tradeNo, expectedProvider, refundNo string, refundMoney 
 			result.Deducted = deducted
 			result.Shortfall = quotaToDeduct - deducted
 		}
+		if result.Deducted > 0 {
+			if err := recordWalletCreditTx(tx, "topup_refund", "gateway:"+topUp.TradeNo+"\x00"+refundNo, topUp.UserId, -result.Deducted); err != nil {
+				return err
+			}
+		}
 		refund.QuotaDeducted = result.Deducted
 		refund.Shortfall = result.Shortfall
 		if err := tx.Create(refund).Error; err != nil {

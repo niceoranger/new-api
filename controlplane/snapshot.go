@@ -183,6 +183,7 @@ func buildSnapshot(nodeID string, scope *NodeScope, secret []byte) (*nodebilling
 
 	keptChannels := make([]model.Channel, 0, len(channels))
 	keptChannelIDs := make([]int, 0, len(channels))
+	declaredGroups := make(map[int][]string, len(channels))
 	for _, channel := range channels {
 		if channel.Type == constant.ChannelTypeTaskPlugin {
 			var chSetting dto.ChannelSettings
@@ -197,8 +198,8 @@ func buildSnapshot(nodeID string, scope *NodeScope, secret []byte) (*nodebilling
 		}
 		keptChannels = append(keptChannels, channel)
 		keptChannelIDs = append(keptChannelIDs, channel.Id)
+		declaredGroups[channel.Id] = channel.GetGroups()
 	}
-
 	var abilities []model.Ability
 	for chunk := range slices.Chunk(keptChannelIDs, snapshotQueryBatchSize) {
 		var batch []model.Ability
@@ -219,7 +220,7 @@ func buildSnapshot(nodeID string, scope *NodeScope, secret []byte) (*nodebilling
 
 	channelActiveGroups := make(map[int]map[string]struct{}, len(keptChannels))
 	for _, ability := range abilities {
-		if !ratio_setting.ContainsGroupRatio(ability.Group) {
+		if ability.Group == "" || !slices.Contains(declaredGroups[ability.ChannelId], ability.Group) || !ratio_setting.ContainsGroupRatio(ability.Group) {
 			continue
 		}
 		snap.Abilities = append(snap.Abilities, nodebilling.SnapshotAbility{
@@ -237,20 +238,15 @@ func buildSnapshot(nodeID string, scope *NodeScope, secret []byte) (*nodebilling
 	for _, channel := range keptChannels {
 		active := channelActiveGroups[channel.Id]
 		filteredGroups := make([]string, 0, len(active))
-		seen := make(map[string]struct{}, len(active))
-		for rawGroup := range strings.SplitSeq(channel.Group, ",") {
-			group := strings.TrimSpace(rawGroup)
-			if group == "" {
-				continue
-			}
+		for _, group := range declaredGroups[channel.Id] {
 			if _, ok := active[group]; !ok {
 				continue
 			}
-			if _, dup := seen[group]; dup {
-				continue
-			}
-			seen[group] = struct{}{}
+			delete(active, group)
 			filteredGroups = append(filteredGroups, group)
+		}
+		if len(filteredGroups) == 0 {
+			continue
 		}
 		var info *nodebilling.SnapshotChannelInfo
 		if channel.ChannelInfo.IsMultiKey {

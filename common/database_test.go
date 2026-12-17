@@ -21,7 +21,7 @@ func TestSQLiteDSNKeepsConcurrencyParamsForBarePaths(t *testing.T) {
 		{name: "file URI with query", path: "file:test?mode=memory&cache=shared", want: "file:test?mode=memory&cache=shared"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, sqliteDSN(tc.path))
+			assert.Equal(t, tc.want, SQLiteDSN(tc.path))
 		})
 	}
 }

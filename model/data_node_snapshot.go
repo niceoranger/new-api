@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -234,7 +235,17 @@ func ApplyDataNodeSnapshot(snapshot *nodebilling.Snapshot) error {
 		replicaTokens[token.Key] = token
 	}
 	channels := make([]Channel, 0, len(snapshot.Channels))
+	var skipped map[int]bool
 	for _, c := range snapshot.Channels {
+		// Older snapshots can contain channels without any active group. GORM
+		// would turn an empty group into the default group on insert.
+		if strings.Trim(c.Groups, ", \t\n\r") == "" {
+			if skipped == nil {
+				skipped = make(map[int]bool)
+			}
+			skipped[c.ID] = true
+			continue
+		}
 		if c.Type == constant.ChannelTypeTaskPlugin {
 			var chSetting dto.ChannelSettings
 			if c.Setting == nil || common.UnmarshalJsonStr(*c.Setting, &chSetting) != nil {
@@ -268,6 +279,9 @@ func ApplyDataNodeSnapshot(snapshot *nodebilling.Snapshot) error {
 	}
 	abilities := make([]Ability, 0, len(snapshot.Abilities))
 	for _, a := range snapshot.Abilities {
+		if skipped[a.ChannelID] {
+			continue
+		}
 		abilities = append(abilities, Ability{
 			Group: a.Group, Model: a.Model, ChannelId: a.ChannelID,
 			Enabled: true, Priority: a.Priority, Weight: a.Weight,

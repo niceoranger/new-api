@@ -453,7 +453,7 @@ func TestPrepareTieredBillingForSelectedGroupTopUpArrearsAllowsNegativeBalance(t
 	// The top-up must NOT abort the request: the full delta is deducted, the
 	// uncovered 30k becomes arrears (negative balance), mirroring how
 	// settlement charges a positive delta unconditionally.
-	seedUser(t, userID, 20_000)
+	seedUser(t, userID, 70_000)
 
 	relayInfo := &relaycommon.RelayInfo{
 		UserId:                userID,
@@ -472,11 +472,11 @@ func TestPrepareTieredBillingForSelectedGroupTopUpArrearsAllowsNegativeBalance(t
 			GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.20},
 		},
 	}
-	session := &BillingSession{
-		relayInfo:        relayInfo,
-		funding:          &WalletFunding{userId: userID, consumed: 50_000},
-		preConsumedQuota: 50_000,
-	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	relayInfo.ForcePreConsume = true
+	session, apiErr := NewBillingSession(ctx, relayInfo, 50_000)
+	require.Nil(t, apiErr)
 	relayInfo.Billing = session
 
 	require.Nil(t, PrepareTieredBillingForSelectedGroup(nil, relayInfo))
@@ -501,17 +501,17 @@ func TestBillingSessionReserveWalletTopUpDecrementsBalance(t *testing.T) {
 	truncate(t)
 
 	const userID = 702
-	seedUser(t, userID, 500_000)
+	seedUser(t, userID, 550_000)
 
 	relayInfo := &relaycommon.RelayInfo{
 		UserId:       userID,
 		IsPlayground: true,
 	}
-	session := &BillingSession{
-		relayInfo:        relayInfo,
-		funding:          &WalletFunding{userId: userID, consumed: 50_000},
-		preConsumedQuota: 50_000,
-	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	relayInfo.ForcePreConsume = true
+	session, apiErr := NewBillingSession(ctx, relayInfo, 50_000)
+	require.Nil(t, apiErr)
 
 	require.NoError(t, session.Reserve(100_000))
 

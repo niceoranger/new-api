@@ -153,13 +153,8 @@ func TestStartFromEnvRequiresLoopbackAndStrongSecrets(t *testing.T) {
 	assert.Error(t, err)
 
 	t.Setenv("DATA_NODE_SECRETS", `{"node-a":"`+testSecret+`"}`)
-	// Deferred quota writes would let a reservation be admitted against a
-	// database balance that the relay has already spent through Redis.
+	// Only statistics are batched. Holds always see committed balances.
 	t.Setenv("BATCH_UPDATE_ENABLED", "true")
-	_, err = StartFromEnv()
-	assert.Error(t, err)
-
-	t.Setenv("BATCH_UPDATE_ENABLED", "")
 	t.Setenv("DATA_NODE_SCOPES", "")
 	_, err = StartFromEnv()
 	require.ErrorContains(t, err, "DATA_NODE_SCOPES")

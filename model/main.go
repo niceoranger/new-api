@@ -327,7 +327,8 @@ func migrateDB() error {
 		&Token{},
 		&User{},
 		&DataNodeReservation{},
-		&DataNodeBillingEntry{},
+		&BillingEvent{},
+		&ConsumeLogOutbox{},
 		&UserSession{},
 		&AuthFlow{},
 		&ExternalIdentityClaim{},
@@ -373,7 +374,7 @@ func migrateDB() error {
 		return err
 	}
 	if os.Getenv("LOG_SQL_DSN") == "" {
-		if err := DB.AutoMigrate(&DataNodeLogReceipt{}); err != nil {
+		if err := DB.AutoMigrate(&DataNodeLogReceipt{}, &ConsumeLogReceipt{}); err != nil {
 			return err
 		}
 	}
@@ -414,7 +415,7 @@ func migrateLOGDB() error {
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return migrateClickHouseLogDB()
 	}
-	if err := LOG_DB.AutoMigrate(&Log{}, &DataNodeLogReceipt{}); err != nil {
+	if err := LOG_DB.AutoMigrate(&Log{}, &DataNodeLogReceipt{}, &ConsumeLogReceipt{}); err != nil {
 		return err
 	}
 	// The composite indexes are built in the background so a large existing

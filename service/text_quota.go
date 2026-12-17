@@ -471,11 +471,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		actualQuota = relayInfo.FinalPreConsumedQuota
 		if session, ok := relayInfo.Billing.(*BillingSession); ok {
 			actualQuota, fundingSettled = session.fundingChargedQuotaAfterFailure(summary.Quota)
-		} else {
-			var applied *fundingSettledError
-			if errors.As(settleErr, &applied) {
-				actualQuota, fundingSettled = summary.Quota, true
-			}
 		}
 		switch {
 		case errors.Is(settleErr, model.ErrSettlementOutcomeUncertain):
@@ -581,6 +576,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	attachQuotaSaturation(ctx, relayInfo, other)
 
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
+		EventID:          relayInfo.BillingEventID,
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     summary.PromptTokens,
 		CompletionTokens: summary.CompletionTokens,

@@ -330,16 +330,18 @@ func (s *Sender) FlushOnce(ctx context.Context) (FlushResult, error) {
 		doneAt := nowFn()
 		if callErr == nil {
 			consecutiveTransport.Store(0)
-			if markErr := s.Store.MarkAcked(event.Id, doneAt.Unix()); markErr != nil {
-				mu.Lock()
-				result.Processed++
-				storeErr = errors.Join(storeErr, markErr)
-				mu.Unlock()
-				return
-			}
+			markErr := s.Store.markAcked(event.Id, doneAt.Unix(), &event.LogJSON)
 			mu.Lock()
 			result.Processed++
-			result.Acked++
+			switch {
+			case errors.Is(markErr, errLogAttached):
+				// AttachLog already made the settlement due for immediate replay.
+				result.Retried++
+			case markErr != nil:
+				storeErr = errors.Join(storeErr, markErr)
+			default:
+				result.Acked++
+			}
 			mu.Unlock()
 			return
 		}

@@ -285,6 +285,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		other := service.GenerateMjOtherInfo(info, priceData)
 		service.AppendRelayLogAdminInfo(c, info, other)
 		model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
+			EventID:   info.BillingEventID,
 			ChannelId: billingChannelId,
 			ModelName: modelName,
 			TokenName: tokenName,
@@ -294,8 +295,6 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 			Group:     info.UsingGroup,
 			Other:     other,
 		})
-		model.UpdateUserUsedQuotaAndRequestCount(info.UserId, midjourneyTask.Quota)
-		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)
 	}
 	c.Writer.WriteHeader(mjResp.StatusCode)
 	respBody, err := common.Marshal(midjResponse)
@@ -636,6 +635,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	var billingErr error
 	if mjPreConsumed {
 		if shouldCharge {
+			midjourneyTask.BillingPending = true
 			midjourneyTask.Quota = priceData.Quota
 			midjourneyTask.BillingSource = relayInfo.BillingSource
 			midjourneyTask.SubscriptionId = relayInfo.SubscriptionId
@@ -670,10 +670,10 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	var billingApplied bool
 	if mjPreConsumed {
 		if billingPrepared {
-			mjPreConsumed = false
-			if settleErr := service.SettleBilling(c, relayInfo, midjourneyTask.Quota); settleErr != nil {
+			if settleErr := service.SettleReservedMidjourney(c, relayInfo, midjourneyTask); settleErr != nil {
 				common.SysLog(common.LogText("error settling Midjourney quota: %s", settleErr.Error()))
 			} else {
+				mjPreConsumed = false
 				billingApplied = true
 			}
 		}
@@ -698,6 +698,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		other := service.GenerateMjOtherInfo(relayInfo, priceData)
 		service.AppendRelayLogAdminInfo(c, relayInfo, other)
 		model.RecordConsumeLog(c, relayInfo.UserId, model.RecordConsumeLogParams{
+			EventID:   relayInfo.BillingEventID,
 			ChannelId: billingChannelId,
 			ModelName: modelName,
 			TokenName: tokenName,
@@ -707,8 +708,6 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 			Group:     relayInfo.UsingGroup,
 			Other:     other,
 		})
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, midjourneyTask.Quota)
-		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)
 	}
 
 	if midjResponse.Code == 22 { //22-排队中，说明任务已存在

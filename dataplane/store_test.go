@@ -179,6 +179,10 @@ func newControlLedger(t *testing.T) *controlLedger {
 	})
 	require.NoError(t, db.Create(&model.Channel{Id: 3, Name: "outbox-channel", Key: "outbox-channel-key"}).Error)
 	user := model.User{Username: "outbox-user", AffCode: "outbox-aff", Status: common.UserStatusEnabled, Group: "default", Quota: 1000, AuthVersion: 1}
+	// Keep asynchronous low-balance notifications out of ledger tests.
+	settings := user.GetSetting()
+	settings.QuotaWarningEnabled = new(false)
+	user.SetSetting(settings)
 	require.NoError(t, db.Create(&user).Error)
 	token := model.Token{UserId: user.Id, Key: "outbox-token", Name: "outbox", Status: common.TokenStatusEnabled, RemainQuota: 600, UsedQuota: 50, ExpiredTime: -1}
 	require.NoError(t, db.Create(&token).Error)
@@ -272,6 +276,57 @@ func TestSenderRetriesDurablyAndAcknowledgesControlLedger(t *testing.T) {
 	var logCount int64
 	require.NoError(t, ledger.db.Model(&model.Log{}).Where("request_id = ?", "relay-outbox-1").Count(&logCount).Error)
 	assert.Equal(t, int64(1), logCount)
+}
+
+func TestSettlementReplaysLogAttachedBeforeAck(t *testing.T) {
+	control := newControlLedger(t)
+	store, err := OpenStore(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	now := time.Now().Unix()
+	secret := bytes.Repeat([]byte("s"), 32)
+	handler, err := controlplane.NewHandler(map[string][]byte{"node-a": secret})
+	require.NoError(t, err)
+	req := nodebilling.ReserveRequest{RequestID: "late-log", UserID: control.user.Id, TokenID: control.token.Id, Model: "gpt-4o-mini", Group: "default", EstimatedQuota: 10, PriceVersion: "price-v1"}
+	req.TokenProof = req.Proof(control.token.Key)
+	log := &nodebilling.ConsumeLog{RequestId: req.RequestID, ModelName: req.Model, Group: req.Group, ChannelId: 3, CreatedAt: now, Content: "[]"}
+	var attach sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r)
+		if r.URL.Path == SettlePath {
+			// Control has committed, but the response has not reached the sender yet.
+			attach.Do(func() { assert.NoError(t, store.AttachLog(req.RequestID, log, now)) })
+		}
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.URL, "node-a", secret, nil)
+	require.NoError(t, err)
+	ledger := NewLedger(client, store)
+	_, err = ledger.Reserve(t.Context(), req)
+	require.NoError(t, err)
+	actual := int64(5)
+	require.NoError(t, store.EnqueueOutcome([]string{req.RequestID}, &actual, 3, "", now-SettleGraceSeconds))
+	sender := Sender{Store: store, Client: client}
+	result, err := sender.FlushOnce(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, FlushResult{Processed: 1, Retried: 1}, result)
+	execution, err := store.Execution(req.RequestID)
+	require.NoError(t, err)
+	assert.Equal(t, ExecutionSettlePending, execution.State)
+	require.NoError(t, store.AttachLog(req.RequestID, log, now))
+	other := *log
+	other.PromptTokens = 1
+	assert.ErrorIs(t, store.AttachLog(req.RequestID, &other, now), ErrOutboxConflict)
+	result, err = sender.FlushOnce(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, FlushResult{Processed: 1, Acked: 1}, result)
+	var count int64
+	require.NoError(t, control.db.Model(&model.Log{}).Where("request_id = ?", req.RequestID).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+	var user model.User
+	require.NoError(t, control.db.First(&user, control.user.Id).Error)
+	assert.Equal(t, 995, user.Quota)
+	assert.Equal(t, 1, user.RequestCount)
 }
 
 // Only a business error from the control plane is final. Rejected credentials
@@ -621,6 +676,88 @@ func TestPendingRecoveryDoesNotContendWithInFlightReserve(t *testing.T) {
 	assert.Empty(t, events)
 }
 
+func TestRecoveryBoundsAndRotatesPastFailedIntents(t *testing.T) {
+	store, err := OpenStore(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	now := time.Now()
+	req := nodebilling.ReserveRequest{UserID: 7, TokenID: 9, Model: "gpt-4o-mini", Group: "default", EstimatedQuota: 10, PriceVersion: "price-v1"}
+	for i := range recoveryBatch + 1 {
+		req.RequestID = "intent-" + strconv.Itoa(100+i)
+		require.NoError(t, store.beginReserve(req, now.Unix()))
+	}
+	calls := make(chan string, 3*recoveryBatch)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request nodebilling.ReserveRequest
+		assert.NoError(t, common.DecodeJson(r.Body, &request))
+		calls <- request.RequestID
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"code":"reservation_state_invalid"}}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.URL, "node-a", bytes.Repeat([]byte("s"), 32), nil)
+	require.NoError(t, err)
+	ledger := NewLedger(client, store)
+	ledger.now = func() time.Time { return now }
+	handled, err := ledger.RecoverPendingReservations(t.Context())
+	require.Error(t, err)
+	assert.Zero(t, handled)
+	require.Len(t, calls, recoveryBatch)
+	for range recoveryBatch {
+		<-calls
+	}
+	now = now.Add(recoveryBackoff)
+	_, err = ledger.RecoverPendingReservations(t.Context())
+	require.Error(t, err)
+	require.Len(t, calls, 1)
+	assert.Equal(t, req.RequestID, <-calls)
+	_, err = ledger.RecoverPendingReservations(t.Context())
+	require.Error(t, err)
+	require.Len(t, calls, recoveryBatch)
+	_, err = NewLedger(client, store).RecoverPendingReservations(t.Context())
+	require.NoError(t, err)
+	assert.Len(t, calls, recoveryBatch)
+}
+
+func TestRuntimeFlushesWhileRecoveryBlocked(t *testing.T) {
+	store, err := OpenStore(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	now := time.Now().Unix()
+	require.NoError(t, store.beginReserve(nodebilling.ReserveRequest{RequestID: "blocked", UserID: 7, TokenID: 9, Model: "gpt-4o-mini", Group: "default", EstimatedQuota: 10, PriceVersion: "price-v1"}, now))
+	entered, settled := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == ReservePath {
+			close(entered)
+			<-ctx.Done()
+			return
+		}
+		assert.Equal(t, SettlePath, r.URL.Path)
+		close(settled)
+		_, _ = w.Write([]byte(`{"reservation":{"node_id":"node-a","request_id":"ready","status":"settled","actual_quota":5}}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.URL, "node-a", bytes.Repeat([]byte("s"), 32), nil)
+	require.NoError(t, err)
+	runtime := &Runtime{Store: store, Ledger: NewLedger(client, store), sender: &Sender{Client: client, Store: store}}
+	done := make(chan struct{})
+	go func() { defer close(done); runtime.Run(ctx, 10*time.Millisecond) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("recovery never started")
+	}
+	require.NoError(t, store.RecordReserved("ready", 10, now))
+	require.NoError(t, store.EnqueueSettle("ready", 5, now-SettleGraceSeconds))
+	select {
+	case <-settled:
+	case <-ctx.Done():
+		t.Fatal("recovery blocked settlement")
+	}
+}
+
 func TestLostReserveResponseIsReplayedThenReleasedAfterRestart(t *testing.T) {
 	control := newControlLedger(t)
 	secret := []byte(strings.Repeat("z", 32))
@@ -756,9 +893,11 @@ func TestAdmissionRefusalsEndPendingIntentWithoutEndlessReplay(t *testing.T) {
 		name   string
 		status int
 		code   string
+		state  string
 	}{
-		{"rate limited", http.StatusTooManyRequests, nodebilling.CodeRateLimited},
-		{"stale snapshot", http.StatusConflict, nodebilling.CodeSnapshotStale},
+		{"rate limited", http.StatusTooManyRequests, nodebilling.CodeRateLimited, ExecutionReserveRejected},
+		{"stale snapshot", http.StatusConflict, nodebilling.CodeSnapshotStale, ExecutionReserveRejected},
+		{"closed hold", http.StatusConflict, nodebilling.CodeReservationStateInvalid, ExecutionReserved},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, err := OpenStore(filepath.Join(t.TempDir(), "reject.db"))
@@ -799,7 +938,13 @@ func TestAdmissionRefusalsEndPendingIntentWithoutEndlessReplay(t *testing.T) {
 			assert.Equal(t, 1, handled)
 			execution, err = store.Execution(req.RequestID)
 			require.NoError(t, err)
-			assert.Equal(t, ExecutionReserveRejected, execution.State)
+			assert.Equal(t, tc.state, execution.State)
+			if tc.state == ExecutionReserved {
+				unresolved, err := ledger.UnresolvedReservations()
+				require.NoError(t, err)
+				require.Len(t, unresolved, 1)
+				assert.Equal(t, req.RequestID, unresolved[0].RequestID)
+			}
 			assert.Empty(t, execution.ReserveJSON)
 			events, err := store.Events()
 			require.NoError(t, err)

@@ -1,14 +1,127 @@
 package model
 
 import (
+	"errors"
+	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
+
+func TestSubscriptionTransactionDatabaseMatrix(t *testing.T) {
+	for _, engine := range []common.DatabaseType{common.DatabaseTypeSQLite, common.DatabaseTypeMySQL, common.DatabaseTypePostgreSQL} {
+		t.Run(string(engine), func(t *testing.T) {
+			var dsn string
+			var driver gorm.Dialector
+			versionQuery := "SELECT version()"
+			switch engine {
+			case common.DatabaseTypeSQLite:
+				driver = sqlite.Open(":memory:")
+				versionQuery = "SELECT sqlite_version()"
+			case common.DatabaseTypeMySQL:
+				dsn = os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case common.DatabaseTypePostgreSQL:
+				dsn = os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			db := commercialMatrixDatabase(t, engine, dsn, driver)
+			previousDB, previousLogDB, mainType, logType := DB, LOG_DB, common.MainDatabaseType(), common.LogDatabaseType()
+			DB, LOG_DB = db, db
+			common.SetDatabaseTypes(engine, engine)
+			initCol()
+			t.Cleanup(func() {
+				DB, LOG_DB = previousDB, previousLogDB
+				common.SetDatabaseTypes(mainType, logType)
+				initCol()
+			})
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Log(version)
+			require.NoError(t, db.AutoMigrate(&User{}, &SubscriptionPlan{}, &UserSubscription{}, &SubscriptionPreConsumeRecord{}, &SubscriptionOrder{}, &Log{}))
+			user := User{Username: "subscriber", Quota: 100}
+			require.NoError(t, db.Create(&user).Error)
+			plan := SubscriptionPlan{Id: 9712, Title: "Monthly", TotalAmount: 100}
+			seedSubscriptionResetPlan(t, &plan)
+			require.NoError(t, PurgeSubscriptionPlanCache())
+			t.Cleanup(func() { require.NoError(t, PurgeSubscriptionPlanCache()) })
+			sub := UserSubscription{PlanId: plan.Id, UserId: user.Id, Status: "active", EndTime: GetDBTimestamp() + 3600, AmountTotal: 100, AllowWalletOverflow: true}
+			seedSubscriptionResetSub(t, &sub)
+			abort := errors.New("outer transaction failed")
+			err := db.Transaction(func(tx *gorm.DB) error {
+				require.NoError(t, lockForUpdate(tx).First(&User{}, user.Id).Error)
+				reserved, err := preConsumeUserSubscriptionTx(tx, "reserve", user.Id, 40)
+				require.NoError(t, err)
+				assert.Equal(t, sub.Id, reserved.UserSubscriptionId)
+				require.NoError(t, postConsumeUserSubscriptionDeltaStrictTx(tx, sub.Id, user.Id, 20))
+				settled, err := settleUserSubscriptionDeltaTx(tx, sub.Id, user.Id, 50, true)
+				require.NoError(t, err)
+				assert.Equal(t, 10, settled.WalletDeducted)
+				return abort
+			})
+			require.ErrorIs(t, err, abort)
+			assert.Equal(t, 100, getUserQuotaFromDB(t, user.Id))
+			assert.Zero(t, getSubscriptionResetSub(t, sub.Id).AmountUsed)
+			for range 2 {
+				_, err = PreConsumeUserSubscription("reserve", user.Id, "", 0, 40)
+				require.NoError(t, err)
+			}
+			assert.EqualValues(t, 40, getSubscriptionResetSub(t, sub.Id).AmountUsed)
+			err = db.Transaction(func(tx *gorm.DB) error {
+				require.ErrorIs(t, postConsumeUserSubscriptionDeltaStrictTx(tx, sub.Id, user.Id+1, 1), gorm.ErrRecordNotFound)
+				require.Error(t, postConsumeUserSubscriptionDeltaStrictTx(tx, sub.Id, user.Id, 61))
+				require.Error(t, postConsumeUserSubscriptionDeltaTx(tx, sub.Id, math.MaxInt64))
+				require.NoError(t, refundSubscriptionPreConsumeTx(tx, "reserve"))
+				return abort
+			})
+			require.ErrorIs(t, err, abort)
+			assert.EqualValues(t, 40, getSubscriptionResetSub(t, sub.Id).AmountUsed)
+			require.NoError(t, db.Model(&sub).Update("status", "expired").Error)
+			require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+				return postConsumeUserSubscriptionDeltaStrictTx(tx, sub.Id, user.Id, 1)
+			}), gorm.ErrRecordNotFound)
+			for range 2 {
+				require.NoError(t, RefundSubscriptionPreConsume("reserve"))
+			}
+			assert.Zero(t, getSubscriptionResetSub(t, sub.Id).AmountUsed)
+			_, err = PreConsumeUserSubscription("reserve", user.Id, "", 0, 40)
+			require.ErrorContains(t, err, "already refunded")
+
+			purchase := SubscriptionPlan{Id: 9713, Title: "Balance", Currency: "USD", PriceAmount: 1, DurationUnit: SubscriptionDurationMonth, DurationValue: 1, Enabled: true}
+			seedSubscriptionResetPlan(t, &purchase)
+			cost, err := purchase.BalanceCost()
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&user).Update("quota", cost).Error)
+			cache := useUserCacheMiniRedis(t)
+			key := getUserCacheKey(user.Id)
+			cache.HSet(key, "Quota", "0", "marker", "stale")
+			require.NoError(t, PurchaseSubscriptionWithBalance(user.Id, purchase.Id))
+			assert.Zero(t, getUserQuotaFromDB(t, user.Id))
+			assert.Empty(t, cache.HGet(key, "marker"))
+			cache.HSet(key, "marker", "keep")
+			require.Error(t, PurchaseSubscriptionWithBalance(user.Id, purchase.Id))
+			assert.Equal(t, "keep", cache.HGet(key, "marker"))
+			var orders int64
+			require.NoError(t, db.Model(&SubscriptionOrder{}).Where("user_id = ?", user.Id).Count(&orders).Error)
+			assert.EqualValues(t, 1, orders)
+		})
+	}
+}
 
 func seedSubscriptionResetPlan(t *testing.T, plan *SubscriptionPlan) {
 	t.Helper()

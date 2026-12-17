@@ -68,10 +68,10 @@ var SQLitePath = "one-api.db?" + sqliteConcurrencyParams
 // sqliteConcurrencyParams are the DSN parameters SQLitePath explains above.
 const sqliteConcurrencyParams = "_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_txlock=immediate"
 
-// sqliteDSN turns a SQLITE_PATH value into a DSN. A bare path gets the
+// SQLiteDSN turns a SQLITE_PATH value into a DSN. A bare path gets the
 // default concurrency parameters; a value with its own query string is used
 // as given.
-func sqliteDSN(path string) string {
+func SQLiteDSN(path string) string {
 	if strings.Contains(path, "?") {
 		return path
 	}

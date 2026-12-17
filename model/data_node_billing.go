@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/nodebilling"
+	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -65,11 +66,19 @@ type DataNodeReservation struct {
 
 func (DataNodeReservation) TableName() string { return "data_node_reservations" }
 
-// DataNodeBillingEntry is an append-only record of every wallet/token
-// mutation caused by a data node request. DeltaQuota is the signed change to
+// BillingEvent is the shared append-only ledger. Its existing table name and
+// unique (node, request, kind) key keep pre-upgrade node events replayable.
+type BillingEvent = DataNodeBillingEntry
+
+// DataNodeBillingEntry records a committed funding change. DeltaQuota is the signed change to
 // available wallet quota: reserve is negative, release is positive, and settle
 // is the final difference between actual and reserved quota.
 type DataNodeBillingEntry struct {
+	RelayRequestID    string `json:"relay_request_id,omitempty" gorm:"type:varchar(128)"`
+	SubscriptionID    int    `json:"subscription_id,omitempty"`
+	SubscriptionDelta int64  `json:"subscription_delta,omitempty" gorm:"type:bigint"`
+	TokenDelta        int64  `json:"token_delta,omitempty" gorm:"type:bigint"`
+	HeldQuota         int64  `json:"held_quota,omitempty" gorm:"type:bigint"`
 	Id                int    `json:"id" gorm:"primaryKey"`
 	NodeID            string `json:"node_id" gorm:"type:varchar(64);not null;uniqueIndex:uniq_data_node_billing_entry,priority:1"`
 	RequestID         string `json:"request_id" gorm:"type:varchar(64);not null;uniqueIndex:uniq_data_node_billing_entry,priority:2"`
@@ -356,8 +365,9 @@ func ReserveDataNodeQuota(nodeID string, req nodebilling.ReserveRequest, check D
 		}
 		delta := -estimated
 		entry := DataNodeBillingEntry{
-			NodeID:            nodeID,
-			RequestID:         req.RequestID,
+			NodeID:     nodeID,
+			RequestID:  req.RequestID,
+			TokenDelta: delta, HeldQuota: estimated,
 			Kind:              "reserve",
 			UserID:            user.Id,
 			TokenID:           token.Id,
@@ -434,18 +444,18 @@ func canSettleDataNodeReservation(reservation *DataNodeReservation) bool {
 }
 
 // settleDataNodeUserAndToken moves the held balance to the actual charge and
-// returns the computed delta, balances before/after the change, and the locked
+// returns the computed delta, resulting balances, and the locked
 // token whose key is needed to sync its quota cache after commit. used_quota is
 // usage statistics, not a balance: a refund may take it below zero, as the
 // other refund paths allow, instead of stranding the hold on a token whose
 // usage was reset.
-func settleDataNodeUserAndToken(tx *gorm.DB, reservation *DataNodeReservation, actual int64, now int64) (delta, userBalanceBefore, userBalanceAfter, tokenBalanceAfter int64, token *Token, err error) {
+func settleDataNodeUserAndToken(tx *gorm.DB, reservation *DataNodeReservation, actual int64, now int64) (delta, userBalanceAfter, tokenBalanceAfter int64, token *Token, err error) {
 	user, token, err := lockDataNodeUserTokenReservation(tx, reservation)
 	if err != nil {
-		return 0, 0, 0, 0, nil, err
+		return 0, 0, 0, nil, err
 	}
 	if !canSettleDataNodeReservation(reservation) {
-		return 0, 0, 0, 0, nil, ErrDataNodeReservationInvalid
+		return 0, 0, 0, nil, ErrDataNodeReservationInvalid
 	}
 	if reservation.Status == nodebilling.ReservationReleased {
 		// The sweeper already refunded ReservedQuota, so collect actual in full.
@@ -453,24 +463,23 @@ func settleDataNodeUserAndToken(tx *gorm.DB, reservation *DataNodeReservation, a
 	} else {
 		delta = actual - reservation.ReservedQuota
 	}
-	userBalanceBefore = int64(user.Quota)
-	userBalanceAfter, err = dataNodeQuotaAfter(userBalanceBefore, delta)
+	userBalanceAfter, err = dataNodeQuotaAfter(int64(user.Quota), delta)
 	if err != nil {
-		return 0, 0, 0, 0, nil, err
+		return 0, 0, 0, nil, err
 	}
 	tokenBalanceAfter, err = dataNodeQuotaAfter(int64(token.RemainQuota), delta)
 	if err != nil {
-		return 0, 0, 0, 0, nil, err
+		return 0, 0, 0, nil, err
 	}
 	// used_quota moves by +delta in SQL, so the guard checks that direction.
 	if _, err := dataNodeQuotaAfter(int64(token.UsedQuota), -delta); err != nil {
-		return 0, 0, 0, 0, nil, err
+		return 0, 0, 0, nil, err
 	}
 	if _, err := checkDataNodeQuotaAdd(int64(user.UsedQuota), actual); err != nil {
-		return 0, 0, 0, 0, nil, err
+		return 0, 0, 0, nil, err
 	}
 	if int64(user.RequestCount) < 0 || int64(user.RequestCount) >= common.MaxWalletQuota {
-		return 0, 0, 0, 0, nil, ErrDataNodeQuotaOverflow
+		return 0, 0, 0, nil, ErrDataNodeQuotaOverflow
 	}
 
 	if delta != 0 {
@@ -488,10 +497,10 @@ func settleDataNodeUserAndToken(tx *gorm.DB, reservation *DataNodeReservation, a
 		}
 		update := userQuery.Update("quota", gorm.Expr("quota - ?", delta))
 		if update.Error != nil {
-			return 0, 0, 0, 0, nil, update.Error
+			return 0, 0, 0, nil, update.Error
 		}
 		if update.RowsAffected != 1 {
-			return 0, 0, 0, 0, nil, ErrDataNodeQuotaOverflow
+			return 0, 0, 0, nil, ErrDataNodeQuotaOverflow
 		}
 		update = tokenQuery.Updates(map[string]any{
 			"remain_quota":  gorm.Expr("remain_quota - ?", delta),
@@ -499,10 +508,10 @@ func settleDataNodeUserAndToken(tx *gorm.DB, reservation *DataNodeReservation, a
 			"accessed_time": now,
 		})
 		if update.Error != nil {
-			return 0, 0, 0, 0, nil, update.Error
+			return 0, 0, 0, nil, update.Error
 		}
 		if update.RowsAffected != 1 {
-			return 0, 0, 0, 0, nil, ErrDataNodeQuotaOverflow
+			return 0, 0, 0, nil, ErrDataNodeQuotaOverflow
 		}
 	}
 
@@ -513,12 +522,12 @@ func settleDataNodeUserAndToken(tx *gorm.DB, reservation *DataNodeReservation, a
 			"request_count": gorm.Expr("request_count + ?", 1),
 		})
 	if usageUpdate.Error != nil {
-		return 0, 0, 0, 0, nil, usageUpdate.Error
+		return 0, 0, 0, nil, usageUpdate.Error
 	}
 	if usageUpdate.RowsAffected != 1 {
-		return 0, 0, 0, 0, nil, ErrDataNodeQuotaOverflow
+		return 0, 0, 0, nil, ErrDataNodeQuotaOverflow
 	}
-	return delta, userBalanceBefore, userBalanceAfter, tokenBalanceAfter, token, nil
+	return delta, userBalanceAfter, tokenBalanceAfter, token, nil
 }
 
 // recordDataNodeChannelUsage runs in the same transaction as the first charge.
@@ -593,7 +602,7 @@ func SettleDataNodeQuotaWithResult(nodeID string, req nodebilling.SettleRequest)
 					return ErrDataNodeReservationInvalid
 				}
 			}
-			delta, userBalanceBefore, userBalanceAfter, tokenBalanceAfter, token, err := settleDataNodeUserAndToken(tx, reservation, req.ActualQuota, now)
+			delta, userBalanceAfter, tokenBalanceAfter, token, err := settleDataNodeUserAndToken(tx, reservation, req.ActualQuota, now)
 			if err != nil {
 				return err
 			}
@@ -609,8 +618,9 @@ func SettleDataNodeQuotaWithResult(nodeID string, req nodebilling.SettleRequest)
 				return err
 			}
 			entry := DataNodeBillingEntry{
-				NodeID:            nodeID,
-				RequestID:         req.RequestID,
+				NodeID:     nodeID,
+				RequestID:  req.RequestID,
+				TokenDelta: -delta, HeldQuota: 0,
 				Kind:              "settle",
 				UserID:            reservation.UserID,
 				TokenID:           reservation.TokenID,
@@ -623,11 +633,26 @@ func SettleDataNodeQuotaWithResult(nodeID string, req nodebilling.SettleRequest)
 			if err := tx.Create(&entry).Error; err != nil {
 				return err
 			}
+			// Reminders track completed charges. Add back other open holds so
+			// concurrent reservations cannot hide or duplicate a threshold crossing.
+			// Keep the actual available balance in the ledger entry above.
+			balance := userBalanceAfter
+			if actual > 0 && common.QuotaRemindEnabled {
+				var holds []int64
+				if err := lockForUpdate(tx).Model(&DataNodeReservation{}).
+					Where("user_id = ? AND status = ?", reservation.UserID, nodebilling.ReservationReserved).
+					Pluck("reserved_quota", &holds).Error; err != nil {
+					return err
+				}
+				for _, hold := range holds {
+					balance += hold
+				}
+			}
 			outcome = &DataNodeSettleResult{
 				Reservation:       dataNodeReservationResult(reservation),
 				Applied:           true,
-				UserBalanceBefore: userBalanceBefore,
-				UserBalanceAfter:  userBalanceAfter,
+				UserBalanceBefore: balance + actual,
+				UserBalanceAfter:  balance,
 			}
 			settledToken = token
 			return nil
@@ -695,8 +720,9 @@ func releaseDataNodeQuota(nodeID string, req nodebilling.ReleaseRequest, allowEx
 				return err
 			}
 			entry := DataNodeBillingEntry{
-				NodeID:            nodeID,
-				RequestID:         req.RequestID,
+				NodeID:     nodeID,
+				RequestID:  req.RequestID,
+				TokenDelta: refund, HeldQuota: 0,
 				Kind:              "release",
 				UserID:            reservation.UserID,
 				TokenID:           reservation.TokenID,
@@ -819,14 +845,22 @@ func RecordDataNodeConsumeLog(reservation *DataNodeReservation, log *nodebilling
 
 	inserted := false
 	err := LOG_DB.Transaction(func(tx *gorm.DB) error {
-		receipt := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&DataNodeLogReceipt{
-			NodeID: reservation.NodeID, RequestID: reservation.RequestID,
-		})
-		if receipt.Error != nil {
-			return receipt.Error
-		}
-		if receipt.RowsAffected == 0 {
-			return nil
+		receipt := DataNodeLogReceipt{NodeID: reservation.NodeID, RequestID: reservation.RequestID}
+		if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
+			// A no-op upsert reports one affected row with clientFoundRows=true.
+			// Only a duplicate on the receipt itself is a successful replay.
+			if err := tx.Create(&receipt).Error; err != nil {
+				var duplicate *mysql.MySQLError
+				if errors.Is(err, gorm.ErrDuplicatedKey) || (errors.As(err, &duplicate) && duplicate.Number == 1062) {
+					return nil
+				}
+				return err
+			}
+		} else {
+			result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&receipt)
+			if result.Error != nil || result.RowsAffected == 0 {
+				return result.Error
+			}
 		}
 		if err := tx.Create(row).Error; err != nil {
 			return err
@@ -912,10 +946,22 @@ func DataNodeReservationToWire(r *DataNodeReservation) *nodebilling.Reservation 
 	return wire
 }
 
-// SweepExpiredDataNodeReservations releases holds that never received an
-// outcome before cutoff. Concurrent settlement is safe: ReleaseDataNodeQuota
-// rechecks the state under lock and skips a hold that was settled first.
+// DataNodeReservationSweeper carries the scan cursor between ticks of one
+// worker. Reaching the end starts a new pass, including previously failed rows.
+type DataNodeReservationSweeper struct {
+	lastID int
+}
+
 func SweepExpiredDataNodeReservations(now, ttlSeconds int64, limit int) (int, error) {
+	var sweeper DataNodeReservationSweeper
+	return sweeper.Sweep(now, ttlSeconds, limit)
+}
+
+func (s *DataNodeReservationSweeper) Sweep(now, ttlSeconds int64, limit int) (int, error) {
+	return s.sweep(now, ttlSeconds, limit, max(limit*10, 2000))
+}
+
+func (s *DataNodeReservationSweeper) sweep(now, ttlSeconds int64, limit, maxScan int) (int, error) {
 	if ttlSeconds <= 0 {
 		return 0, errors.New("reservation ttl must be positive")
 	}
@@ -925,28 +971,27 @@ func SweepExpiredDataNodeReservations(now, ttlSeconds int64, limit int) (int, er
 	cutoff := now - ttlSeconds
 	released := 0
 	scanned := 0
-	maxScan := max(limit*10, 2000)
-	lastID := 0
 	var firstErr error
 	for released < limit && scanned < maxScan {
 		var expired []DataNodeReservation
 		if err := DB.Select("id", "node_id", "request_id").
-			Where("status = ? AND created_at <= ? AND id > ?", nodebilling.ReservationReserved, cutoff, lastID).
-			Order("id ASC").Limit(limit).Find(&expired).Error; err != nil {
+			Where("status = ? AND created_at <= ? AND id > ?", nodebilling.ReservationReserved, cutoff, s.lastID).
+			Order("id ASC").Limit(min(limit, maxScan-scanned)).Find(&expired).Error; err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			break
 		}
 		if len(expired) == 0 {
+			s.lastID = 0
 			break
 		}
 		for _, reservation := range expired {
-			lastID = reservation.Id
-			scanned++
-			if released >= limit || scanned > maxScan {
-				break
+			if released >= limit {
+				return released, firstErr
 			}
+			s.lastID = reservation.Id
+			scanned++
 			_, releaseErr := releaseDataNodeQuota(reservation.NodeID, nodebilling.ReleaseRequest{
 				RequestID: reservation.RequestID, Reason: nodebilling.ExpiredReleaseReason,
 			}, true)
@@ -966,9 +1011,6 @@ func SweepExpiredDataNodeReservations(now, ttlSeconds int64, limit int) (int, er
 			if firstErr == nil {
 				firstErr = releaseErr
 			}
-		}
-		if len(expired) < limit {
-			break
 		}
 	}
 	return released, firstErr

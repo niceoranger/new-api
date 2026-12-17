@@ -28,6 +28,7 @@ type NodeRuntime struct {
 	interval      time.Duration
 	refresh       chan struct{}
 	errorLogs     chan nodebilling.ErrorLogRequest
+	syncMu        sync.Mutex
 	syncedInitial atomic.Bool
 	wg            sync.WaitGroup
 }
@@ -94,6 +95,10 @@ func (n *NodeRuntime) sync(ctx context.Context, forceFull bool) (bool, error) {
 	if n == nil || n.Runtime == nil || n.cache == nil {
 		return false, errors.New("data node runtime is not initialized")
 	}
+	// Serialize fingerprint selection through publication so an older reply
+	// cannot confirm a replica left inconsistent by another sync.
+	n.syncMu.Lock()
+	defer n.syncMu.Unlock()
 	fingerprint := ""
 	if !forceFull {
 		if fp, ok := n.cache.Fingerprint(n.now()); ok {
@@ -114,10 +119,12 @@ func (n *NodeRuntime) sync(ctx context.Context, forceFull bool) (bool, error) {
 	}
 	if n.apply != nil {
 		if err := n.apply(snapshot); err != nil {
+			n.cache.invalidate()
 			return false, err
 		}
 	}
 	if err := n.cache.Apply(snapshot, fingerprint, now); err != nil {
+		n.cache.invalidate()
 		return false, err
 	}
 	return true, nil
@@ -204,17 +211,9 @@ func (n *NodeRuntime) Run(ctx context.Context) {
 	}
 	defer childWG.Wait()
 
-	interval := n.interval
-	if interval <= 0 {
-		interval = nodebilling.SnapshotInterval
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 	lastError := ""
-	lastSync := time.Time{}
-	runSync := func() {
+	n.runSnapshotRefresh(ctx, func() {
 		_, err := n.Sync(ctx)
-		lastSync = time.Now()
 		if err != nil && ctx.Err() == nil {
 			if text := err.Error(); text != lastError {
 				common.SysError(common.LogText("data node snapshot refresh failed: %v", err))
@@ -223,24 +222,44 @@ func (n *NodeRuntime) Run(ctx context.Context) {
 		} else {
 			lastError = ""
 		}
+	})
+}
+
+func (n *NodeRuntime) runSnapshotRefresh(ctx context.Context, runSync func()) {
+	interval := n.interval
+	if interval <= 0 {
+		interval = nodebilling.SnapshotInterval
 	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
 	if !n.syncedInitial.Load() {
 		runSync()
-	} else {
-		lastSync = time.Now()
 	}
+	lastSync := time.Now()
+	var pending <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			runSync()
+		case <-pending:
 		case <-n.refresh:
-			if time.Since(lastSync) < minRefreshSyncInterval {
+			if delay := minRefreshSyncInterval - time.Since(lastSync); delay > 0 {
+				if pending == nil {
+					pending = time.After(delay)
+				}
 				continue
 			}
-			runSync()
 		}
+		// Any sync covers all requests queued before it starts. Requests
+		// arriving during the fetch stay queued for the next window.
+		pending = nil
+		select {
+		case <-n.refresh:
+		default:
+		}
+		runSync()
+		lastSync = time.Now()
 	}
 }
 

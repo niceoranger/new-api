@@ -110,6 +110,12 @@ func main() {
 		}
 	}()
 
+	stopConsumeLogs := model.StartConsumeLogOutbox()
+	defer stopConsumeLogs()
+
+	stopLocalBillingRecovery := model.StartLocalBillingRecovery()
+	defer stopLocalBillingRecovery()
+
 	if common.RedisEnabled {
 		// for compatibility with old versions
 		common.MemoryCacheEnabled = true
@@ -223,7 +229,7 @@ func main() {
 
 	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
 		common.BatchUpdateEnabled = true
-		common.SysLog(common.LogText("batch update enabled with interval %ss", strconv.Itoa(common.BatchUpdateInterval)))
+		common.SysLog(common.LogText("batch statistics update enabled with interval %ss", strconv.Itoa(common.BatchUpdateInterval)))
 		model.InitBatchUpdater()
 	}
 

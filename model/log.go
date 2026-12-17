@@ -360,6 +360,7 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 }
 
 type RecordConsumeLogParams struct {
+	EventID          string            `json:"-"`
 	ChannelId        int               `json:"channel_id"`
 	PromptTokens     int               `json:"prompt_tokens"`
 	CompletionTokens int               `json:"completion_tokens"`
@@ -432,7 +433,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	if RemoteConsumeLogSink != nil && RemoteConsumeLogSink(c, log) {
 		return
 	}
-	err := createLog(log)
+	err := recordLocalBillingLog(params.EventID, log)
 	if err != nil {
 		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
 	}
@@ -462,6 +463,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 }
 
 type RecordTaskBillingLogParams struct {
+	EventID   string
 	UserId    int
 	LogType   int
 	Content   []*common.Message
@@ -501,7 +503,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 		Group:     params.Group,
 		Other:     other.JSONString(),
 	}
-	err := createLog(log)
+	err := recordLocalBillingLog(params.EventID, log)
 	if err != nil {
 		common.SysLog(common.LogText("failed to record task billing log: %s", err.Error()))
 	}

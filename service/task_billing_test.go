@@ -50,6 +50,9 @@ func TestMain(m *testing.M) {
 	}
 
 	if err := db.AutoMigrate(
+		&model.BillingEvent{},
+		&model.ConsumeLogOutbox{},
+		&model.ConsumeLogReceipt{},
 		&model.Task{},
 		&model.User{},
 		&model.Token{},
@@ -74,6 +77,9 @@ func TestMain(m *testing.M) {
 func truncate(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
+		model.DB.Exec("DELETE FROM consume_log_outboxes")
+		model.DB.Exec("DELETE FROM consume_log_receipts")
+		model.DB.Exec("DELETE FROM data_node_billing_entries")
 		model.DB.Exec("DELETE FROM tasks")
 		model.DB.Exec("DELETE FROM users")
 		model.DB.Exec("DELETE FROM tokens")
@@ -764,9 +770,8 @@ func TestSettleMidjourneyTaskBillingFundingFailureClearsMarkers(t *testing.T) {
 	assert.Zero(t, countLogs(t))
 }
 
-func TestSettleMidjourneyTaskBillingTokenFailureKeepsFundingRefundable(t *testing.T) {
+func TestSettleMidjourneyTaskBillingTokenFailureRollsBackCharge(t *testing.T) {
 	truncate(t)
-	ctx := context.Background()
 
 	const userID, tokenID, channelID = 53, 53, 53
 	const initialUserQuota, initialTokenQuota, chargedQuota = 10000, 5000, 3000
@@ -804,26 +809,19 @@ func TestSettleMidjourneyTaskBillingTokenFailureKeepsFundingRefundable(t *testin
 	billed, err := SettleMidjourneyTaskBilling(relayInfo, task, prepared)
 
 	require.Error(t, err)
-	require.True(t, billed)
-	assert.Equal(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
+	require.False(t, billed)
+	assert.Equal(t, initialUserQuota, getUserQuota(t, userID))
 	assert.Equal(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
 	assert.Zero(t, getTokenUsedQuota(t, tokenID))
 	persisted := getMidjourneyTask(t, task.Id)
-	assert.Equal(t, chargedQuota, persisted.Quota)
+	assert.Zero(t, persisted.Quota)
 	assert.Zero(t, persisted.TokenId)
-	assert.Equal(t, channelID, persisted.BillingChannelId)
+	assert.Zero(t, persisted.BillingChannelId)
 
-	seedChargedAccounting(t, userID, channelID, 0, chargedQuota, 1)
-	assert.True(t, RefundMidjourneyQuota(ctx, task, "token settlement failed"))
-	assert.Equal(t, initialUserQuota, getUserQuota(t, userID))
-	assert.Equal(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
-	usedQuota, requestCount := getUserUsageAccounting(t, userID)
-	assert.Zero(t, usedQuota)
-	assert.Equal(t, 1, requestCount)
-	assert.Zero(t, getChannelUsedQuota(t, channelID))
-	log := getLastLog(t)
-	require.NotNil(t, log)
-	assert.Zero(t, log.TokenId)
+	var entries int64
+	require.NoError(t, model.DB.Model(&model.BillingEvent{}).Where("user_id = ?", userID).Count(&entries).Error)
+	assert.Zero(t, entries)
+	assert.Zero(t, countLogs(t))
 }
 
 func TestPrepareMidjourneyTaskBillingRejectsSubscriptionBeforeCharge(t *testing.T) {
@@ -878,6 +876,165 @@ func TestRefundMidjourneyQuotaUsesLegacyChannelFallbackWithoutTokenAdjustment(t 
 // ===========================================================================
 // RefundTaskQuota tests
 // ===========================================================================
+
+func TestTaskAdjustmentAtomicOutboxAndReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name, source                   string
+		actual, subID                  int
+		walletDelta, subscriptionDelta int64
+	}{
+		{"wallet refund", BillingSourceWallet, 0, 0, 100, 0},
+		{"subscription refund", BillingSourceSubscription, 0, 1, 0, -100},
+		{"wallet charge", BillingSourceWallet, 150, 0, -50, 0},
+		{"subscription overflow", BillingSourceSubscription, 150, 1, -30, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			seedUser(t, 1, 500)
+			seedToken(t, 1, 1, "task-token", 400)
+			seedChannel(t, 1)
+			seedChargedAccounting(t, 1, 1, 1, 100, 1)
+			if tc.subID != 0 {
+				seedSubscription(t, 1, 1, 120, 100)
+				require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("id = ?", 1).Update("allow_wallet_overflow", true).Error)
+			}
+			task := makeTask(1, 1, 100, 1, tc.source, tc.subID)
+			require.NoError(t, model.DB.Create(task).Error)
+			replay := *task
+			adjust := func(task *model.Task) {
+				if tc.actual == 0 {
+					RefundTaskQuota(t.Context(), task, "failed")
+				} else {
+					RecalculateTaskQuota(t.Context(), task, tc.actual, common.NewMessage("adjustment"))
+				}
+			}
+			// Fail the last write after all balances and the ledger changed.
+			fail := true
+			var pending model.Log
+			hook := model.DB.Callback().Create()
+			require.NoError(t, hook.Before("gorm:create").Register("test:task_pending", func(tx *gorm.DB) {
+				row, ok := tx.Statement.Dest.(*model.ConsumeLogOutbox)
+				if !ok || !row.Pending {
+					return
+				}
+				if fail {
+					tx.AddError(gorm.ErrInvalidData)
+					return
+				}
+				if err := common.UnmarshalJsonStr(row.Payload, &pending); err != nil {
+					tx.AddError(err)
+				}
+			}))
+			t.Cleanup(func() { require.NoError(t, hook.Remove("test:task_pending")) })
+			stop := model.StartConsumeLogOutbox()
+			defer stop()
+			adjust(task)
+			assert.Equal(t, 100, task.Quota)
+			assert.Equal(t, 100, getTaskQuota(t, task.ID))
+			assert.Equal(t, 500, getUserQuota(t, 1))
+			assert.Equal(t, 400, getTokenRemainQuota(t, 1))
+			assert.Equal(t, 100, getTokenUsedQuota(t, 1))
+			assert.Equal(t, int64(100), getChannelUsedQuota(t, 1))
+			if tc.subID != 0 {
+				assert.Equal(t, int64(100), getSubscriptionUsed(t, 1))
+			}
+			var count int64
+			require.NoError(t, model.DB.Model(&model.BillingEvent{}).Count(&count).Error)
+			assert.Zero(t, count)
+			assert.Zero(t, countLogs(t))
+
+			fail = false
+			adjust(task)
+			adjust(&replay)
+			assert.Equal(t, tc.actual, replay.Quota)
+			assert.Equal(t, tc.actual, getTaskQuota(t, task.ID))
+			assert.Equal(t, 500+tc.walletDelta, int64(getUserQuota(t, 1)))
+			assert.Equal(t, 500-tc.actual, getTokenRemainQuota(t, 1))
+			assert.Equal(t, tc.actual, getTokenUsedQuota(t, 1))
+			used, requests := getUserUsageAccounting(t, 1)
+			assert.Equal(t, tc.actual, used)
+			assert.Equal(t, 1, requests)
+			assert.Equal(t, int64(tc.actual), getChannelUsedQuota(t, 1))
+			if tc.subID != 0 {
+				assert.Equal(t, 100+tc.subscriptionDelta, getSubscriptionUsed(t, 1))
+			}
+			var events []model.BillingEvent
+			require.NoError(t, model.DB.Find(&events).Error)
+			require.Len(t, events, 1)
+			event := events[0]
+			assert.Equal(t, "@task", event.NodeID)
+			assert.Equal(t, tc.walletDelta, event.DeltaQuota)
+			assert.Equal(t, tc.subscriptionDelta, event.SubscriptionDelta)
+			assert.Equal(t, int64(100-tc.actual), event.TokenDelta)
+			assert.Equal(t, 500+tc.walletDelta, event.UserBalanceAfter)
+			assert.Equal(t, int64(500-tc.actual), event.TokenBalanceAfter)
+			require.Eventually(t, func() bool { return countLogs(t) == 1 }, 5*time.Second, 10*time.Millisecond)
+			log := getLastLog(t)
+			require.NotNil(t, log)
+			assert.Equal(t, log.Quota, pending.Quota)
+			assert.Equal(t, log.Type, pending.Type)
+			assert.Contains(t, pending.Other, task.TaskID)
+			require.NoError(t, model.DB.Model(&model.ConsumeLogOutbox{}).Where("pending = ?", true).Count(&count).Error)
+			assert.Zero(t, count)
+		})
+	}
+}
+
+func TestTaskAdjustmentRefundReversesOnlyActualSubscriptionCharges(t *testing.T) {
+	for _, allowOverflow := range []bool{true, false} {
+		name := "strict"
+		if allowOverflow {
+			name = "overflow"
+		}
+		t.Run(name, func(t *testing.T) {
+			truncate(t)
+			seedUser(t, 1, 500)
+			seedToken(t, 1, 1, "task-overflow", 400)
+			seedChannel(t, 1)
+			seedChargedAccounting(t, 1, 1, 1, 100, 1)
+			// 80 units belong to other requests and must survive the refund.
+			seedSubscription(t, 1, 1, 200, 180)
+			require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("id = ?", 1).Update("allow_wallet_overflow", allowOverflow).Error)
+			task := makeTask(1, 1, 100, 1, BillingSourceSubscription, 1)
+			require.NoError(t, model.DB.Create(task).Error)
+			RecalculateTaskQuota(t.Context(), task, 150, common.NewMessage("adjustment"))
+			require.Equal(t, 150, task.Quota)
+			wallet := 0
+			if allowOverflow {
+				wallet = 30
+			}
+			assert.Equal(t, 500-wallet, getUserQuota(t, 1))
+			assert.Equal(t, int64(200), getSubscriptionUsed(t, 1))
+			replay := *task
+			require.True(t, RefundTaskQuota(t.Context(), task, "failed after settlement"))
+			require.True(t, RefundTaskQuota(t.Context(), &replay, "retry"))
+			assert.Equal(t, 500, getUserQuota(t, 1))
+			assert.Equal(t, int64(80), getSubscriptionUsed(t, 1))
+			assert.Equal(t, 500, getTokenRemainQuota(t, 1))
+			assert.Zero(t, getChannelUsedQuota(t, 1))
+			var refund model.BillingEvent
+			require.NoError(t, model.DB.Where("node_id = ? AND kind = ?", "@task", "refund").First(&refund).Error)
+			assert.Equal(t, int64(wallet), refund.DeltaQuota)
+			assert.Equal(t, int64(-120), refund.SubscriptionDelta)
+			assert.Equal(t, int64(150), refund.TokenDelta)
+			assert.Equal(t, int64(2), countLogs(t))
+		})
+	}
+}
+
+func TestTaskAdjustmentRequiresPersistedTaskAndOwnedToken(t *testing.T) {
+	truncate(t)
+	seedUser(t, 1, 500)
+	seedToken(t, 1, 2, "other-owner", 400)
+	task := makeTask(1, 0, 100, 1, BillingSourceWallet, 0)
+	assert.False(t, RefundTaskQuota(t.Context(), task, "not persisted"))
+	require.NoError(t, model.DB.Create(task).Error)
+	assert.False(t, RefundTaskQuota(t.Context(), task, "wrong token owner"))
+	assert.Equal(t, 100, getTaskQuota(t, task.ID))
+	assert.Equal(t, 500, getUserQuota(t, 1))
+	assert.Equal(t, 400, getTokenRemainQuota(t, 1))
+	assert.Zero(t, countLogs(t))
+}
 
 func TestRefundTaskQuota_Wallet(t *testing.T) {
 	truncate(t)
@@ -1046,6 +1203,7 @@ func TestRecalculate_PositiveDelta(t *testing.T) {
 
 	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceWallet, 0)
 
+	require.NoError(t, model.DB.Create(task).Error)
 	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("adaptor adjustment"))
 
 	// User quota should decrease by the delta (1000 additional charge)
@@ -1085,6 +1243,7 @@ func TestRecalculate_NegativeDelta(t *testing.T) {
 
 	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceWallet, 0)
 
+	require.NoError(t, model.DB.Create(task).Error)
 	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("adaptor adjustment"))
 
 	// User quota should increase by abs(delta) = 2000 (refund overpayment)
@@ -1184,6 +1343,7 @@ func TestRecalculate_Subscription_NegativeDelta(t *testing.T) {
 
 	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceSubscription, subID)
 
+	require.NoError(t, model.DB.Create(task).Error)
 	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("subscription over-charge"))
 
 	// Subscription used should decrease by delta (refund 3000)
@@ -1498,6 +1658,7 @@ func TestSettle_NonPerCallBilling_AppliesAdaptorAdjustment(t *testing.T) {
 	adaptor := &mockAdaptor{adjustReturn: adaptorQuota}
 	taskResult := &relaycommon.TaskInfo{Status: model.TaskStatusSuccess}
 
+	require.NoError(t, model.DB.Create(task).Error)
 	settled := settleTaskBillingOnComplete(ctx, adaptor, task, taskResult)
 
 	// Non-per-call: adaptor adjustment applies (refund 2000)
@@ -1596,6 +1757,7 @@ func TestSettle_TieredSuccessStillRecomputes(t *testing.T) {
 		EstimatedTier:    "base",
 	}
 
+	require.NoError(t, model.DB.Create(task).Error)
 	settled := settleTaskBillingOnComplete(
 		ctx,
 		&mockAdaptor{adjustReturn: 1},
@@ -1669,6 +1831,7 @@ func TestSettle_TieredUsageFactsMergeCompletionOverSubmission(t *testing.T) {
 				EstimatedTier:    "base",
 			}
 
+			require.NoError(t, model.DB.Create(task).Error)
 			settled := settleTaskBillingOnComplete(
 				context.Background(),
 				&mockAdaptor{},
@@ -1718,6 +1881,7 @@ func TestSettle_TieredSnapshotWriteBackUsesSettledFactsAndMatchedTier(t *testing
 		EstimatedTier:    "720P",
 	}
 
+	require.NoError(t, model.DB.Create(task).Error)
 	settled := settleTaskBillingOnComplete(
 		context.Background(),
 		&mockAdaptor{},
@@ -1794,6 +1958,7 @@ func TestSettle_TokenRecalcFallsBackToCompletionTokens(t *testing.T) {
 			seedChannel(t, channelID)
 
 			task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceWallet, 0)
+			require.NoError(t, model.DB.Create(task).Error)
 			settled := settleTaskBillingOnComplete(
 				context.Background(),
 				&mockAdaptor{},

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/nodebilling"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -167,7 +169,7 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		return 0, fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(token.RemainQuota), logger.FormatQuota(quota))
 	}
 
-	err = PostConsumeQuota(relayInfo, quota, 0, false)
+	_, err = postConsumeQuotaWithResult(relayInfo, quota, 0, false, "reserve", nil)
 	if err != nil {
 		return 0, err
 	}
@@ -269,6 +271,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	}
 	attachQuotaSaturation(ctx, relayInfo, other)
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
+		EventID:          relayInfo.BillingEventID,
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     usage.InputTokens,
 		CompletionTokens: usage.OutputTokens,
@@ -408,6 +411,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	}
 	attachQuotaSaturation(ctx, relayInfo, other)
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
+		EventID:          relayInfo.BillingEventID,
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     usage.PromptTokens,
 		CompletionTokens: usage.CompletionTokens,
@@ -446,77 +450,52 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 	return nil
 }
 
-type postConsumeQuotaResult struct {
-	FundingApplied bool
-	TokenApplied   bool
-}
-
-type fundingSettledError struct {
-	err error
-}
-
-func (e *fundingSettledError) Error() string { return e.err.Error() }
-func (e *fundingSettledError) Unwrap() error { return e.err }
-
 func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) error {
-	result, err := postConsumeQuotaWithResult(relayInfo, quota, preConsumedQuota, sendEmail)
-	if err != nil && result.FundingApplied {
-		return &fundingSettledError{err: err}
-	}
+	_, err := postConsumeQuotaWithResult(relayInfo, quota, preConsumedQuota, sendEmail, "settle", nil)
 	return err
 }
 
-func postConsumeQuotaWithResult(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) (result postConsumeQuotaResult, err error) {
+func postConsumeQuotaWithResult(info *relaycommon.RelayInfo, quota, preConsumedQuota int, sendEmail bool, kind string, task *model.Midjourney) (string, error) {
 	if RemoteBilling() {
-		return result, errors.New("local quota adjustment is unavailable on data nodes")
+		return "", errors.New("local quota adjustment is unavailable on data nodes")
 	}
-
-	// 1) Consume from wallet quota OR subscription item
-	if relayInfo != nil && relayInfo.BillingSource == BillingSourceSubscription {
-		if relayInfo.SubscriptionId == 0 {
-			return result, errors.New("subscription id is missing")
-		}
-		delta := int64(quota)
-		if delta != 0 {
-			settlement, err := settleSubscriptionQuotaDelta(relayInfo.SubscriptionId, relayInfo.UserId, delta)
-			if err != nil {
-				return result, err
-			}
-			relayInfo.SubscriptionPostDelta += settlement.Applied
-			relayInfo.SubscriptionWalletDeducted += settlement.WalletDeducted
-		}
-	} else {
-		// Wallet
-		if quota > 0 {
-			err = model.DecreaseUserQuota(relayInfo.UserId, quota, false)
-		} else {
-			err = model.IncreaseUserQuota(relayInfo.UserId, -quota, false)
-		}
-		if err != nil {
-			return result, err
-		}
+	if info == nil {
+		return "", errors.New("relay info is nil")
 	}
-	result.FundingApplied = true
-
-	if !relayInfo.IsPlayground {
-		if quota > 0 {
-			err = model.DecreaseTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, quota)
-		} else {
-			err = model.IncreaseTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, -quota)
-		}
-		if err != nil {
-			return result, err
-		}
-		result.TokenApplied = true
+	charge := model.DirectCharge{ID: "direct:" + nodebilling.NewRequestID(), Kind: kind, UserID: info.UserId, Delta: quota, PreConsumed: preConsumedQuota, Midjourney: task,
+		Log: model.Log{ModelName: info.GetBillingModelName(), ChannelId: info.GetChannelID(), RequestId: info.RequestId, Group: info.UsingGroup},
 	}
-
-	if sendEmail {
-		if (quota + preConsumedQuota) != 0 {
-			checkAndSendQuotaNotify(relayInfo, quota, preConsumedQuota)
-		}
+	if task != nil {
+		charge.ID = fmt.Sprintf("mj:charge:%d", task.Id)
+		charge.Log.ChannelId = task.GetBillingChannelId()
+	} else if kind == "violation" && info.RequestId != "" {
+		charge.ID = fmt.Sprintf("violation:%x", sha256.Sum256([]byte(info.RequestId)))[:64]
 	}
-
-	return result, nil
+	if !info.IsPlayground {
+		if info.TokenId == 0 && info.TokenKey != "" {
+			return "", errors.New("token id is missing")
+		}
+		charge.TokenID = info.TokenId
+	}
+	if info.BillingSource == BillingSourceSubscription {
+		if info.SubscriptionId <= 0 {
+			return "", errors.New("subscription id is missing")
+		}
+		charge.SubscriptionID = info.SubscriptionId
+	}
+	settlement, err := charge.Apply()
+	if err != nil {
+		return "", err
+	}
+	info.SubscriptionPostDelta += settlement.Applied
+	info.SubscriptionWalletDeducted += settlement.WalletDeducted
+	if kind != "reserve" {
+		info.BillingEventID = charge.ID
+	}
+	if sendEmail && quota+preConsumedQuota != 0 {
+		checkAndSendQuotaNotify(info, quota, preConsumedQuota)
+	}
+	return charge.ID, nil
 }
 
 func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int) {

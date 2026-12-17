@@ -150,9 +150,6 @@ func GetRandomSatisfiedChannel(
 	if len(channels) == 0 {
 		return nil, nil
 	}
-	if common.IsDataNode && len(channels) > 1 {
-		channels = filterDataNodeHealthyChannels(channels)
-	}
 
 	if len(channels) == 1 {
 		if channel, ok := channelsIDM[channels[0]]; ok {
@@ -179,6 +176,21 @@ func GetRandomSatisfiedChannel(
 		retry = len(uniquePriorities) - 1
 	}
 	targetPriority := int64(sortedUniquePriorities[retry])
+	if common.IsDataNode {
+		// Cooldowns must not renumber retry tiers. If every remaining channel
+		// is cooling, the filter returns the original suffix as a fallback.
+		remaining := make([]int, 0, len(channels))
+		for _, id := range channels {
+			if channelsIDM[id].GetPriority() <= targetPriority {
+				remaining = append(remaining, id)
+			}
+		}
+		channels = filterDataNodeHealthyChannels(remaining)
+		targetPriority = channelsIDM[channels[0]].GetPriority()
+		for _, id := range channels[1:] {
+			targetPriority = max(targetPriority, channelsIDM[id].GetPriority())
+		}
+	}
 
 	var targetChannels []*Channel
 	for _, channelId := range channels {

@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
+
 	"io"
 	"net/http"
 	"strconv"
@@ -30,11 +30,12 @@ func CovertMjpActionToModelName(mjAction string) string {
 	return modelName
 }
 
-// PrepareMidjourneyTaskBilling sets the durable refund marker before the task is inserted.
+// PrepareMidjourneyTaskBilling stages a charge without exposing it to refund pollers.
 func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.Midjourney, quota int, shouldBill bool) (bool, error) {
 	if task == nil {
 		return false, errors.New("Midjourney task is nil")
 	}
+	task.BillingPending = false
 	task.Quota = 0
 	task.TokenId = 0
 	task.BillingChannelId = 0
@@ -51,6 +52,7 @@ func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.
 		return false, errors.New("legacy Midjourney billing does not support subscriptions")
 	}
 
+	task.BillingPending = true
 	task.Quota = quota
 	task.BillingSource = BillingSourceWallet
 	task.BillingChannelId = task.ChannelId
@@ -72,25 +74,29 @@ func SettleMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.M
 		return false, errors.New("Midjourney task must be persisted before billing")
 	}
 
-	result, billingErr := postConsumeQuotaWithResult(relayInfo, task.Quota, 0, true)
-	if !result.FundingApplied {
-		task.Quota = 0
-		task.TokenId = 0
-		task.BillingChannelId = 0
-		if updateErr := task.UpdateBillingState(); updateErr != nil {
-			return false, errors.Join(billingErr, fmt.Errorf("clear Midjourney billing state: %w", updateErr))
-		}
-		return false, billingErr
+	if _, err := postConsumeQuotaWithResult(relayInfo, task.Quota, 0, true, "mj_charge", task); err != nil {
+		task.Quota, task.TokenId, task.BillingChannelId = 0, 0, 0
+		return false, err
 	}
-
-	task.TokenId = 0
-	if result.TokenApplied {
+	task.BillingPending = false
+	if !relayInfo.IsPlayground {
 		task.TokenId = relayInfo.TokenId
 	}
-	if updateErr := task.UpdateBillingState(); updateErr != nil {
-		return true, errors.Join(billingErr, fmt.Errorf("update Midjourney billing state: %w", updateErr))
+	return true, nil
+}
+
+// SettleReservedMidjourney attaches the marker to the local reservation commit.
+func SettleReservedMidjourney(ctx *gin.Context, info *relaycommon.RelayInfo, task *model.Midjourney) error {
+	session, ok := info.Billing.(*BillingSession)
+	if !ok {
+		return errors.New("Midjourney requires a local billing session")
 	}
-	return true, billingErr
+	session.ledger.Midjourney = task
+	if err := SettleBilling(ctx, info, task.Quota); err != nil {
+		return err
+	}
+	task.BillingPending = false
+	return nil
 }
 
 // RefundMidjourneyQuota logs only the first successful reversal of a charge.
@@ -116,6 +122,7 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 		other.SetPublic("subscription_id", charged.SubscriptionId)
 	}
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
+		EventID:   charged.RefundEventID(),
 		UserId:    charged.UserId,
 		LogType:   model.LogTypeRefund,
 		ChannelId: charged.GetBillingChannelId(),

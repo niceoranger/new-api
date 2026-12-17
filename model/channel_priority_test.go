@@ -6,6 +6,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -18,6 +19,45 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
 )
+
+func TestDataNodeRetryPriorityCooldown(t *testing.T) {
+	previousCache, previousNode := common.MemoryCacheEnabled, common.IsDataNode
+	previousGroups, previousChannels := group2model2channels, channelsIDM
+	common.MemoryCacheEnabled, common.IsDataNode = true, true
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled, common.IsDataNode = previousCache, previousNode
+		group2model2channels, channelsIDM = previousGroups, previousChannels
+	})
+	const top, middle, peer, bottom = 97001, 97002, 97003, 97004
+	group2model2channels = map[string]map[string][]int{"default": {"test": {top, middle, peer, bottom}}}
+	channelsIDM = map[int]*Channel{}
+	for id, priority := range map[int]int64{top: 30, middle: 20, peer: 20, bottom: 10} {
+		channelsIDM[id] = &Channel{Id: id, Priority: &priority}
+	}
+	for _, tc := range []struct {
+		name    string
+		retry   int
+		cooling []int
+		want    int
+	}{
+		{"first healthy tier", 0, []int{top, peer}, middle},
+		{"retry keeps original tiers", 1, []int{top, middle}, peer},
+		{"skip cooling target", 1, []int{middle, peer}, bottom},
+		{"exhausted retries stay at bottom", 8, []int{bottom}, bottom},
+		{"all cooling falls back to original target", 0, []int{top, middle, peer, bottom}, top},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, id := range tc.cooling {
+				MarkDataNodeChannelCooldown(id, time.Minute)
+				t.Cleanup(func() { ClearDataNodeChannelCooldown(id) })
+			}
+			channel, err := GetRandomSatisfiedChannel("default", "test", tc.retry, nil)
+			require.NoError(t, err)
+			require.NotNil(t, channel)
+			assert.Equal(t, tc.want, channel.Id)
+		})
+	}
+}
 
 func TestChannelPriorityPlan(t *testing.T) {
 	for _, tc := range []struct {

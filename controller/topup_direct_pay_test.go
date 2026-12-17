@@ -431,7 +431,7 @@ func setupDirectPayTest(t *testing.T) *directPayTestEnv {
 	require.NoError(t, model.InitDB())
 	db := model.DB
 	model.LOG_DB = db
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.TopUp{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.TopUp{}, &model.BillingEvent{}, &model.Log{}))
 	common.QuotaPerUnit = 500000
 	operation_setting.Price = 7.15
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD

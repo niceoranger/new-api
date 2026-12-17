@@ -78,7 +78,7 @@ func InitEnv() {
 	}
 	initUserSessionSettings()
 	if os.Getenv("SQLITE_PATH") != "" {
-		SQLitePath = sqliteDSN(os.Getenv("SQLITE_PATH"))
+		SQLitePath = SQLiteDSN(os.Getenv("SQLITE_PATH"))
 	}
 	if *LogDir != "" {
 		var err error

@@ -110,8 +110,12 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 			cooldown = 10 * time.Second
 		}
 		if cooldown > 0 {
-			if channelError.IsMultiKey {
-				model.MarkDataNodeChannelKeyCooldown(channelError.ChannelId, common.GetContextKeyInt(c, constant.ContextKeyChannelMultiKeyIndex), cooldown)
+			contextID := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+			sameChannel := contextID == 0 || contextID == channelError.ChannelId
+			if channelError.IsMultiKey || (sameChannel && common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey)) {
+				if index, ok := common.GetContextKeyType[int](c, constant.ContextKeyChannelMultiKeyIndex); ok && sameChannel {
+					model.MarkDataNodeChannelKeyCooldown(channelError.ChannelId, index, cooldown)
+				}
 			} else {
 				model.MarkDataNodeChannelCooldown(channelError.ChannelId, cooldown)
 			}

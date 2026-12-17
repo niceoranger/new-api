@@ -272,6 +272,15 @@ func (c *SnapshotCache) currentLifetime() time.Duration {
 	return d
 }
 
+// invalidate stops serving a partially applied replica even if SQLite is
+// unavailable. Keep the persisted rollback watermark. InitialSync always
+// rebuilds the replica from a full snapshot after a restart.
+func (c *SnapshotCache) invalidate() {
+	c.mu.Lock()
+	c.meta = snapshotMeta{}
+	c.mu.Unlock()
+}
+
 // Fresh reports whether the cached snapshot metadata is valid at the given time
 // without touching SQLite or decoding the snapshot payload.
 func (c *SnapshotCache) Fresh(at time.Time) bool {

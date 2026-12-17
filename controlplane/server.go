@@ -449,11 +449,12 @@ func nonNegativeIntEnv(name string, maxValue int) (int, error) {
 }
 
 func runReservationSweeper(ctx context.Context, ttl int64) {
+	var sweeper model.DataNodeReservationSweeper
 	sweep := func() {
 		if model.DB == nil {
 			return
 		}
-		released, err := model.SweepExpiredDataNodeReservations(time.Now().Unix(), ttl, reservationSweepBatch)
+		released, err := sweeper.Sweep(time.Now().Unix(), ttl, reservationSweepBatch)
 		if released > 0 {
 			common.SysLog(common.LogText("released %d expired data node reservations", released))
 		}
@@ -494,12 +495,6 @@ func StartFromEnv() (*Server, error) {
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	if ip == nil || !ip.IsLoopback() {
 		return nil, errors.New("CONTROL_INTERNAL_LISTEN must bind a loopback address")
-	}
-	// Deferred quota writes keep the database balance behind Redis until the
-	// next flush. A data node reservation checks the database, so it would be
-	// admitted against quota that was already spent through the relay.
-	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
-		return nil, errors.New("BATCH_UPDATE_ENABLED is not supported together with the data node control API")
 	}
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return nil, errors.New("ClickHouse log storage is not supported with the data node control API")

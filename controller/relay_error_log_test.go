@@ -10,7 +10,9 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -18,6 +20,47 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestFirstAttemptMultiKeyCooldown(t *testing.T) {
+	previousNode, previousLogs := common.IsDataNode, constant.ErrorLogEnabled
+	common.IsDataNode, constant.ErrorLogEnabled = true, false
+	service.EnableRemoteBilling(struct{ service.RemoteQuotaLedger }{}, nil)
+	t.Cleanup(func() {
+		service.DisableRemoteBilling()
+		common.IsDataNode, constant.ErrorLogEnabled = previousNode, previousLogs
+	})
+	for _, tc := range []struct {
+		name     string
+		id       int
+		index    int
+		omitFlag bool
+	}{
+		{"first attempt", 93001, 1, false},
+		{"context supplies missing flag", 93002, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() { model.ClearDataNodeChannelCooldown(tc.id) })
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			common.SetContextKey(c, constant.ContextKeyChannelId, tc.id)
+			common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, true)
+			common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, tc.index)
+			info := &relaycommon.RelayInfo{}
+			channel, err := getChannel(c, info, nil)
+			require.Nil(t, err)
+			assert.True(t, channel.ChannelInfo.IsMultiKey)
+			failure := types.ChannelError{ChannelId: channel.Id, IsMultiKey: channel.ChannelInfo.IsMultiKey && !tc.omitFlag}
+			apiErr := types.NewOpenAIError(errors.New("upstream failed"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
+			processChannelError(c, failure, apiErr, info)
+			assert.False(t, model.IsDataNodeChannelInCooldown(tc.id))
+			channel.Key = "first\nsecond"
+			channel.ChannelInfo.MultiKeyMode = constant.MultiKeyModeRandom
+			_, index, keyErr := channel.GetNextEnabledKey()
+			require.Nil(t, keyErr)
+			assert.Equal(t, 1-tc.index, index)
+		})
+	}
+}
 
 func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing.T) {
 	gin.SetMode(gin.TestMode)

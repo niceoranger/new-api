@@ -18,6 +18,7 @@ import (
 )
 
 var (
+	errLogAttached       = errors.New("consume log attached during settlement delivery")
 	ErrExecutionNotFound = errors.New("data node execution not found")
 	ErrOutboxConflict    = errors.New("data node outbox event conflicts with existing state")
 	ErrLogTooLarge       = errors.New("data node consume log is too large to attach")
@@ -435,6 +436,9 @@ func actualValue(actual *int64) int64 {
 // makes it due immediately, so the charge and its log reach the control plane
 // together.
 func (s *Store) AttachLog(requestID string, log *nodebilling.ConsumeLog, now int64) error {
+	if log == nil {
+		return ErrOutboxConflict
+	}
 	if err := log.Validate(); err != nil {
 		return err
 	}
@@ -445,24 +449,24 @@ func (s *Store) AttachLog(requestID string, log *nodebilling.ConsumeLog, now int
 	if len(payload) > nodebilling.MaxLogBytes {
 		return ErrLogTooLarge
 	}
-	var event DataNodeOutboxEvent
-	if err := s.db.Where("request_id = ? AND kind = ?", requestID, OutboxKindSettle).Take(&event).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrOutboxConflict
-		}
-		return err
-	}
-	if event.ChannelID > 0 && log != nil && log.ChannelId != event.ChannelID {
-		return ErrOutboxConflict
-	}
+	// A settlement has one immutable log. Once delivered, the control plane
+	// deduplicates subsequent logs for the same reservation.
 	result := s.db.Model(&DataNodeOutboxEvent{}).
 		Where("request_id = ? AND kind = ? AND state = ?", requestID, OutboxKindSettle, OutboxPending).
-		Updates(map[string]any{"log_json": string(payload), "next_attempt_at": now, "updated_at": now})
+		Where("(channel_id = 0 OR channel_id = ?) AND log_json = ''", log.ChannelId).
+		UpdateColumns(map[string]any{"log_json": string(payload), "next_attempt_at": now, "updated_at": now})
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected != 1 {
-		return ErrOutboxConflict
+		var existing DataNodeOutboxEvent
+		err := s.db.Where("request_id = ? AND kind = ? AND state = ?", requestID, OutboxKindSettle, OutboxPending).Take(&existing).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if existing.LogJSON != string(payload) {
+			return ErrOutboxConflict
+		}
 	}
 	return nil
 }
@@ -481,6 +485,12 @@ func (s *Store) PendingEvents(now int64, limit int) ([]DataNodeOutboxEvent, erro
 
 // MarkAcked finalizes a pending event and its local execution state.
 func (s *Store) MarkAcked(eventID int, now int64) error {
+	return s.markAcked(eventID, now, nil)
+}
+
+// A log accepted after dispatch must travel on an idempotent replay. Fence
+// the ACK in the same transaction as the execution transition.
+func (s *Store) markAcked(eventID int, now int64, sentLog *string) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var event DataNodeOutboxEvent
 		if err := tx.First(&event, eventID).Error; err != nil {
@@ -492,13 +502,22 @@ func (s *Store) MarkAcked(eventID int, now int64) error {
 		if event.State != OutboxPending {
 			return ErrOutboxConflict
 		}
-		event.State = OutboxAcked
-		event.Attempts++
-		event.AckedAt = now
-		event.UpdatedAt = now
-		event.LastError = ""
-		if err := tx.Save(&event).Error; err != nil {
-			return err
+		if sentLog != nil && event.LogJSON != *sentLog {
+			return errLogAttached
+		}
+		update := tx.Model(&event).Where("state = ?", OutboxPending)
+		if sentLog != nil && *sentLog == "" {
+			update = update.Where("log_json = ''")
+		}
+		result := update.UpdateColumns(map[string]any{
+			"state": OutboxAcked, "attempts": gorm.Expr("attempts + 1"),
+			"acked_at": now, "updated_at": now, "last_error": "",
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrOutboxConflict
 		}
 		state := ExecutionSettled
 		if event.Kind == OutboxKindRelease {

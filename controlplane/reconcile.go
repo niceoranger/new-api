@@ -122,7 +122,9 @@ func ReconcileReader(nodeID string, r io.Reader, out io.Writer) (int, error) {
 		if hasEx {
 			switch ex.State {
 			case "reserve_rejected", "reserve_pending":
-				if hasControl && row.Status == nodebilling.ReservationReserved {
+				if hasControl && row.Status == nodebilling.ReservationSettled {
+					report("status_mismatch", id, fmt.Sprintf("node_state=%s control_status=%s", ex.State, row.Status))
+				} else if hasControl && row.Status == nodebilling.ReservationReserved {
 					report("open_on_control_for_pending_or_rejected", id, fmt.Sprintf("node_state=%s reserved_quota=%d", ex.State, row.ReservedQuota))
 				}
 			case "reserved":

@@ -117,6 +117,9 @@ func TestApplyDataNodeSnapshotRebuildsLocalReplicaWithoutRawKeys(t *testing.T) {
 			},
 		},
 		{
+			ID: 36, Type: constant.ChannelTypeOpenAI, Name: "orphan", Key: "unused", Models: "orphan-model",
+		},
+		{
 			ID: 34, Type: constant.ChannelTypeOpenAI, Name: "backup-channel", Key: "k-backup",
 			Models: "gpt-4o-mini", Groups: "default", AutoBan: &autoBan,
 		},
@@ -124,8 +127,14 @@ func TestApplyDataNodeSnapshotRebuildsLocalReplicaWithoutRawKeys(t *testing.T) {
 	snapshot.Abilities = []nodebilling.SnapshotAbility{
 		{ChannelID: 33, Model: "gpt-4o-mini", Group: "default"},
 		{ChannelID: 34, Model: "gpt-4o-mini", Group: "default"},
+		{ChannelID: 36, Model: "orphan-model", Group: "default"},
 	}
 	require.NoError(t, ApplyDataNodeSnapshot(snapshot))
+	orphan, err := GetRandomSatisfiedChannel("default", "orphan-model", 0, nil)
+	require.NoError(t, err)
+	assert.Nil(t, orphan)
+	require.NoError(t, db.Model(&Ability{}).Where("channel_id = ?", 36).Count(&count).Error)
+	assert.Zero(t, count)
 	assert.True(t, IsAdmin(11))
 	settingMap, err = GetUserSetting(11, true)
 	require.NoError(t, err)

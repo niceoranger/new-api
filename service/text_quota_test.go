@@ -72,7 +72,7 @@ func runSubscriptionWalletOverflow(t *testing.T, driver gorm.Dialector) {
 		model.DB, model.LOG_DB = oldDB, oldLogDB
 		common.SetMainDatabaseType(oldDialect)
 	})
-	tables := []any{&model.User{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.Channel{}, &model.Log{}}
+	tables := []any{&model.BillingEvent{}, &model.User{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.Channel{}, &model.Log{}}
 	require.NoError(t, db.AutoMigrate(tables...))
 	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(tables...)) })
 	plan := model.SubscriptionPlan{Title: "overflow", TotalAmount: 1000}
@@ -122,7 +122,7 @@ func runSubscriptionWalletOverflow(t *testing.T, driver gorm.Dialector) {
 					_ = common.RDB.Close()
 					common.RDB, common.RedisEnabled = oldClient, oldEnabled
 				})
-				// Keep an unrelated credit pending to distinguish cached quota from DB quota.
+				// An unrelated committed credit must survive rollback and retry.
 				_, err := model.GetUserCache(user.Id)
 				require.NoError(t, err)
 				require.NoError(t, model.IncreaseUserQuota(user.Id, 10, false))
@@ -153,7 +153,7 @@ func runSubscriptionWalletOverflow(t *testing.T, driver gorm.Dialector) {
 			}
 			if tc.failWrite || tc.missingUser {
 				assert.Equal(t, int64(850), getSubscriptionUsed(t, sub.Id))
-				assert.Equal(t, user.Quota, getUserQuota(t, user.Id))
+				assert.Equal(t, balance, getUserQuota(t, user.Id))
 				cached, err := model.GetUserQuota(user.Id, false)
 				require.NoError(t, err)
 				assert.Equal(t, balance, cached)
@@ -172,7 +172,7 @@ func runSubscriptionWalletOverflow(t *testing.T, driver gorm.Dialector) {
 				require.NoError(t, settle(), "repeating a settled session must not charge again")
 			}
 			if tc.batch {
-				assert.Equal(t, user.Quota-tc.wantWallet, getUserQuota(t, user.Id))
+				assert.Equal(t, balance-tc.wantWallet, getUserQuota(t, user.Id))
 				cached, err := model.GetUserQuota(user.Id, false)
 				require.NoError(t, err)
 				assert.Equal(t, balance-tc.wantWallet, cached)
@@ -404,68 +404,60 @@ func runSubscriptionSettlementRecoveryCases(t *testing.T, db *gorm.DB, prefix st
 
 func runSubscriptionSettlementCacheCases(t *testing.T, db *gorm.DB, prefix string, plan model.SubscriptionPlan) {
 	t.Helper()
-	t.Run("sync settlement atomically invalidates cache", func(t *testing.T) {
-		user, sub, _ := seedSettlementFixture(t, db, "cache-sync", plan, 800)
-		server := miniredis.RunT(t)
-		oldRDB, oldEnabled, oldBatch := common.RDB, common.RedisEnabled, common.BatchUpdateEnabled
-		common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr()})
-		common.RedisEnabled, common.BatchUpdateEnabled = true, false
-		t.Cleanup(func() {
-			_ = common.RDB.Close()
-			common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = oldRDB, oldEnabled, oldBatch
-		})
-		_, err := model.GetUserCache(user.Id)
-		require.NoError(t, err)
-		key := fmt.Sprintf("user:%d", user.Id)
-		require.True(t, server.Exists(key))
+	for _, tc := range []struct {
+		name    string
+		batch   bool
+		reserve int
+	}{
+		{"cache-sync", false, 0},
+		{"cache-batch", true, 0},
+		{"cache-batch-reserve", true, 25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user, sub, _ := seedSettlementFixture(t, db, tc.name, plan, 800)
+			server := miniredis.RunT(t)
+			oldRDB, oldEnabled, oldBatch := common.RDB, common.RedisEnabled, common.BatchUpdateEnabled
+			common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr()})
+			common.RedisEnabled, common.BatchUpdateEnabled = true, tc.batch
+			t.Cleanup(func() {
+				model.FlushBatchUpdates()
+				_ = common.RDB.Close()
+				common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = oldRDB, oldEnabled, oldBatch
+			})
+			_, err := model.GetUserCache(user.Id)
+			require.NoError(t, err)
+			require.NoError(t, model.IncreaseUserQuota(user.Id, 10, false))
+			if tc.reserve > 0 {
+				ok, err := model.TryReserveUserQuota(user.Id, tc.reserve)
+				require.NoError(t, err)
+				require.True(t, ok)
+			}
+			want := 70 - tc.reserve
+			require.Equal(t, want, getUserQuota(t, user.Id))
+			cached, err := model.GetUserQuota(user.Id, false)
+			require.NoError(t, err)
+			require.Equal(t, want, cached)
+			key := fmt.Sprintf("user:%d", user.Id)
+			require.True(t, server.Exists(key))
 
-		res, err := model.SettleUserSubscriptionDeltaWithWallet(sub.Id, user.Id, 300)
-		require.NoError(t, err)
-		assert.Equal(t, int64(200), res.Applied)
-		assert.Equal(t, 100, res.WalletDeducted)
-		assert.False(t, server.Exists(key), "sync settlement must invalidate instead of decrementing a cache that may rebuild")
-		cached, err := model.GetUserQuota(user.Id, false)
-		require.NoError(t, err)
-		assert.Equal(t, -40, cached)
-		cached, err = model.GetUserQuota(user.Id, false)
-		require.NoError(t, err)
-		assert.Equal(t, -40, cached)
-		assert.Equal(t, -40, getUserQuota(t, user.Id))
-	})
+			res, err := model.SettleUserSubscriptionDeltaWithWallet(sub.Id, user.Id, 300)
+			require.NoError(t, err)
+			assert.Equal(t, int64(200), res.Applied)
+			assert.Equal(t, 100, res.WalletDeducted)
+			want -= 100
+			assert.Equal(t, want, getUserQuota(t, user.Id))
+			assert.False(t, server.Exists(key))
+			cached, err = model.GetUserQuota(user.Id, false)
+			require.NoError(t, err)
+			assert.Equal(t, want, cached)
 
-	t.Run("batch settlement preserves pending delta", func(t *testing.T) {
-		user, sub, _ := seedSettlementFixture(t, db, "cache-batch", plan, 800)
-		server := miniredis.RunT(t)
-		oldRDB, oldEnabled, oldBatch := common.RDB, common.RedisEnabled, common.BatchUpdateEnabled
-		common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr()})
-		common.RedisEnabled, common.BatchUpdateEnabled = true, true
-		t.Cleanup(func() {
 			model.FlushBatchUpdates()
-			_ = common.RDB.Close()
-			common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = oldRDB, oldEnabled, oldBatch
+			assert.Equal(t, want, getUserQuota(t, user.Id))
+			cached, err = model.GetUserQuota(user.Id, false)
+			require.NoError(t, err)
+			assert.Equal(t, want, cached)
 		})
-		_, err := model.GetUserCache(user.Id)
-		require.NoError(t, err)
-		require.NoError(t, model.IncreaseUserQuota(user.Id, 10, false))
-		key := fmt.Sprintf("user:%d", user.Id)
-		require.True(t, server.Exists(key))
-
-		res, err := model.SettleUserSubscriptionDeltaWithWallet(sub.Id, user.Id, 300)
-		require.NoError(t, err)
-		assert.Equal(t, int64(200), res.Applied)
-		assert.Equal(t, 100, res.WalletDeducted)
-		assert.Equal(t, -40, getUserQuota(t, user.Id), "unflushed batch credit must not be persisted by settlement")
-		assert.True(t, server.Exists(key))
-		cached, err := model.GetUserQuota(user.Id, false)
-		require.NoError(t, err)
-		assert.Equal(t, -30, cached)
-
-		model.FlushBatchUpdates()
-		assert.Equal(t, -30, getUserQuota(t, user.Id))
-		cached, err = model.GetUserQuota(user.Id, false)
-		require.NoError(t, err)
-		assert.Equal(t, -30, cached)
-	})
+	}
 }
 
 func runSubscriptionSettlementLockOrderCases(t *testing.T, db *gorm.DB, prefix string, plan model.SubscriptionPlan) {
@@ -506,38 +498,32 @@ func runSubscriptionSettlementLockOrderCases(t *testing.T, db *gorm.DB, prefix s
 	})
 }
 
-type uncertainCommitFunding struct {
-	settleCalls int
-	refundCalls int
-}
-
-func (f *uncertainCommitFunding) Source() string       { return BillingSourceSubscription }
-func (f *uncertainCommitFunding) PreConsume(int) error { return nil }
-func (f *uncertainCommitFunding) Settle(int) error {
-	f.settleCalls++
-	return fmt.Errorf("%w: commit response lost", model.ErrSettlementOutcomeUncertain)
-}
-func (f *uncertainCommitFunding) Refund() error {
-	f.refundCalls++
-	return nil
-}
-
 func TestSettlementUncertainCommitIsNotReplayed(t *testing.T) {
-	funding := &uncertainCommitFunding{}
-	session := &BillingSession{
-		relayInfo:        &relaycommon.RelayInfo{UserId: 1},
-		funding:          funding,
-		preConsumedQuota: 50,
-	}
+	truncate(t)
+	seedUser(t, 1, 1000)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{UserId: 1, IsPlayground: true, ForcePreConsume: true}
+	session, apiErr := NewBillingSession(ctx, info, 50)
+	require.Nil(t, apiErr)
+	// The model tests exercise a real lost commit acknowledgement. Inject the
+	// classified failure here to check the session never retries or compensates.
+	calls := 0
+	callbacks := model.DB.Callback().Create()
+	require.NoError(t, callbacks.Before("gorm:create").Register("test:uncertain", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*model.BillingEvent); ok {
+			calls++
+			_ = tx.AddError(model.ErrSettlementOutcomeUncertain)
+		}
+	}))
+	t.Cleanup(func() { callbacks.Remove("test:uncertain") })
 	err := session.Settle(300)
 	require.ErrorIs(t, err, model.ErrSettlementOutcomeUncertain)
-	errAgain := session.Settle(300)
-	assert.ErrorIs(t, errAgain, model.ErrSettlementOutcomeUncertain)
-	assert.Equal(t, 1, funding.settleCalls)
+	require.ErrorIs(t, session.Settle(300), model.ErrSettlementOutcomeUncertain)
 	assert.False(t, session.NeedsRefund())
 	session.Refund(ctx)
-	assert.Zero(t, funding.refundCalls)
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, 950, getUserQuota(t, 1))
 	assert.False(t, model.IsRetryableSettlementError(err))
 	assert.True(t, model.IsRetryableSettlementError(fmt.Errorf("%w: %w", model.ErrSettlementRolledBack, &transientSettlementError{"temporary"})))
 	assert.False(t, model.IsRetryableSettlementError(fmt.Errorf("%w: %w", model.ErrSettlementRolledBack, errors.New("permanent"))))
@@ -594,7 +580,7 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			model.DB, model.LOG_DB = db, logDB
 			common.SetDatabaseTypes(dialect.name, dialect.name)
 			t.Cleanup(func() { model.DB, model.LOG_DB = oldDB, oldLogDB; common.SetDatabaseTypes(oldMainType, oldLogType) })
-			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.UserSubscription{}))
+			require.NoError(t, db.AutoMigrate(&model.BillingEvent{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.UserSubscription{}))
 			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
 			versionQuery := "select version()"
 			if dialect.name == common.DatabaseTypeSQLite {

@@ -228,8 +228,7 @@ func BumpUserAuthVersion(userId int) (int64, error) {
 	return next, nil
 }
 
-// PublishUserAuthCache refreshes user metadata from the database. Quota stays
-// under the atomic quota-delta paths.
+// PublishUserAuthCache refreshes user metadata from the database. It leaves quota unchanged.
 func PublishUserAuthCache(userId int) error {
 	if !common.RedisEnabled {
 		return nil

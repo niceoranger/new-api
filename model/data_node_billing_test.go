@@ -151,6 +151,21 @@ func TestDataNodeBillingEvictsCacheAfterUncertainCommit(t *testing.T) {
 	var entries int64
 	require.NoError(t, db.Model(&DataNodeBillingEntry{}).Count(&entries).Error)
 	assert.Equal(t, int64(2), entries)
+	local := LocalBilling{ID: "uncertain-local", UserID: user.Id, TokenID: token.Id}
+	_, err = local.Reserve(80, true, true, 0)
+	require.NoError(t, err)
+	hydrate()
+	loseCommitAck = true
+	_, err = local.Close(100, false, nil)
+	require.ErrorIs(t, err, ErrSettlementOutcomeUncertain)
+	assertEvicted()
+	_, err = local.Close(0, true, nil)
+	require.Error(t, err)
+	require.NoError(t, db.First(&stored, user.Id).Error)
+	require.NoError(t, db.First(&storedToken, token.Id).Error)
+	assert.Equal(t, 650, stored.Quota)
+	assert.Equal(t, 250, storedToken.RemainQuota)
+
 }
 
 func dataNodeTestFixture(t *testing.T, db *gorm.DB) (User, Token) {
@@ -204,7 +219,7 @@ func TestDataNodeBillingLedgerDatabaseMatrix(t *testing.T) {
 			db := commercialMatrixDatabase(t, common.DatabaseType(dialect), dsn, driver)
 			oldDB, oldLogDB := DB, LOG_DB
 			oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
-			DB, LOG_DB = db, db
+			DB, LOG_DB = db, commercialMatrixDatabase(t, common.DatabaseType(dialect), dsn, driver)
 			common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
 			initCol()
 			t.Cleanup(func() {
@@ -233,11 +248,15 @@ func TestDataNodeBillingLedgerDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, 300, storedToken.RemainQuota)
 			assert.Equal(t, 350, storedToken.UsedQuota)
 
-			settled, err := SettleDataNodeQuota("node-a", nodebilling.SettleRequest{RequestID: first.RequestID, ActualQuota: 250})
+			result, err := SettleDataNodeQuotaWithResult("node-a", nodebilling.SettleRequest{RequestID: first.RequestID, ActualQuota: 250})
 			require.NoError(t, err)
+			settled := result.Reservation
+			assert.EqualValues(t, 1000, result.UserBalanceBefore)
+			assert.EqualValues(t, 750, result.UserBalanceAfter)
 			assert.Equal(t, nodebilling.ReservationSettled, settled.Status)
-			_, err = SettleDataNodeQuota("node-a", nodebilling.SettleRequest{RequestID: first.RequestID, ActualQuota: 250})
+			result, err = SettleDataNodeQuotaWithResult("node-a", nodebilling.SettleRequest{RequestID: first.RequestID, ActualQuota: 250})
 			require.NoError(t, err)
+			assert.False(t, result.Applied)
 			// A hold that already settled must not authorize another dispatch.
 			_, err = ReserveDataNodeQuota("node-a", first, nil)
 			assert.ErrorIs(t, err, ErrDataNodeReservationInvalid)
@@ -577,6 +596,313 @@ func TestDataNodeBillingConcurrentIdempotencyDatabaseMatrix(t *testing.T) {
 			var storedChannel Channel
 			require.NoError(t, db.First(&storedChannel, channel.Id).Error)
 			assert.Equal(t, int64(250), storedChannel.UsedQuota)
+			// Two local workers see the same committed remote settlement. Only one
+			// can reserve 300 of the remaining 350 token units.
+			holds := [2]LocalBilling{{ID: "local-a", UserID: user.Id, TokenID: token.Id}, {ID: "local-b", UserID: user.Id, TokenID: token.Id}}
+			var workers sync.WaitGroup
+			var failures [2]error
+			for i := range holds {
+				workers.Go(func() { _, failures[i] = holds[i].Reserve(300, true, true, 0) })
+			}
+			workers.Wait()
+			winner := 0
+			if failures[0] != nil {
+				winner = 1
+			}
+			require.NoError(t, failures[winner])
+			require.ErrorIs(t, failures[1-winner], ErrLocalTokenInsufficient)
+			hold := holds[winner]
+			stale := hold
+			_, err := hold.Reserve(340, false, true, 0)
+			require.NoError(t, err)
+			_, err = stale.Close(0, true, nil)
+			require.Error(t, err)
+			stale = hold
+			_, err = hold.Close(340, false, nil)
+			require.NoError(t, err)
+			_, err = stale.Close(0, true, nil)
+			require.Error(t, err)
+			require.NoError(t, db.First(&stored, user.Id).Error)
+			require.NoError(t, db.First(&storedToken, token.Id).Error)
+			assert.Equal(t, 410, stored.Quota)
+			assert.Equal(t, 10, storedToken.RemainQuota)
+			var events []BillingEvent
+			require.NoError(t, db.Where("node_id = ?", "@local").Order("id").Find(&events).Error)
+			require.Len(t, events, 3)
+			assert.Equal(t, "settle", events[2].Kind)
+			assert.Equal(t, int64(0), events[2].DeltaQuota)
+			require.NotNil(t, events[2].ActualQuota)
+			assert.Equal(t, int64(340), *events[2].ActualQuota)
+
+		})
+	}
+}
+
+// First holds of different users must not block one another. Their IDs share a
+// time prefix, so on MySQL they all land in the same index gap.
+func TestLocalBillingConcurrentFirstHoldsDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var dsn string
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(":memory:")
+			case "mysql":
+				dsn = strings.TrimSpace(os.Getenv("TEST_MYSQL_DSN"))
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn = strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+			}
+			db := commercialMatrixDatabase(t, common.DatabaseType(dialect), dsn, driver)
+			oldDB, oldLogDB := DB, LOG_DB
+			oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
+			DB, LOG_DB = db, db
+			common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
+			initCol()
+			t.Cleanup(func() {
+				DB, LOG_DB = oldDB, oldLogDB
+				common.SetDatabaseTypes(oldMain, oldLog)
+				initCol()
+			})
+			dataNodeTestFixture(t, db)
+
+			const workers = 8
+			holds := make([]LocalBilling, workers)
+			for i := range holds {
+				user := User{
+					Username: fmt.Sprintf("local-user-%d", i), AffCode: fmt.Sprintf("local-aff-%d", i), Status: common.UserStatusEnabled,
+					Group: "default", Quota: 1000, AuthVersion: 1,
+				}
+				require.NoError(t, db.Create(&user).Error)
+				token := Token{
+					UserId: user.Id, Key: fmt.Sprintf("local-token-%d", i), Name: "local-token", Status: common.TokenStatusEnabled,
+					RemainQuota: 600, UsedQuota: 50, ExpiredTime: -1,
+				}
+				require.NoError(t, db.Create(&token).Error)
+				holds[i] = LocalBilling{ID: nodebilling.NewRequestID(), UserID: user.Id, TokenID: token.Id}
+			}
+			failures := make([]error, workers)
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for i := range holds {
+				wg.Go(func() {
+					<-start
+					_, failures[i] = holds[i].Reserve(300, true, true, 0)
+				})
+			}
+			close(start)
+			wg.Wait()
+			for i, err := range failures {
+				require.NoError(t, err, "worker %d", i)
+			}
+			for i := range holds {
+				_, err := holds[i].Close(250, false, nil)
+				require.NoError(t, err, "worker %d", i)
+				var stored User
+				require.NoError(t, db.First(&stored, holds[i].UserID).Error)
+				assert.Equal(t, 750, stored.Quota, "worker %d", i)
+			}
+		})
+	}
+}
+
+func TestLocalBillingSweepReleasesStaleHoldsDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var dsn string
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(":memory:")
+			case "mysql":
+				dsn = strings.TrimSpace(os.Getenv("TEST_MYSQL_DSN"))
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn = strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+			}
+			db := commercialMatrixDatabase(t, common.DatabaseType(dialect), dsn, driver)
+			oldDB, oldLogDB := DB, LOG_DB
+			oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
+			DB, LOG_DB = db, db
+			common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
+			initCol()
+			t.Cleanup(func() {
+				DB, LOG_DB = oldDB, oldLogDB
+				common.SetDatabaseTypes(oldMain, oldLog)
+				initCol()
+			})
+			user, token := dataNodeTestFixture(t, db)
+			require.NoError(t, db.AutoMigrate(&SubscriptionPlan{}, &SubscriptionPreConsumeRecord{}))
+
+			active := LocalBilling{ID: "sweep-active", UserID: user.Id, TokenID: token.Id}
+			_, err := active.Reserve(300, true, true, 0)
+			require.NoError(t, err)
+			stale := LocalBilling{ID: "sweep-stale", UserID: user.Id, TokenID: token.Id}
+			_, err = stale.Reserve(200, true, true, 0)
+			require.NoError(t, err)
+			_, err = active.Close(250, false, nil)
+			require.NoError(t, err)
+
+			now := common.GetTimestamp()
+			sweeper := &LocalBillingSweeper{}
+			released, err := sweeper.Sweep(now, 3600, 100)
+			require.NoError(t, err)
+			assert.Zero(t, released, "a fresh hold must stay open")
+			var storedUser User
+			var storedToken Token
+			require.NoError(t, db.First(&storedUser, user.Id).Error)
+			require.NoError(t, db.First(&storedToken, token.Id).Error)
+			assert.Equal(t, 550, storedUser.Quota)
+			assert.Equal(t, 150, storedToken.RemainQuota)
+
+			released, err = sweeper.Sweep(now+3601, 3600, 100)
+			require.NoError(t, err)
+			assert.Equal(t, 1, released)
+			require.NoError(t, db.First(&storedUser, user.Id).Error)
+			require.NoError(t, db.First(&storedToken, token.Id).Error)
+			assert.Equal(t, 750, storedUser.Quota)
+			assert.Equal(t, 350, storedToken.RemainQuota)
+			assert.Equal(t, 300, storedToken.UsedQuota)
+			_, err = stale.Close(250, false, nil)
+			require.ErrorIs(t, err, ErrLocalBillingClosed)
+			released, err = sweeper.Sweep(now+7200, 3600, 100)
+			require.NoError(t, err)
+			assert.Zero(t, released, "a released hold must not be refunded again")
+
+			// Subscription holds return the subscription and token units too.
+			plan := SubscriptionPlan{Id: 9811, Title: "Monthly", TotalAmount: 1000}
+			require.NoError(t, db.Create(&plan).Error)
+			subUser := User{Username: "sweep-sub-user", AffCode: "sweep-sub-aff", Status: common.UserStatusEnabled, Group: "default", Quota: 100, AuthVersion: 1}
+			require.NoError(t, db.Create(&subUser).Error)
+			subToken := Token{UserId: subUser.Id, Key: "sweep-sub-token", Name: "sweep-sub-token", Status: common.TokenStatusEnabled, RemainQuota: 600, UsedQuota: 50, ExpiredTime: -1}
+			require.NoError(t, db.Create(&subToken).Error)
+			sub := UserSubscription{UserId: subUser.Id, PlanId: plan.Id, Status: "active", EndTime: now + 3600, AmountTotal: 1000, AmountUsed: 800, AllowWalletOverflow: true}
+			require.NoError(t, db.Create(&sub).Error)
+			subHeld := LocalBilling{ID: "sweep-sub-hold", UserID: subUser.Id, TokenID: subToken.Id, Subscription: true}
+			res, err := subHeld.Reserve(50, true, true, 0)
+			require.NoError(t, err)
+			assert.Equal(t, sub.Id, res.Pre.UserSubscriptionId)
+			released, err = sweeper.Sweep(now+3601, 3600, 100)
+			require.NoError(t, err)
+			assert.Equal(t, 1, released)
+			var storedSub UserSubscription
+			require.NoError(t, db.First(&storedSub, sub.Id).Error)
+			assert.Equal(t, int64(800), storedSub.AmountUsed)
+			var subStoredToken Token
+			require.NoError(t, db.First(&subStoredToken, subToken.Id).Error)
+			assert.Equal(t, 600, subStoredToken.RemainQuota)
+			assert.Equal(t, 50, subStoredToken.UsedQuota)
+			var refunded []SubscriptionPreConsumeRecord
+			require.NoError(t, db.Where("request_id = ? AND status = ?", subHeld.ID, "refunded").Find(&refunded).Error)
+			assert.Len(t, refunded, 1)
+		})
+	}
+}
+
+func TestAdjustTaskQuotaDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var dsn string
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(":memory:")
+			case "mysql":
+				dsn = strings.TrimSpace(os.Getenv("TEST_MYSQL_DSN"))
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn = strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+			}
+			db := commercialMatrixDatabase(t, common.DatabaseType(dialect), dsn, driver)
+			oldDB, oldLogDB := DB, LOG_DB
+			oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
+			DB, LOG_DB = db, db
+			common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
+			initCol()
+			oldLogEnabled := common.LogConsumeEnabled
+			common.LogConsumeEnabled = true
+			t.Cleanup(func() {
+				common.LogConsumeEnabled = oldLogEnabled
+				DB, LOG_DB = oldDB, oldLogDB
+				common.SetDatabaseTypes(oldMain, oldLog)
+				initCol()
+			})
+			_, _ = dataNodeTestFixture(t, db)
+			require.NoError(t, db.AutoMigrate(&Task{}))
+
+			user := User{Username: "task-adjust-user", AffCode: "task-adjust-aff", Status: common.UserStatusEnabled, Group: "default", Quota: 1000, UsedQuota: 500, AuthVersion: 1}
+			require.NoError(t, db.Create(&user).Error)
+			token := Token{UserId: user.Id, Key: "task-adjust-token", Name: "task-adjust-token", Status: common.TokenStatusEnabled, RemainQuota: 300, UsedQuota: 200, ExpiredTime: -1}
+			require.NoError(t, db.Create(&token).Error)
+			channel := Channel{Name: "task-adjust-channel", Key: "task-adjust-channel-key", UsedQuota: 500}
+			require.NoError(t, db.Create(&channel).Error)
+			// A task submitted on a data node is settled in the control-plane
+			// wallet; its source must not be rejected as unknown.
+			task := Task{TaskID: "data-node-task", UserId: user.Id, ChannelId: channel.Id, Quota: 100,
+				PrivateData: TaskPrivateData{BillingSource: "data_node", TokenId: token.Id}}
+			require.NoError(t, db.Create(&task).Error)
+
+			params := func() RecordTaskBillingLogParams {
+				return RecordTaskBillingLogParams{ModelName: "test-model", Group: "default", Other: NewLogOther()}
+			}
+			require.NoError(t, AdjustTaskQuota(&task, 60, params()))
+			var storedUser User
+			var storedToken Token
+			var storedChannel Channel
+			var storedTask Task
+			require.NoError(t, db.First(&storedUser, user.Id).Error)
+			require.NoError(t, db.First(&storedToken, token.Id).Error)
+			require.NoError(t, db.First(&storedChannel, channel.Id).Error)
+			require.NoError(t, db.First(&storedTask, task.ID).Error)
+			assert.Equal(t, 1040, storedUser.Quota)
+			assert.Equal(t, 460, storedUser.UsedQuota)
+			assert.Equal(t, 340, storedToken.RemainQuota)
+			assert.Equal(t, 160, storedToken.UsedQuota)
+			assert.Equal(t, int64(460), storedChannel.UsedQuota)
+			assert.Equal(t, 60, storedTask.Quota)
+			var settled BillingEvent
+			require.NoError(t, db.Where("node_id = ? AND request_id = ? AND kind = ?", "@task", fmt.Sprint(task.ID), "settle").First(&settled).Error)
+			assert.Equal(t, int64(100), settled.HeldQuota)
+			assert.Equal(t, int64(60), *settled.ActualQuota)
+			assert.Equal(t, int64(40), settled.DeltaQuota)
+			assert.Equal(t, int64(1040), settled.UserBalanceAfter)
+
+			require.NoError(t, AdjustTaskQuota(&task, 0, params()))
+			require.NoError(t, db.First(&storedUser, user.Id).Error)
+			require.NoError(t, db.First(&storedToken, token.Id).Error)
+			require.NoError(t, db.First(&storedChannel, channel.Id).Error)
+			require.NoError(t, db.First(&storedTask, task.ID).Error)
+			assert.Equal(t, 1100, storedUser.Quota)
+			assert.Equal(t, 400, storedUser.UsedQuota)
+			assert.Equal(t, 400, storedToken.RemainQuota)
+			assert.Equal(t, 100, storedToken.UsedQuota)
+			assert.Equal(t, int64(400), storedChannel.UsedQuota)
+			assert.Zero(t, storedTask.Quota)
+			var refunded BillingEvent
+			require.NoError(t, db.Where("node_id = ? AND request_id = ? AND kind = ?", "@task", fmt.Sprint(task.ID), "refund").First(&refunded).Error)
+			assert.Equal(t, int64(60), refunded.DeltaQuota)
 		})
 	}
 }
@@ -1014,9 +1340,11 @@ func TestDataNodeSweepExpiredReservationsDatabaseMatrix(t *testing.T) {
 
 			// Late settlement for a sweeper-expired reservation collects the full
 			// actual charge once connectivity returns (net delta = -actual).
-			lateSettled, err := SettleDataNodeQuota("node-a", nodebilling.SettleRequest{RequestID: "sweep-1", ActualQuota: 120})
+			lateSettled, err := SettleDataNodeQuotaWithResult("node-a", nodebilling.SettleRequest{RequestID: "sweep-1", ActualQuota: 120})
 			require.NoError(t, err)
-			assert.Equal(t, nodebilling.ReservationSettled, lateSettled.Status)
+			assert.Equal(t, nodebilling.ReservationSettled, lateSettled.Reservation.Status)
+			assert.EqualValues(t, 950, lateSettled.UserBalanceBefore)
+			assert.EqualValues(t, 830, lateSettled.UserBalanceAfter)
 			require.NoError(t, db.First(&storedUser, user.Id).Error)
 			require.NoError(t, db.First(&storedToken, token.Id).Error)
 			assert.Equal(t, 730, storedUser.Quota)
@@ -1042,12 +1370,22 @@ func TestDataNodeSweepExpiredReservationsDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Model(&DataNodeReservation{}).
 				Where("request_id IN ?", []string{"sweep-ghost", "sweep-after-ghost"}).
 				Update("created_at", now-1000).Error)
-			released, err = SweepExpiredDataNodeReservations(now, 600, 1)
+			var sweeper DataNodeReservationSweeper
+			released, err = sweeper.sweep(now, 600, 1, 1)
+			require.NoError(t, err)
+			assert.Zero(t, released)
+			released, err = sweeper.sweep(now, 600, 1, 1)
 			require.NoError(t, err)
 			assert.Equal(t, 1, released)
 			stored = DataNodeReservation{}
 			require.NoError(t, db.Where("request_id = ?", "sweep-after-ghost").First(&stored).Error)
 			assert.Equal(t, nodebilling.ReservationReleased, stored.Status)
+
+			// A zero-delta settlement still crosses the 800-unit threshold.
+			outcome, err := SettleDataNodeQuotaWithResult("node-a", nodebilling.SettleRequest{RequestID: fresh.RequestID, ActualQuota: 100})
+			require.NoError(t, err)
+			assert.EqualValues(t, 830, outcome.UserBalanceBefore)
+			assert.EqualValues(t, 730, outcome.UserBalanceAfter)
 		})
 	}
 }
