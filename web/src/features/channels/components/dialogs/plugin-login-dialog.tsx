@@ -36,6 +36,7 @@ import { resolveLocalizedText } from '@/lib/localized-text'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { usePluginLogin } from '../../hooks/use-plugin-login'
+import type { PluginCredentialSummary } from '../../lib/plugin-login'
 import {
   BrowserStep,
   DeviceStep,
@@ -56,7 +57,9 @@ type PluginLoginDialogProps = {
   /** Keeps a single-key channel's account and adds the new one next to it. */
   add?: boolean
   plugin: PluginIconInput
-  onDone?: () => void
+  onDone?: (credential?: PluginCredentialSummary) => void
+  description?: ReactNode
+  onDeferFailure?: () => void
 }
 
 export function PluginLoginDialog(props: PluginLoginDialogProps) {
@@ -182,6 +185,13 @@ export function PluginLoginDialog(props: PluginLoginDialogProps) {
     footer = (
       <Button onClick={() => props.onOpenChange(false)}>{t('Done')}</Button>
     )
+  } else if ((failed || login.expired) && props.onDeferFailure) {
+    footer = (
+      <>
+        {footer}
+        <Button onClick={props.onDeferFailure}>{t('Retry later')}</Button>
+      </>
+    )
   } else if (takesInput) {
     footer = (
       <>
@@ -198,6 +208,7 @@ export function PluginLoginDialog(props: PluginLoginDialogProps) {
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
+      description={props.description}
       title={
         <span className='flex min-w-0 items-center gap-2'>
           <PluginIcon plugin={props.plugin} size={20} />

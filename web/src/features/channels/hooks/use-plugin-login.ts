@@ -33,6 +33,7 @@ import {
   pluginLoginReducer,
   readPluginLoginFailure,
   readPluginLoginMessage,
+  type PluginCredentialSummary,
   type PluginLoginInput,
   type PluginLoginRequest,
 } from '../lib/plugin-login'
@@ -41,7 +42,7 @@ type UsePluginLoginOptions = {
   channelId: number
   keyIndex: number | null
   add?: boolean
-  onDone?: () => void
+  onDone?: (credential?: PluginCredentialSummary) => void
 }
 
 /**
@@ -60,7 +61,9 @@ export function usePluginLogin(options: UsePluginLoginOptions) {
   const alive = useRef(true)
   const generation = useRef(0)
   const started = useRef(false)
-  const notifyDone = useEffectEvent(() => options.onDone?.())
+  const notifyDone = useEffectEvent(() => {
+    if (state.step?.type === 'done') options.onDone?.(state.step.credential)
+  })
 
   useEffect(() => {
     alive.current = true
