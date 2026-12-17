@@ -38,11 +38,13 @@ type BatchImportDialogProps = {
   onOpenChange: (open: boolean) => void
   channelId: number
   pluginName: string
+  pluginKey: string
   onDone?: () => void
 }
 
 export function BatchImportDialog(props: BatchImportDialogProps) {
   const { t } = useTranslation()
+  const signsInAccounts = props.pluginKey === 'codex'
   const [content, setContent] = useState('')
   const [result, setResult] = useState<PluginImportResult | null>(null)
   const mutation = useMutation({
@@ -88,16 +90,24 @@ export function BatchImportDialog(props: BatchImportDialogProps) {
   }
 
   const failures = (result?.items ?? []).filter((item) => item.error)
+  const pendingLabel = signsInAccounts ? t('Signing in...') : t('Importing...')
 
   return (
     <Dialog
       open={props.open}
       onOpenChange={handleOpenChange}
       title={t('Batch import accounts')}
-      description={t(
-        'Paste credentials for {{name}}. One credential per line, or JSON values.',
-        { name: props.pluginName }
-      )}
+      description={
+        signsInAccounts
+          ? t(
+              'Paste accounts for {{name}}. One account per line: email—password—2FA secret. The server signs in and imports each account automatically.',
+              { name: props.pluginName }
+            )
+          : t(
+              'Paste credentials for {{name}}. One credential per line, or JSON values.',
+              { name: props.pluginName }
+            )
+      }
       contentClassName='sm:max-w-lg'
       footer={
         <>
@@ -114,7 +124,7 @@ export function BatchImportDialog(props: BatchImportDialogProps) {
             disabled={mutation.isPending || content.trim() === ''}
           >
             {mutation.isPending && <Spinner data-icon='inline-start' />}
-            {mutation.isPending ? t('Importing...') : t('Import')}
+            {mutation.isPending ? pendingLabel : t('Import')}
           </Button>
         </>
       }
@@ -137,15 +147,21 @@ export function BatchImportDialog(props: BatchImportDialogProps) {
             disabled={mutation.isPending}
             spellCheck={false}
             className='min-h-40 font-mono text-sm'
-            placeholder={t(
-              'Paste one credential per line, or paste JSON objects'
-            )}
+            placeholder={
+              signsInAccounts
+                ? t('email—password—2FA secret, one per line')
+                : t('Paste one credential per line, or paste JSON objects')
+            }
             onChange={(event) => setContent(event.target.value)}
           />
           <p className='text-muted-foreground text-xs'>
-            {t(
-              'Each line or JSON value is imported as one account. The provider decides which credential formats it accepts.'
-            )}
+            {signsInAccounts
+              ? t(
+                  'Use the format email—password—2FA secret. Passwords and 2FA secrets are used only for sign-in and are never stored.'
+                )
+              : t(
+                  'Each line or JSON value is imported as one account. The provider decides which credential formats it accepts.'
+                )}
           </p>
         </div>
         {result && (

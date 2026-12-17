@@ -26,8 +26,9 @@ type credentialJSON struct {
 }
 
 // ParseCredentialLine parses one input line. The line is either
-// email----password----totp_secret (the trailing TOTP secret is optional), or a
-// JSON object with email, password and totp_secret/2fa_secret.
+// email—password—totp_secret (with ----, — or – between fields; the trailing
+// TOTP secret is optional), or a JSON object with email, password and
+// totp_secret/2fa_secret.
 func ParseCredentialLine(line string) (Credential, error) {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -46,9 +47,9 @@ func ParseCredentialLine(line string) (Credential, error) {
 			secret = parsed.TwoFA
 		}
 	} else {
-		parts := strings.SplitN(line, "----", 3)
-		if len(parts) < 2 {
-			return Credential{}, errors.New("credential line must be email----password----2fa_secret")
+		parts, ok := splitCredentialFields(line)
+		if !ok {
+			return Credential{}, errors.New("credential line must be email—password—2fa_secret")
 		}
 		email = strings.TrimSpace(parts[0])
 		pass = parts[1]
@@ -67,6 +68,29 @@ func ParseCredentialLine(line string) (Credential, error) {
 		return Credential{}, err
 	}
 	return Credential{Email: email, Password: pass, TOTPSecret: secret}, nil
+}
+
+// splitCredentialFields separates a text credential into email, password and
+// optional TOTP secret. The four-dash form keeps its original split; the
+// em/en dash form splits the secret from the right so a password may contain
+// the separator itself.
+func splitCredentialFields(line string) ([]string, bool) {
+	if strings.Contains(line, "----") {
+		parts := strings.SplitN(line, "----", 3)
+		return parts, len(parts) >= 2
+	}
+	for _, separator := range []string{"—", "–"} {
+		if !strings.Contains(line, separator) {
+			continue
+		}
+		email, rest, _ := strings.Cut(line, separator)
+		last := strings.LastIndex(rest, separator)
+		if last < 0 {
+			return []string{email, rest}, true
+		}
+		return []string{email, rest[:last], rest[last+len(separator):]}, true
+	}
+	return nil, false
 }
 
 func normalizeTOTPSecret(raw string) (string, error) {

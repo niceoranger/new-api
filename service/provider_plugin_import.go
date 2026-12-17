@@ -6,9 +6,11 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/accountlogin"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 )
 
@@ -16,7 +18,12 @@ const (
 	maxPluginImportContentBytes = 1 << 20
 	maxPluginImportEntries      = 200
 	pluginImportConcurrency     = 3
+	pluginAccountLoginTimeout   = 2 * time.Minute
 )
+
+// loginPluginAccount is the account sign-in step of a Codex credential import.
+// Tests replace it to avoid launching a browser.
+var loginPluginAccount = accountlogin.LoginCodex
 
 // PluginImportItem is one imported credential entry in the result. Error is a
 // safe message for the administrator; it never contains credential data.
@@ -41,6 +48,7 @@ type PluginImportResult struct {
 
 type pluginImportOutcome struct {
 	result jsplugin.CredentialResult
+	label  string
 	err    string
 }
 
@@ -78,15 +86,37 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 			}()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			credential, isAccountLogin, credentialErr := pluginImportAccountCredential(plugin.Meta.Key, entry)
+			if credentialErr != nil {
+				outcomes[index] = pluginImportOutcome{err: credentialErr.Error()}
+				return
+			}
+			loginLabel := ""
+			if isAccountLogin {
+				loginLabel = credential.Email
+				loginResult, loginErr := loginPluginAccount(ctx, credential, accountlogin.Options{
+					ProxyURL: proxy,
+					Timeout:  pluginAccountLoginTimeout,
+				})
+				if loginErr != nil {
+					outcomes[index] = pluginImportOutcome{label: loginLabel, err: pluginAccountLoginErrorMessage(loginErr)}
+					return
+				}
+				entry, credentialErr = pluginAccountLoginEntry(loginResult)
+				if credentialErr != nil {
+					outcomes[index] = pluginImportOutcome{label: loginLabel, err: credentialErr.Error()}
+					return
+				}
+			}
 			callCtx, cancel := context.WithTimeout(ctx, pluginCredentialHookTimeout)
 			defer cancel()
 			hookCtx := PluginCredentialHookContext(callCtx, plugin, baseURL, proxy)
 			result, importErr := plugin.CallImportCredential(hookCtx, baseURL, config, entry)
 			if importErr != nil {
-				outcomes[index] = pluginImportOutcome{err: pluginImportErrorMessage(importErr)}
+				outcomes[index] = pluginImportOutcome{label: loginLabel, err: pluginImportErrorMessage(importErr)}
 				return
 			}
-			outcomes[index] = pluginImportOutcome{result: result}
+			outcomes[index] = pluginImportOutcome{result: result, label: loginLabel}
 		}(index, entry)
 	}
 	wg.Wait()
@@ -100,7 +130,7 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 	}
 	for index := range outcomes {
 		outcome := outcomes[index]
-		item := PluginImportItem{Index: index + 1}
+		item := PluginImportItem{Index: index + 1, Label: outcome.label}
 		if outcome.err != "" {
 			item.Error = outcome.err
 			result.Failed++
@@ -123,6 +153,70 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 		result.Items = append(result.Items, item)
 	}
 	return result, nil
+}
+
+// pluginImportAccountCredential recognizes an account-password-2FA line for
+// the Codex plugin. Other strings stay raw plugin credentials, such as tokens
+// or auth.json values.
+func pluginImportAccountCredential(pluginKey string, entry any) (accountlogin.Credential, bool, error) {
+	if pluginKey != "codex" {
+		return accountlogin.Credential{}, false, nil
+	}
+	text, credentialObject := pluginImportAccountText(entry)
+	if text == "" && !credentialObject {
+		return accountlogin.Credential{}, false, nil
+	}
+	credential, err := accountlogin.ParseCredentialLine(text)
+	if err == nil {
+		return credential, true, nil
+	}
+	if credentialObject || strings.Contains(text, "----") || strings.ContainsAny(text, "—–") {
+		return accountlogin.Credential{}, true, err
+	}
+	return accountlogin.Credential{}, false, nil
+}
+
+func pluginImportAccountText(entry any) (string, bool) {
+	switch value := entry.(type) {
+	case string:
+		return strings.TrimSpace(value), false
+	case map[string]any:
+		if _, ok := value["email"]; !ok {
+			return "", false
+		}
+		if _, ok := value["password"]; !ok {
+			return "", false
+		}
+		encoded, err := common.Marshal(value)
+		if err != nil {
+			return "", false
+		}
+		return string(encoded), true
+	default:
+		return "", false
+	}
+}
+
+func pluginAccountLoginEntry(result *accountlogin.CodexLoginResult) (any, error) {
+	if result == nil || len(result.AuthJSON) == 0 {
+		return nil, errors.New("Sign-in returned no credential")
+	}
+	var entry any
+	if err := common.Unmarshal(result.AuthJSON, &entry); err != nil {
+		return nil, errors.New("Sign-in returned an invalid credential")
+	}
+	return entry, nil
+}
+
+func pluginAccountLoginErrorMessage(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return "Sign-in timed out"
+	}
+	message := strings.TrimSpace(err.Error())
+	if message == "" {
+		return "Sign-in failed"
+	}
+	return truncateText("Sign-in failed: "+message, 512)
 }
 
 func pluginImportErrorMessage(err error) string {

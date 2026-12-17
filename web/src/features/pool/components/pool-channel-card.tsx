@@ -479,6 +479,7 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
           onOpenChange={setImportOpen}
           channelId={props.channel.id}
           pluginName={props.plugin.name || props.plugin.key}
+          pluginKey={props.plugin.key}
           onDone={invalidate}
         />
       )}

@@ -614,6 +614,16 @@ test('batch import posts pasted credentials and shows failed entries', async () 
   const dialog = await screen.findByRole('dialog', {
     name: 'Batch import accounts',
   })
+  expect(
+    within(dialog).getByText(
+      'Paste accounts for Codex. One account per line: email—password—2FA secret. The server signs in and imports each account automatically.'
+    )
+  ).toBeVisible()
+  expect(
+    within(dialog).getByPlaceholderText(
+      'email—password—2FA secret, one per line'
+    )
+  ).toBeVisible()
   await user.type(
     within(dialog).getByLabelText('Credentials'),
     'first\nbad\nsecond'

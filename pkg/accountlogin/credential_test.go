@@ -36,6 +36,18 @@ func TestParseCredentialLine(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, secret, cred.TOTPSecret)
 
+	cred, err = ParseCredentialLine("dash@example.com—p@ss—word—" + secret)
+	require.NoError(t, err)
+	assert.Equal(t, "dash@example.com", cred.Email)
+	assert.Equal(t, "p@ss—word", cred.Password)
+	assert.Equal(t, secret, cred.TOTPSecret)
+
+	cred, err = ParseCredentialLine("endash@example.com–pass–" + secret)
+	require.NoError(t, err)
+	assert.Equal(t, "endash@example.com", cred.Email)
+	assert.Equal(t, "pass", cred.Password)
+	assert.Equal(t, secret, cred.TOTPSecret)
+
 	cred, err = ParseCredentialLine("totp-only@example.com----pass")
 	require.NoError(t, err)
 	assert.Empty(t, cred.TOTPSecret)
@@ -47,6 +59,7 @@ func TestParseCredentialLine(t *testing.T) {
 		"no password": "user@example.com----",
 		"bad json":    `{"email":`,
 		"bad totp":    "user@example.com----pass----not-base32!",
+		"bad em dash": "user@example.com—pass—not-base32!",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseCredentialLine(line)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,7 +16,9 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/accountlogin"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
@@ -872,4 +875,115 @@ export function importCredential(ctx, entry) {
 	other := createProviderChannel(t, otherKey, server.URL, "", false)
 	_, err = ImportPluginCredentials(context.Background(), other.Id, "entry")
 	require.ErrorContains(t, err, "does not support batch import")
+}
+
+func TestImportPluginCredentialsSignsInCodexAccounts(t *testing.T) {
+	useProviderPluginDatabase(t)
+	server := newFakeAuthServer(t)
+	const key = "codex"
+	source := `
+export const meta = {apiVersion: 1, key: "` + key + `", name: "Codex", version: "1.0.0", author: {name: "Test"},
+  relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/chat"}]};
+export function importCredential(ctx, entry) {
+  if (typeof entry === "string") {
+    return {credential: {token: entry}, headers: {Authorization: "Bearer " + entry}, accountId: "token-" + entry, label: entry + "@example.com"};
+  }
+  const tokens = entry && entry.tokens ? entry.tokens : {};
+  if (!tokens.access_token) throw new Error("missing access token");
+  return {credential: {access_token: tokens.access_token, refresh_token: tokens.refresh_token}, headers: {Authorization: "Bearer " + tokens.access_token}, accountId: tokens.account_id, label: "login@example.com"};
+}`
+	_, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(key)) })
+	channel := createProviderChannel(t, key, server.URL, "", false)
+	channel.SetSetting(dto.ChannelSettings{TaskPluginKey: key, Proxy: "http://proxy.example:8080"})
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("setting", channel.Setting).Error)
+
+	const secretValue = "JBSWY3DPEHPK3PXP"
+	var mu sync.Mutex
+	var gotCredential accountlogin.Credential
+	var gotOptions accountlogin.Options
+	loginCalls := 0
+	originalLogin := loginPluginAccount
+	loginPluginAccount = func(ctx context.Context, cred accountlogin.Credential, opts accountlogin.Options) (*accountlogin.CodexLoginResult, error) {
+		mu.Lock()
+		loginCalls++
+		mu.Unlock()
+		if cred.Email == "denied@example.com" {
+			return nil, errors.New("TOTP code was rejected")
+		}
+		mu.Lock()
+		gotCredential = cred
+		gotOptions = opts
+		mu.Unlock()
+		authJSON, err := common.Marshal(map[string]any{
+			"OPENAI_API_KEY": nil,
+			"tokens": map[string]any{
+				"id_token":      "id-login",
+				"access_token":  "access-login",
+				"refresh_token": "refresh-login",
+				"account_id":    "acct-login",
+			},
+			"last_refresh": "2026-12-17T00:00:00Z",
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &accountlogin.CodexLoginResult{
+			AuthJSON:  authJSON,
+			Email:     cred.Email,
+			AccountID: "acct-login",
+		}, nil
+	}
+	t.Cleanup(func() { loginPluginAccount = originalLogin })
+
+	content := strings.Join([]string{
+		"login@example.com—p@ss-word—" + secretValue,
+		"bad@example.com—pass—not-base32!",
+		"denied@example.com—wrong—" + secretValue,
+		"raw-token",
+	}, "\n")
+	imported, err := ImportPluginCredentials(context.Background(), channel.Id, content)
+	require.NoError(t, err)
+	assert.Equal(t, 4, imported.Total)
+	assert.Equal(t, 2, imported.Created)
+	assert.Equal(t, 2, imported.Failed)
+	require.Len(t, imported.Items, 4)
+	assert.Equal(t, "login@example.com", imported.Items[0].Label)
+	assert.Equal(t, "acct-login", imported.Items[0].AccountID)
+	assert.Equal(t, "TOTP secret is invalid", imported.Items[1].Error)
+	assert.Equal(t, "denied@example.com", imported.Items[2].Label)
+	assert.Equal(t, "Sign-in failed: TOTP code was rejected", imported.Items[2].Error)
+	assert.Equal(t, "token-raw-token", imported.Items[3].AccountID)
+
+	mu.Lock()
+	assert.Equal(t, 2, loginCalls)
+	assert.Equal(t, accountlogin.Credential{
+		Email:      "login@example.com",
+		Password:   "p@ss-word",
+		TOTPSecret: secretValue,
+	}, gotCredential)
+	assert.Equal(t, "http://proxy.example:8080", gotOptions.ProxyURL)
+	assert.Equal(t, pluginAccountLoginTimeout, gotOptions.Timeout)
+	mu.Unlock()
+
+	stored := storedChannel(t, channel.Id)
+	lines := pluginCredentialKeyLines(stored)
+	require.Len(t, lines, 2)
+	first, ok := jsplugin.ParseCredential(lines[0])
+	require.True(t, ok)
+	assert.Equal(t, key, first.Plugin)
+	assert.Equal(t, "acct-login", first.AccountID)
+	assert.Equal(t, "Bearer access-login", first.Headers["Authorization"])
+	assert.JSONEq(t, `{"access_token":"access-login","refresh_token":"refresh-login"}`, string(first.Data))
+	second, ok := jsplugin.ParseCredential(lines[1])
+	require.True(t, ok)
+	assert.Equal(t, "token-raw-token", second.AccountID)
+	assert.JSONEq(t, `{"token":"raw-token"}`, string(second.Data))
+
+	encoded, err := common.Marshal(imported)
+	require.NoError(t, err)
+	for _, secret := range []string{"p@ss-word", secretValue, "wrong", "refresh-login", "access-login"} {
+		assert.NotContains(t, string(encoded), secret)
+	}
 }
