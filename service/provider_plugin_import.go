@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,11 +21,16 @@ const (
 	maxPluginImportEntries      = 200
 	pluginImportConcurrency     = 3
 	pluginAccountLoginTimeout   = 2 * time.Minute
+	pluginAccountProxyPoolFile  = "ACCOUNT_LOGIN_PROXY_POOL_FILE"
+	pluginAccountProxyPoolEnv   = "ACCOUNT_LOGIN_PROXY_POOL"
 )
 
 // loginPluginAccount is the account sign-in step of a Codex credential import.
 // Tests replace it to avoid launching a browser.
-var loginPluginAccount = accountlogin.LoginCodex
+var (
+	loginPluginAccount             = accountlogin.LoginCodex
+	pluginAccountLoginProxyCounter atomic.Uint64
+)
 
 // PluginImportItem is one imported credential entry in the result. Error is a
 // safe message for the administrator; it never contains credential data.
@@ -95,7 +102,7 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 			if isAccountLogin {
 				loginLabel = credential.Email
 				loginResult, loginErr := loginPluginAccount(ctx, credential, accountlogin.Options{
-					ProxyURL: proxy,
+					ProxyURL: nextPluginAccountLoginProxy(proxy),
 					Timeout:  pluginAccountLoginTimeout,
 				})
 				if loginErr != nil {
@@ -153,6 +160,48 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 		result.Items = append(result.Items, item)
 	}
 	return result, nil
+}
+
+// nextPluginAccountLoginProxy picks the next entry of the login proxy pool and
+// falls back to the channel proxy when no pool is configured. A pool line is
+// one proxy URL; when both sources are set, the file wins.
+func nextPluginAccountLoginProxy(fallback string) string {
+	pool := pluginAccountLoginProxyPool()
+	if len(pool) == 0 {
+		return fallback
+	}
+	index := pluginAccountLoginProxyCounter.Add(1) - 1
+	return pool[index%uint64(len(pool))]
+}
+
+func pluginAccountLoginProxyPool() []string {
+	var content string
+	if path := strings.TrimSpace(os.Getenv(pluginAccountProxyPoolFile)); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		content = string(data)
+	}
+	if strings.TrimSpace(content) == "" {
+		content = os.Getenv(pluginAccountProxyPoolEnv)
+	}
+	if strings.TrimSpace(content) == "" {
+		return nil
+	}
+	var pool []string
+	for line := range strings.SplitSeq(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		for proxy := range strings.SplitSeq(line, ",") {
+			if proxy = strings.TrimSpace(proxy); proxy != "" && !strings.HasPrefix(proxy, "#") {
+				pool = append(pool, proxy)
+			}
+		}
+	}
+	return pool
 }
 
 // pluginImportAccountCredential recognizes an account-password-2FA line for

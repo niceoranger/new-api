@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -875,6 +876,32 @@ export function importCredential(ctx, entry) {
 	other := createProviderChannel(t, otherKey, server.URL, "", false)
 	_, err = ImportPluginCredentials(context.Background(), other.Id, "entry")
 	require.ErrorContains(t, err, "does not support batch import")
+}
+
+func TestPluginAccountLoginProxyRotation(t *testing.T) {
+	t.Run("file pool rotates and wins over env", func(t *testing.T) {
+		poolFile := t.TempDir() + "/pool.txt"
+		require.NoError(t, os.WriteFile(poolFile, []byte("# nodes\nsocks5://127.0.0.1:41001\nsocks5://127.0.0.1:41002,socks5://127.0.0.1:41003\n"), 0o600))
+		t.Setenv(pluginAccountProxyPoolFile, poolFile)
+		t.Setenv(pluginAccountProxyPoolEnv, "socks5://127.0.0.1:49999")
+
+		first := nextPluginAccountLoginProxy("fallback")
+		second := nextPluginAccountLoginProxy("fallback")
+		third := nextPluginAccountLoginProxy("fallback")
+		fourth := nextPluginAccountLoginProxy("fallback")
+
+		assert.Contains(t, []string{"socks5://127.0.0.1:41001", "socks5://127.0.0.1:41002", "socks5://127.0.0.1:41003"}, first)
+		assert.NotEqual(t, first, second)
+		assert.NotEqual(t, second, third)
+		assert.NotEqual(t, first, third)
+		assert.Equal(t, first, fourth, "rotation wraps around the pool")
+	})
+
+	t.Run("without a pool the channel proxy is kept", func(t *testing.T) {
+		t.Setenv(pluginAccountProxyPoolFile, "")
+		t.Setenv(pluginAccountProxyPoolEnv, "")
+		assert.Equal(t, "socks5://127.0.0.1:49999", nextPluginAccountLoginProxy("socks5://127.0.0.1:49999"))
+	})
 }
 
 func TestImportPluginCredentialsSignsInCodexAccounts(t *testing.T) {
