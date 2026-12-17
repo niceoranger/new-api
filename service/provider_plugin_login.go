@@ -601,6 +601,7 @@ func (f *pluginLoginFlow) finish(step jsplugin.LoginStep) (PluginLoginStepView, 
 		revoke()
 		return PluginLoginStepView{}, err
 	}
+	scheduledPlugins.checkNow(context.Background(), f.payload.ChannelID, view.Index)
 	return PluginLoginStepView{Type: jsplugin.LoginStepDone, Credential: &view}, nil
 }
 

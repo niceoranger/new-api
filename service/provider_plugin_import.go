@@ -137,6 +137,7 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 		Total:       len(entries),
 		Items:       make([]PluginImportItem, 0, len(entries)),
 	}
+	var stored []int
 	for index := range outcomes {
 		outcome := outcomes[index]
 		item := PluginImportItem{Index: index + 1, Label: outcome.label}
@@ -160,6 +161,17 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 		item.AccountID = view.AccountID
 		result.Created++
 		result.Items = append(result.Items, item)
+		stored = append(stored, view.Index)
+	}
+	// A stored account has its quota before the response returns; the timer
+	// covers what the budget leaves.
+	checkCtx, cancel := context.WithTimeout(context.Background(), pluginImportCheckBudget)
+	defer cancel()
+	for _, index := range stored {
+		if checkCtx.Err() != nil {
+			break
+		}
+		scheduledPlugins.checkNow(checkCtx, channelID, index)
 	}
 	return result, nil
 }

@@ -34,20 +34,13 @@ export function PoolAccountQuota(props: PoolAccountQuotaProps) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const account = props.account
 
-  if (account.windows.length === 0) {
-    const label = account.unlimited ? t('Unlimited') : t('Not synced')
-    return (
-      <span
-        className='text-muted-foreground text-xs'
-        title={account.balanceError}
-      >
-        {label}
-      </span>
-    )
-  }
-
   return (
     <div className='flex min-w-44 flex-col gap-2'>
+      {account.windows.length === 0 && (
+        <span className='text-muted-foreground text-xs'>
+          {account.unlimited ? t('Unlimited') : t('Not synced')}
+        </span>
+      )}
       {account.windows.map((window) => {
         const name =
           resolveLocalizedText(window.name, locale ?? 'en') || t('Window')

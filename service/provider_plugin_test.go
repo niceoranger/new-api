@@ -869,6 +869,65 @@ func TestScheduledRunsOncePerKey(t *testing.T) {
 	assert.Equal(t, common.ChannelStatusEnabled, storedChannel(t, channel.Id).Status)
 }
 
+func TestStoredCredentialIsCheckedAtOnce(t *testing.T) {
+	useNodeSync(t)
+	previous := scheduledPlugins
+	scheduledPlugins = &pluginScheduler{}
+	t.Cleanup(func() { scheduledPlugins.workers.Wait(); scheduledPlugins = previous })
+	var checks atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checks.Add(1)
+		used := 5
+		if r.Header.Get("X-Account") == "spent" {
+			used = 100
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"used": used})
+	}))
+	defer server.Close()
+	plugin := registerScheduledPlugin(t, `
+export function importCredential(ctx, entry) { return {credential: {account: entry}, accountId: entry, label: entry}; }
+export function login() { return {type: "done", credential: {account: "logged"}, accountId: "logged", label: "logged"}; }
+export function scheduled(ctx) {
+  if (ctx.reason !== "timer" || ctx.keyStatus !== "enabled") throw new Error("wrong context");
+  const response = utils.fetch({url: ctx.baseUrl + "/quota", headers: {"X-Account": ctx.credential.account}});
+  const result = {next: 600, balance: {windows: [{name: {en: "Weekly window"}, used: response.body.used, limit: 100, unit: "%"}]}};
+  if (response.body.used >= 100) { result.keyStatus = "auto_disabled"; result.notify = {en: "quota used up"}; }
+  return result;
+}`)
+
+	t.Run("import", func(t *testing.T) {
+		channel := createProviderChannel(t, plugin.Meta.Key, server.URL, "", false)
+		require.NoError(t, model.DB.Model(channel).Update("auto_ban", 1).Error)
+		imported, err := ImportPluginCredentials(context.Background(), channel.Id, `["fresh", "spent"]`)
+		require.NoError(t, err)
+		assert.Equal(t, 2, imported.Created)
+		assert.EqualValues(t, 2, checks.Load(), "each stored account is checked before the import returns")
+		stored := storedChannel(t, channel.Id)
+		require.NotNil(t, stored.GetBalanceDetail())
+		keys := stored.GetBalanceDetail().Keys
+		assert.Equal(t, 5.0, keys["0"].Windows[0].Used)
+		assert.Equal(t, 100.0, keys["1"].Windows[0].Used)
+		assert.Equal(t, map[int]int{1: common.ChannelStatusAutoDisabled}, stored.ChannelInfo.MultiKeyStatusList)
+		assert.Equal(t, map[int]string{1: "quota used up"}, stored.ChannelInfo.MultiKeyDisabledReason)
+		scheduledPlugins.scan([]*model.Channel{stored}, time.Now())
+		scheduledPlugins.workers.Wait()
+		assert.EqualValues(t, 2, checks.Load(), "the timer keeps the next run of a checked account")
+	})
+
+	t.Run("login", func(t *testing.T) {
+		checks.Store(0)
+		channel := createProviderChannel(t, plugin.Meta.Key, server.URL, "", false)
+		result, err := StartPluginLogin(context.Background(), loginAdmin, channel.Id, nil, false)
+		require.NoError(t, err)
+		assert.Equal(t, jsplugin.LoginStepDone, result.Step.Type)
+		assert.EqualValues(t, 1, checks.Load(), "the stored account is checked before the login returns")
+		stored := storedChannel(t, channel.Id)
+		assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+		require.NotNil(t, stored.GetBalanceDetail())
+		assert.Equal(t, 5.0, stored.GetBalanceDetail().Windows[0].Used)
+	})
+}
+
 func TestScheduledStaleRemovedAndManualKeys(t *testing.T) {
 	useNodeSync(t)
 	plugin := registerScheduledPlugin(t, `export function scheduled(ctx) { throw new Error("must not run"); }`)

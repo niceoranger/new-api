@@ -325,6 +325,51 @@ test('shows pool channels with each account status and quota window', async () =
   expect(within(rowB).getByText('100% used')).toBeVisible()
 })
 
+test('shows the quota failure reason under the last reading and under Not synced', async () => {
+  channels = [
+    poolChannel({
+      id: 7,
+      name: 'Main Pool',
+      channel_info: multiKeyInfo,
+      balance_detail: {
+        keys: {
+          '0': {
+            windows: [{ name: { en: 'Weekly window' }, used: 20, limit: 100 }],
+            error: 'ChatGPT usage request failed with status 403',
+          },
+          '1': { windows: [], error: 'plugin credential needs a new login' },
+        },
+      },
+    }),
+  ]
+  credentials = {
+    7: [
+      { index: 0, label: 'dev-a@example.com' },
+      { index: 1, label: 'dev-b@example.com' },
+    ],
+  }
+  keyStatuses = {
+    7: [
+      { index: 0, status: 1 },
+      { index: 1, status: 1 },
+    ],
+  }
+  await renderPool()
+  await screen.findByText('dev-a@example.com')
+
+  const rowA = findAccountRow('dev-a@example.com')
+  expect(within(rowA).getByText('20% used')).toBeVisible()
+  expect(
+    within(rowA).getByText('ChatGPT usage request failed with status 403')
+  ).toBeVisible()
+
+  const rowB = findAccountRow('dev-b@example.com')
+  expect(within(rowB).getByText('Not synced')).toBeVisible()
+  expect(
+    within(rowB).getByText('plugin credential needs a new login')
+  ).toBeVisible()
+})
+
 test('pool cards scroll in the page content area instead of being clipped', async () => {
   await renderPool()
   await screen.findByText('dev-a@example.com')
