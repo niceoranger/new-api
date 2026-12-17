@@ -95,6 +95,29 @@ func UpdatePluginKeyBalances(channel *model.Channel, balances map[int]model.Chan
 	})
 }
 
+// ReindexPluginKeyBalances moves each key line's last balance query with its
+// line after lines left a multi-key channel: kept gives, in their new order,
+// the index every remaining line had before. Without it a line shows the quota
+// or the failure of the line that had its index, until its next query.
+func ReindexPluginKeyBalances(channel *model.Channel, kept []int) {
+	if !channel.ChannelInfo.IsMultiKey {
+		return
+	}
+	detail := channel.GetBalanceDetail()
+	if detail == nil || len(detail.Keys) == 0 {
+		return
+	}
+	keys := make(map[string]model.ChannelBalanceDetail, len(kept))
+	for index, previous := range kept {
+		if record, ok := detail.Keys[strconv.Itoa(previous)]; ok {
+			keys[strconv.Itoa(index)] = record
+		}
+	}
+	detail.Keys = keys
+	detail.BalanceResult = sumPluginKeyBalances(keys)
+	channel.SetBalanceDetail(detail)
+}
+
 // sumPluginKeyBalances is a multi-key channel's own result from its keys': the sum
 // of their amounts when they share one currency, unlimited when every key
 // with a result is unlimited.

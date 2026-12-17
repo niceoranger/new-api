@@ -2219,6 +2219,8 @@ func ManageMultiKeys(c *gin.Context) {
 			keyBefore = stored.Key
 			keys := stored.GetKeys()
 			var remainingKeys []string
+			// kept 是保留密钥原来的下标，额度记录按它重新索引
+			var kept []int
 			var newStatusList = make(map[int]int)
 			var newDisabledTime = make(map[int]int64)
 			var newDisabledReason = make(map[int]string)
@@ -2231,6 +2233,7 @@ func ManageMultiKeys(c *gin.Context) {
 				}
 
 				remainingKeys = append(remainingKeys, key)
+				kept = append(kept, i)
 
 				// 保留其他密钥的状态信息，重新索引
 				if stored.ChannelInfo.MultiKeyStatusList != nil {
@@ -2261,6 +2264,7 @@ func ManageMultiKeys(c *gin.Context) {
 			stored.ChannelInfo.MultiKeyStatusList = newStatusList
 			stored.ChannelInfo.MultiKeyDisabledTime = newDisabledTime
 			stored.ChannelInfo.MultiKeyDisabledReason = newDisabledReason
+			service.ReindexPluginKeyBalances(stored, kept)
 
 			shouldCloseWebSocket = disableMultiKeyChannelIfUnavailable(stored)
 			return nil
@@ -2286,6 +2290,8 @@ func ManageMultiKeys(c *gin.Context) {
 			keyBefore = stored.Key
 			keys := stored.GetKeys()
 			var remainingKeys []string
+			// kept 是保留密钥原来的下标，额度记录按它重新索引
+			var kept []int
 			var newStatusList = make(map[int]int)
 			var newDisabledTime = make(map[int]int64)
 			var newDisabledReason = make(map[int]string)
@@ -2304,6 +2310,7 @@ func ManageMultiKeys(c *gin.Context) {
 					deletedCount++
 				} else {
 					remainingKeys = append(remainingKeys, key)
+					kept = append(kept, i)
 					// 保留非自动禁用密钥的状态信息，重新索引
 					if status != 1 {
 						newStatusList[newIndex] = status
@@ -2332,6 +2339,7 @@ func ManageMultiKeys(c *gin.Context) {
 			stored.ChannelInfo.MultiKeyStatusList = newStatusList
 			stored.ChannelInfo.MultiKeyDisabledTime = newDisabledTime
 			stored.ChannelInfo.MultiKeyDisabledReason = newDisabledReason
+			service.ReindexPluginKeyBalances(stored, kept)
 
 			shouldCloseWebSocket = disableMultiKeyChannelIfUnavailable(stored)
 			return nil

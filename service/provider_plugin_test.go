@@ -778,6 +778,11 @@ func TestDropPluginCredentials(t *testing.T) {
 		IsMultiKey: true, MultiKeySize: 3, MultiKeyPollingIndex: 2, MultiKeyStatusList: map[int]int{2: common.ChannelStatusAutoDisabled},
 		MultiKeyDisabledReason: map[int]string{2: "quota"}, MultiKeyDisabledTime: map[int]int64{2: 7},
 	}}
+	multi.SetBalanceDetail(&model.ChannelBalanceDetail{Keys: map[string]model.ChannelBalanceDetail{
+		"0": {BalanceResult: jsplugin.BalanceResult{Windows: []jsplugin.BalanceWindow{{Used: 10}}}},
+		"1": {Error: "plugin credential needs a new login"},
+		"2": {BalanceResult: jsplugin.BalanceResult{Windows: []jsplugin.BalanceWindow{{Used: 30}}}},
+	}})
 	DropPluginCredentials(multi)
 	assert.Equal(t, "sk-1\nsk-2", multi.Key)
 	assert.Equal(t, common.ChannelStatusEnabled, multi.Status)
@@ -785,6 +790,11 @@ func TestDropPluginCredentials(t *testing.T) {
 	assert.Equal(t, map[int]int{1: common.ChannelStatusAutoDisabled}, multi.ChannelInfo.MultiKeyStatusList)
 	assert.Equal(t, map[int]string{1: "quota"}, multi.ChannelInfo.MultiKeyDisabledReason)
 	assert.Zero(t, multi.ChannelInfo.MultiKeyPollingIndex)
+	// The dropped line's record leaves with it, and the others follow their lines.
+	records := multi.GetBalanceDetail().Keys
+	assert.Len(t, records, 2)
+	assert.Equal(t, 10.0, records["0"].Windows[0].Used)
+	assert.Equal(t, 30.0, records["1"].Windows[0].Used)
 
 	static := &model.Channel{Type: constant.ChannelTypeTaskPlugin, Key: "sk-1", Status: common.ChannelStatusEnabled}
 	DropPluginCredentials(static)

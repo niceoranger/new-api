@@ -685,6 +685,7 @@ func DropPluginCredentials(channel *model.Channel) {
 		info := channel.ChannelInfo
 		keys := channel.GetKeys()
 		kept := make([]string, 0, len(keys))
+		keptIndexes := make([]int, 0, len(keys))
 		statusList, reasons, times := map[int]int{}, map[int]string{}, map[int]int64{}
 		for index, key := range keys {
 			if _, ok := jsplugin.ParseCredential(key); ok {
@@ -701,6 +702,7 @@ func DropPluginCredentials(channel *model.Channel) {
 				times[next] = at
 			}
 			kept = append(kept, key)
+			keptIndexes = append(keptIndexes, index)
 		}
 		if len(kept) == len(keys) {
 			return
@@ -711,6 +713,7 @@ func DropPluginCredentials(channel *model.Channel) {
 		info.MultiKeyStatusList, info.MultiKeyDisabledReason, info.MultiKeyDisabledTime = statusList, reasons, times
 		info.MultiKeyPollingIndex = 0
 		channel.ChannelInfo = info
+		ReindexPluginKeyBalances(channel, keptIndexes)
 	}
 	if strings.TrimSpace(channel.Key) == "" {
 		PluginLoginNeededStatus(channel)
