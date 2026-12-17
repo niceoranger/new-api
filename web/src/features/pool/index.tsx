@@ -167,7 +167,7 @@ export function PoolPage() {
 
   return (
     <>
-      <SectionPageLayout fixedContent>
+      <SectionPageLayout>
         <SectionPageLayout.Title>{t('Account pool')}</SectionPageLayout.Title>
         <SectionPageLayout.Description>
           {t('Sign in provider accounts and route requests by quota.')}

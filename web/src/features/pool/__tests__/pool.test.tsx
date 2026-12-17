@@ -325,6 +325,28 @@ test('shows pool channels with each account status and quota window', async () =
   expect(within(rowB).getByText('100% used')).toBeVisible()
 })
 
+test('pool cards scroll in the page content area instead of being clipped', async () => {
+  await renderPool()
+  await screen.findByText('dev-a@example.com')
+
+  // The first ancestor of a pool card that manages overflow has to be the
+  // scrolling page content; a clipping one cuts off every card past it.
+  let overflowAncestor: HTMLElement | null = screen.getByRole('heading', {
+    name: 'Main Pool',
+  })
+  while (
+    overflowAncestor &&
+    ![...overflowAncestor.classList].some((name) =>
+      name.startsWith('overflow-')
+    )
+  ) {
+    overflowAncestor = overflowAncestor.parentElement
+  }
+
+  expect(overflowAncestor).toHaveClass('overflow-auto')
+  expect(overflowAncestor).not.toHaveClass('overflow-hidden')
+})
+
 test('refreshing quota and disabling an account call the channel APIs', async () => {
   const user = userEvent.setup()
   await renderPool()
