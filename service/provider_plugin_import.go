@@ -23,6 +23,7 @@ const (
 	pluginAccountLoginTimeout   = 2 * time.Minute
 	pluginAccountProxyPoolFile  = "ACCOUNT_LOGIN_PROXY_POOL_FILE"
 	pluginAccountProxyPoolEnv   = "ACCOUNT_LOGIN_PROXY_POOL"
+	pluginAccountLoginHeadedEnv = "ACCOUNT_LOGIN_HEADED"
 )
 
 // loginPluginAccount is the account sign-in step of a Codex credential import.
@@ -103,6 +104,7 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 				loginLabel = credential.Email
 				loginResult, loginErr := loginPluginAccount(ctx, credential, accountlogin.Options{
 					ProxyURL: nextPluginAccountLoginProxy(proxy),
+					Headed:   pluginAccountLoginHeaded(),
 					Timeout:  pluginAccountLoginTimeout,
 				})
 				if loginErr != nil {
@@ -160,6 +162,18 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 		result.Items = append(result.Items, item)
 	}
 	return result, nil
+}
+
+// pluginAccountLoginHeaded reports whether the sign-in browser should run
+// headed. Deployments without a desktop use Xvfb for this, since Cloudflare
+// challenges headless Chrome on the authorization page.
+func pluginAccountLoginHeaded() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(pluginAccountLoginHeadedEnv))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 // nextPluginAccountLoginProxy picks the next entry of the login proxy pool and
