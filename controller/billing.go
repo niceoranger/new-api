@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"net/http"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -22,21 +24,27 @@ func GetSubscription(c *gin.Context) {
 	if common.IsDataNode {
 		summary, summaryErr := service.FetchRemoteBillingSummary(c)
 		if summaryErr != nil {
-			err = summaryErr
-		} else {
-			remainQuota = summary.RemainQuota
-			usedQuota = summary.UsedQuota
-			expiredTime = summary.ExpiredTime
-			unlimited = summary.UnlimitedQuota
-			if summary.QuotaDisplayType != "" {
-				displayType = summary.QuotaDisplayType
-			}
-			if summary.QuotaPerUnit > 0 {
-				quotaPerUnit = summary.QuotaPerUnit
-			}
-			if summary.USDExchangeRate > 0 {
-				usdExchangeRate = summary.USDExchangeRate
-			}
+			common.SysError(common.LogText("data node billing subscription query failed: %v", summaryErr))
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"error": types.OpenAIError{
+					Message: "Billing service is temporarily unavailable",
+					Type:    "upstream_error",
+				},
+			})
+			return
+		}
+		remainQuota = summary.RemainQuota
+		usedQuota = summary.UsedQuota
+		expiredTime = summary.ExpiredTime
+		unlimited = summary.UnlimitedQuota
+		if summary.QuotaDisplayType != "" {
+			displayType = summary.QuotaDisplayType
+		}
+		if summary.QuotaPerUnit > 0 {
+			quotaPerUnit = summary.QuotaPerUnit
+		}
+		if summary.USDExchangeRate > 0 {
+			usdExchangeRate = summary.USDExchangeRate
 		}
 	} else if common.DisplayTokenStatEnabled {
 		tokenId := c.GetInt("token_id")
@@ -103,18 +111,24 @@ func GetUsage(c *gin.Context) {
 	if common.IsDataNode {
 		summary, summaryErr := service.FetchRemoteBillingSummary(c)
 		if summaryErr != nil {
-			err = summaryErr
-		} else {
-			quota = summary.UsedQuota
-			if summary.QuotaDisplayType != "" {
-				displayType = summary.QuotaDisplayType
-			}
-			if summary.QuotaPerUnit > 0 {
-				quotaPerUnit = summary.QuotaPerUnit
-			}
-			if summary.USDExchangeRate > 0 {
-				usdExchangeRate = summary.USDExchangeRate
-			}
+			common.SysError(common.LogText("data node billing usage query failed: %v", summaryErr))
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"error": types.OpenAIError{
+					Message: "Billing service is temporarily unavailable",
+					Type:    "upstream_error",
+				},
+			})
+			return
+		}
+		quota = summary.UsedQuota
+		if summary.QuotaDisplayType != "" {
+			displayType = summary.QuotaDisplayType
+		}
+		if summary.QuotaPerUnit > 0 {
+			quotaPerUnit = summary.QuotaPerUnit
+		}
+		if summary.USDExchangeRate > 0 {
+			usdExchangeRate = summary.USDExchangeRate
 		}
 	} else if common.DisplayTokenStatEnabled {
 		tokenId := c.GetInt("token_id")

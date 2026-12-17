@@ -48,12 +48,12 @@ function ContactInfoCard(props: { info?: LegalInfo }) {
         <CardTitle>{t('Contact')}</CardTitle>
       </CardHeader>
       <CardContent className='space-y-3 text-sm'>
-        {operatorName && (
-          <div className='grid gap-2 sm:grid-cols-[8rem_1fr]'>
-            <span className='text-muted-foreground'>{t('Operator')}</span>
-            <span>{operatorName}</span>
-          </div>
-        )}
+        <div className='grid gap-2 sm:grid-cols-[8rem_1fr]'>
+          <span className='text-muted-foreground'>{t('Operator')}</span>
+          <span className={operatorName ? undefined : 'text-muted-foreground'}>
+            {operatorName || t('Not configured')}
+          </span>
+        </div>
         {contact && (
           <div className='grid gap-2 sm:grid-cols-[8rem_1fr]'>
             <span className='text-muted-foreground'>{t('Email')}</span>
@@ -91,30 +91,38 @@ function ComplianceNotice(props: { info?: LegalInfo }) {
   const showAgreement = props.info?.user_agreement_enabled ?? false
   const showPrivacy = props.info?.privacy_policy_enabled ?? false
   const showRefund = props.info?.refund_policy_enabled ?? false
+  const licenseNotice = props.info?.license_notice?.trim() ?? ''
 
-  if (!showAgreement && !showPrivacy && !showRefund) {
+  if (!showAgreement && !showPrivacy && !showRefund && !licenseNotice) {
     return null
   }
 
   return (
     <div className='space-y-4 text-sm'>
-      <div className='flex flex-wrap gap-x-4 gap-y-2'>
-        {showAgreement && (
-          <Link to='/user-agreement' className='text-primary hover:underline'>
-            {t('User Agreement')}
-          </Link>
-        )}
-        {showPrivacy && (
-          <Link to='/privacy-policy' className='text-primary hover:underline'>
-            {t('Privacy Policy')}
-          </Link>
-        )}
-        {showRefund && (
-          <Link to='/refund-policy' className='text-primary hover:underline'>
-            {t('Refund Policy')}
-          </Link>
-        )}
-      </div>
+      {(showAgreement || showPrivacy || showRefund) && (
+        <div className='flex flex-wrap gap-x-4 gap-y-2'>
+          {showAgreement && (
+            <Link to='/user-agreement' className='text-primary hover:underline'>
+              {t('User Agreement')}
+            </Link>
+          )}
+          {showPrivacy && (
+            <Link to='/privacy-policy' className='text-primary hover:underline'>
+              {t('Privacy Policy')}
+            </Link>
+          )}
+          {showRefund && (
+            <Link to='/refund-policy' className='text-primary hover:underline'>
+              {t('Refund Policy')}
+            </Link>
+          )}
+        </div>
+      )}
+      {licenseNotice && (
+        <p className='text-muted-foreground whitespace-pre-line text-xs leading-relaxed'>
+          {licenseNotice}
+        </p>
+      )}
     </div>
   )
 }

@@ -98,8 +98,7 @@ async function renderAt(path: string, options: { catalog: boolean }) {
   if (options.catalog) client.setQueryData(['pricing'], catalogData())
 
   // Same ids and paths as `routeTree.gen.ts` generates for the two files
-  // under `routes/_authenticated/pricing/`: siblings of the layout, not of
-  // each other.
+  // under `routes/pricing/`: siblings of the root route, not of each other.
   const rootRoute = createRootRoute({
     component: () => (
       <QueryClientProvider client={client}>
@@ -107,24 +106,18 @@ async function renderAt(path: string, options: { catalog: boolean }) {
       </QueryClientProvider>
     ),
   })
-  const authenticatedRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    id: '_authenticated',
-  })
   const listRoute = createRoute({
-    getParentRoute: () => authenticatedRoute,
+    getParentRoute: () => rootRoute,
     path: '/pricing/',
     component: Pricing,
   })
   const detailRoute = createRoute({
-    getParentRoute: () => authenticatedRoute,
+    getParentRoute: () => rootRoute,
     path: 'pricing/$modelId/',
     component: ModelDetails,
   })
   const router = createRouter({
-    routeTree: rootRoute.addChildren([
-      authenticatedRoute.addChildren([listRoute, detailRoute]),
-    ]),
+    routeTree: rootRoute.addChildren([listRoute, detailRoute]),
     history: createMemoryHistory({ initialEntries: [path] }),
   })
   await router.load()

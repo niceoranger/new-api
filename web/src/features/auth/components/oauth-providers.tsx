@@ -30,7 +30,7 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 import { useOAuthLogin } from '../hooks/use-oauth-login'
-import type { SystemStatus } from '../types'
+import type { LegalConsentFlags, SystemStatus } from '../types'
 
 type OAuthProvidersProps = {
   status: SystemStatus | null
@@ -39,6 +39,7 @@ type OAuthProvidersProps = {
   onWeChatLogin?: () => void
   isWeChatLoading?: boolean
   redirectTo?: string
+  legalConsent?: LegalConsentFlags
 }
 
 type ProviderButton = {
@@ -56,6 +57,7 @@ export function OAuthProviders({
   onWeChatLogin,
   isWeChatLoading = false,
   redirectTo,
+  legalConsent,
 }: OAuthProvidersProps) {
   const { t } = useTranslation()
   const {
@@ -68,7 +70,7 @@ export function OAuthProviders({
     handleLinuxDOLogin,
     handleTelegramLogin,
     handleCustomOAuthLogin,
-  } = useOAuthLogin(status, redirectTo)
+  } = useOAuthLogin(status, redirectTo, legalConsent)
 
   const providerButtons: ProviderButton[] = []
 

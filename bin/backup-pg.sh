@@ -12,13 +12,13 @@
 #
 # Restore examples:
 #   Plain:     docker compose exec -T postgres pg_restore -U root -d new-api --clean --if-exists < backup.dump
-#   Encrypted: openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BACKUP_ENCRYPTION_PASSPHRASE -in backup.dump.enc | \
+#   Encrypted: openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:BACKUP_ENCRYPTION_PASSPHRASE -in backup.dump.enc | \
 #              docker compose exec -T postgres pg_restore -U root -d new-api --clean --if-exists
 
 set -euo pipefail
 umask 077
 
-BACKUP_DIR="${BACKUP_DIR:-./backups/postgres}"
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/new-api/postgres}"
 RETENTION_DAYS="${RETENTION_DAYS:-14}"
 PG_SERVICE="${PG_SERVICE:-postgres}"
 PG_USER="${PG_USER:-root}"
@@ -32,7 +32,7 @@ TMP_FILE="${BACKUP_DIR}/${PG_DB}-${STAMP}.dump.tmp"
 OUT_FILE="${BACKUP_DIR}/${PG_DB}-${STAMP}.dump"
 
 cleanup() {
-  rm -f "$TMP_FILE"
+  rm -f "$TMP_FILE" "${TMP_FILE}.enc"
 }
 trap cleanup EXIT
 
@@ -45,7 +45,7 @@ fi
 if [ -n "$BACKUP_ENCRYPTION_PASSPHRASE" ]; then
   OUT_FILE="${OUT_FILE}.enc"
   export BACKUP_ENCRYPTION_PASSPHRASE
-  openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:BACKUP_ENCRYPTION_PASSPHRASE -in "$TMP_FILE" -out "${TMP_FILE}.enc"
+  openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:BACKUP_ENCRYPTION_PASSPHRASE -in "$TMP_FILE" -out "${TMP_FILE}.enc"
   mv "${TMP_FILE}.enc" "$OUT_FILE"
   rm -f "$TMP_FILE"
 else

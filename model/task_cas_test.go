@@ -54,7 +54,7 @@ func TestMain(m *testing.M) {
 		&QuotaData{},
 		&Ability{},
 		&TopUp{},
-		&BillingEvent{},
+		&BillingEvent{}, &LocalBillingHold{},
 		&SubscriptionPlan{},
 		&SubscriptionOrder{},
 		&UserSubscription{},

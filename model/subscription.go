@@ -1481,6 +1481,7 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 	}
 	for userId := range userIds {
 		cacheGroup := ""
+		userExpiredCount := 0
 		err := DB.Transaction(func(tx *gorm.DB) error {
 			// Lock the user row first so concurrent renewals cannot commit a
 			// fresh active subscription that our snapshot misses before downgrade.
@@ -1506,7 +1507,7 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 			if res.Error != nil {
 				return res.Error
 			}
-			expiredCount += int(res.RowsAffected)
+			userExpiredCount = int(res.RowsAffected)
 			if groupChange.RowsAffected == 0 || res.RowsAffected == 0 {
 				return nil
 			}
@@ -1516,6 +1517,7 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 		if err != nil {
 			return expiredCount, err
 		}
+		expiredCount += userExpiredCount
 		if cacheGroup != "" {
 			refreshSubscriptionUserGroupCache(userId, common.LogText("subscription expiration"))
 		}
@@ -2060,7 +2062,7 @@ func settleUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId, userId int, 
 		return result, nil
 	}
 	// Usage has already occurred, so wallet balance may go into arrears.
-	debit := tx.Model(&User{}).Where("id = ?", sub.UserId).Update("quota", gorm.Expr("quota - ?", quota))
+	debit := tx.Unscoped().Model(&User{}).Where("id = ?", sub.UserId).Update("quota", gorm.Expr("quota - ?", quota))
 	if debit.Error != nil {
 		return SubscriptionSettleResult{}, fmt.Errorf("charge subscription overflow to wallet: %w", debit.Error)
 	}

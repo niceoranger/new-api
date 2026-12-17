@@ -3,6 +3,8 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -24,6 +26,12 @@ func Playground(c *gin.Context) {
 			})
 		}
 	}()
+
+	if strings.TrimSpace(os.Getenv("CONTROL_INTERNAL_LISTEN")) != "" &&
+		!strings.EqualFold(strings.TrimSpace(os.Getenv("PLAYGROUND_ALLOW_CONTROL_PLANE")), "true") {
+		newAPIError = types.NewError(errors.New("Playground is disabled on the control plane in split-domain mode"), types.ErrorCodeAccessDenied, types.ErrOptionWithSkipRetry())
+		return
+	}
 
 	useAccessToken := c.GetBool("use_access_token")
 	if useAccessToken {

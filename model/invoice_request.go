@@ -425,7 +425,7 @@ func populateUsernamesForIds(userIds []int) map[int]string {
 		Id       int
 		Username string
 	}
-	if err := DB.Model(&User{}).Select("id, username").Where("id IN ?", unique).Find(&users).Error; err != nil {
+	if err := DB.Unscoped().Model(&User{}).Select("id, username").Where("id IN ?", unique).Find(&users).Error; err != nil {
 		return nil
 	}
 	byId := make(map[int]string, len(users))
@@ -510,7 +510,7 @@ func SetInvoiceRequestStatus(id int, status string, invoiceNo string, fileUrl st
 		// Lock users first so invoice approvals serialize cleanly against
 		// concurrent refunds and new invoice requests without deadlocks.
 		var lockUser User
-		if err := lockForUpdate(tx).Select("id").Where("id = ?", ownerHint.UserId).First(&lockUser).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := lockForUpdate(tx.Unscoped()).Select("id").Where("id = ?", ownerHint.UserId).First(&lockUser).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
 		if err := lockForUpdate(tx).Where("id = ?", id).First(&record).Error; err != nil {

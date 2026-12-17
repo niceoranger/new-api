@@ -20,6 +20,7 @@ import { useMemo } from 'react'
 
 import type { NavGroup, NavItem, NavLink } from '@/components/layout/types'
 import { useStatus } from '@/hooks/use-status'
+import { isDualDomainSplit } from '@/lib/url'
 import { useAuthStore } from '@/stores/auth-store'
 
 type SidebarSectionConfig = {
@@ -139,20 +140,34 @@ const URL_TO_CONFIG_MAP: Record<string, { section: string; module: string }> = {
  * Parse backend SidebarModulesAdmin configuration
  */
 function parseSidebarConfig(
-  value: string | null | undefined
+  value: string | null | undefined,
+  dualDomainSplit = false
 ): SidebarModulesAdminConfig {
-  // If empty string, null, or undefined, use default config
+  // If empty string, null, or undefined, use default config (with Playground
+  // disabled by default on a split-domain control plane).
   if (!value || value.trim() === '') {
-    return DEFAULT_SIDEBAR_MODULES
+    if (!dualDomainSplit) return DEFAULT_SIDEBAR_MODULES
+    return {
+      ...DEFAULT_SIDEBAR_MODULES,
+      chat: { ...DEFAULT_SIDEBAR_MODULES.chat, playground: false },
+    }
   }
 
   try {
     const parsed = JSON.parse(value) as SidebarModulesAdminConfig
-    return mergeWithDefaultSidebarModules(parsed)
+    const merged = mergeWithDefaultSidebarModules(parsed)
+    if (dualDomainSplit && parsed?.chat?.playground !== true) {
+      merged.chat = { ...merged.chat, playground: false }
+    }
+    return merged
   } catch {
     // eslint-disable-next-line no-console
     console.error('Failed to parse sidebar modules configuration')
-    return DEFAULT_SIDEBAR_MODULES
+    if (!dualDomainSplit) return DEFAULT_SIDEBAR_MODULES
+    return {
+      ...DEFAULT_SIDEBAR_MODULES,
+      chat: { ...DEFAULT_SIDEBAR_MODULES.chat, playground: false },
+    }
   }
 }
 
@@ -293,12 +308,14 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
   const { status } = useStatus()
   const { auth } = useAuthStore()
 
+  const dualDomainSplit = isDualDomainSplit(status)
   const adminConfig = useMemo(
     () =>
       parseSidebarConfig(
-        status?.SidebarModulesAdmin as string | null | undefined
+        status?.SidebarModulesAdmin as string | null | undefined,
+        dualDomainSplit
       ),
-    [status?.SidebarModulesAdmin]
+    [status?.SidebarModulesAdmin, dualDomainSplit]
   )
 
   const userConfig = useMemo(() => {
@@ -337,7 +354,8 @@ export function useIsSidebarModuleVisible(url: string): boolean {
   const { auth } = useAuthStore()
 
   const adminConfig = parseSidebarConfig(
-    status?.SidebarModulesAdmin as string | null | undefined
+    status?.SidebarModulesAdmin as string | null | undefined,
+    isDualDomainSplit(status)
   )
   const userConfig =
     auth?.user?.permissions?.sidebar_settings === false

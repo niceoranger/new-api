@@ -78,7 +78,7 @@ const SERVICES: ServiceCard[] = [
 export function Services() {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const { publicApiBaseUrl } = resolveApiAddresses(status)
+  const { baseUrl } = resolveApiAddresses(status)
 
   return (
     <section id='services' className='scroll-mt-24 pt-10 md:pt-[43px]'>
@@ -168,7 +168,7 @@ export function Services() {
         </div>
 
         <div className='mt-3'>
-          <IntegrationCode baseUrl={publicApiBaseUrl} />
+          <IntegrationCode baseUrl={baseUrl} />
         </div>
       </div>
     </section>

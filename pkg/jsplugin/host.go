@@ -64,6 +64,8 @@ var reservedRouteNamespaces = []string{
 	"/tickets",
 	"/refund-policy",
 	"/docs",
+	"/codex-pool",
+	"/pool",
 }
 
 // The settings are read on every use, so values loaded from the environment

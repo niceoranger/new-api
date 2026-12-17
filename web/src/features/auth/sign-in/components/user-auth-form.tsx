@@ -69,6 +69,7 @@ export function UserAuthForm({
   const [isLoading, setIsLoading] = useState(false)
   const [wechatCode, setWeChatCode] = useState('')
   const [agreedToLegal, setAgreedToLegal] = useState(false)
+  const [agreedToCrossBorder, setAgreedToCrossBorder] = useState(false)
   const [passkeySupported, setPasskeySupported] = useState(false)
   const [isPasskeyLoading, setIsPasskeyLoading] = useState(false)
   const [passkeyDomains, setPasskeyDomains] = useState<PasskeyDomains | null>(
@@ -81,6 +82,9 @@ export function UserAuthForm({
   const [isWeChatSubmitting, setIsWeChatSubmitting] = useState(false)
   const [turnstileWidgetKey, setTurnstileWidgetKey] = useState(0)
   const legalConsentErrorMessage = t('Please agree to the legal terms first')
+  const crossBorderConsentErrorMessage = t(
+    'Please agree to the cross-border data transfer notice'
+  )
   const loginFailedMessage = t('Login failed')
 
   const { status } = useStatus()
@@ -106,7 +110,9 @@ export function UserAuthForm({
 
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
-  const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
+  const hasRefundPolicy = Boolean(status?.refund_policy_enabled)
+  const requiresLegalConsent =
+    hasUserAgreement || hasPrivacyPolicy || hasRefundPolicy
   const passkeyButtonDisabled =
     isPasskeyLoading ||
     !passkeySupported ||
@@ -122,12 +128,19 @@ export function UserAuthForm({
   )
   const hasAlternativeLogin =
     passkeyLoginEnabled || hasWeChatLogin || hasOAuthLogin
+  const showCrossBorderConsent =
+    requiresLegalConsent && (hasWeChatLogin || hasOAuthLogin)
+  const oauthConsentsAgreed =
+    !requiresLegalConsent ||
+    (agreedToLegal && (!showCrossBorderConsent || agreedToCrossBorder))
 
   useEffect(() => {
     if (requiresLegalConsent) {
       setAgreedToLegal(false)
+      setAgreedToCrossBorder(false)
     } else {
       setAgreedToLegal(true)
+      setAgreedToCrossBorder(true)
     }
   }, [requiresLegalConsent])
 
@@ -202,6 +215,10 @@ export function UserAuthForm({
       toast.error(legalConsentErrorMessage)
       return
     }
+    if (showCrossBorderConsent && !agreedToCrossBorder) {
+      toast.error(crossBorderConsentErrorMessage)
+      return
+    }
 
     setIsWeChatDialogOpen(true)
   }
@@ -222,7 +239,10 @@ export function UserAuthForm({
 
     setIsWeChatSubmitting(true)
     try {
-      const res = await wechatLoginByCode(wechatCode)
+      const res = await wechatLoginByCode(wechatCode, {
+        legalConsentAgreed: agreedToLegal,
+        crossBorderConsentAgreed: agreedToCrossBorder,
+      })
       if (res?.success) {
         handleWeChatDialogChange(false)
         if (await handleLoginResult(res.data, redirectTo)) {
@@ -335,9 +355,13 @@ export function UserAuthForm({
       <OAuthProviders
         status={status}
         redirectTo={redirectTo}
-        disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
+        disabled={isLoading || !oauthConsentsAgreed}
         onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
         isWeChatLoading={isWeChatSubmitting}
+        legalConsent={{
+          legalConsentAgreed: agreedToLegal,
+          crossBorderConsentAgreed: agreedToCrossBorder,
+        }}
       />
     </>
   )
@@ -411,6 +435,10 @@ export function UserAuthForm({
               status={status}
               checked={agreedToLegal}
               onCheckedChange={setAgreedToLegal}
+              crossBorderChecked={agreedToCrossBorder}
+              onCrossBorderCheckedChange={
+                showCrossBorderConsent ? setAgreedToCrossBorder : undefined
+              }
               className='mt-1'
             />
 
@@ -431,6 +459,10 @@ export function UserAuthForm({
             status={status}
             checked={agreedToLegal}
             onCheckedChange={setAgreedToLegal}
+            crossBorderChecked={agreedToCrossBorder}
+            onCrossBorderCheckedChange={
+              showCrossBorderConsent ? setAgreedToCrossBorder : undefined
+            }
             className='mt-1'
           />
         )}
@@ -466,7 +498,7 @@ export function UserAuthForm({
                 disabled={
                   isWeChatSubmitting ||
                   !wechatCode.trim() ||
-                  (requiresLegalConsent && !agreedToLegal)
+                  !oauthConsentsAgreed
                 }
                 className='gap-2'
               >

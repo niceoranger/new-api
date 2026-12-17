@@ -72,7 +72,7 @@ func runSubscriptionWalletOverflow(t *testing.T, driver gorm.Dialector) {
 		model.DB, model.LOG_DB = oldDB, oldLogDB
 		common.SetMainDatabaseType(oldDialect)
 	})
-	tables := []any{&model.BillingEvent{}, &model.User{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.Channel{}, &model.Log{}}
+	tables := []any{&model.BillingEvent{}, &model.LocalBillingHold{}, &model.User{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.Channel{}, &model.Log{}}
 	require.NoError(t, db.AutoMigrate(tables...))
 	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(tables...)) })
 	plan := model.SubscriptionPlan{Title: "overflow", TotalAmount: 1000}
@@ -147,9 +147,13 @@ func runSubscriptionWalletOverflow(t *testing.T, driver gorm.Dialector) {
 				assert.ErrorIs(t, err, forced)
 			}
 			if tc.missingUser {
-				require.NoError(t, db.Delete(&user).Error)
+				// Soft-deleted users still settle in-flight holds via Unscoped();
+				// hard-delete the row to simulate a genuinely missing wallet.
+				var savedUser model.User
+				require.NoError(t, db.First(&savedUser, user.Id).Error)
+				require.NoError(t, db.Unscoped().Delete(&user).Error)
 				assert.ErrorIs(t, settle(), gorm.ErrRecordNotFound)
-				require.NoError(t, db.Unscoped().Model(&user).Update("deleted_at", nil).Error)
+				require.NoError(t, db.Create(&savedUser).Error)
 			}
 			if tc.failWrite || tc.missingUser {
 				assert.Equal(t, int64(850), getSubscriptionUsed(t, sub.Id))
@@ -580,7 +584,7 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			model.DB, model.LOG_DB = db, logDB
 			common.SetDatabaseTypes(dialect.name, dialect.name)
 			t.Cleanup(func() { model.DB, model.LOG_DB = oldDB, oldLogDB; common.SetDatabaseTypes(oldMainType, oldLogType) })
-			require.NoError(t, db.AutoMigrate(&model.BillingEvent{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.UserSubscription{}))
+			require.NoError(t, db.AutoMigrate(&model.BillingEvent{}, &model.LocalBillingHold{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.UserSubscription{}))
 			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
 			versionQuery := "select version()"
 			if dialect.name == common.DatabaseTypeSQLite {

@@ -26,6 +26,7 @@ import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { getServerErrorMessage } from '@/lib/server-error-message'
+import { getSafeHttpUrl } from '@/lib/url'
 
 import { getPelican, type UpstreamSnapshot } from '../api'
 import { checkTime } from '../lib/pelican-result'
@@ -42,6 +43,7 @@ export function PelicanUpstreamPanel() {
     meta: { errorToast: false },
   })
   const snapshot = query.isSuccess ? query.data : undefined
+  const safeSourceUrl = getSafeHttpUrl(snapshot?.source.url)
   return (
     <section
       aria-label={t('Upstream checks')}
@@ -102,14 +104,18 @@ export function PelicanUpstreamPanel() {
           </div>
           <p className='text-muted-foreground flex flex-wrap items-center gap-1 text-xs'>
             {t('Source')}
-            <a
-              href={snapshot.source.url}
-              target='_blank'
-              rel='noopener noreferrer'
-              className='text-foreground underline underline-offset-2'
-            >
-              {snapshot.source.name}
-            </a>
+            {safeSourceUrl ? (
+              <a
+                href={safeSourceUrl}
+                target='_blank'
+                rel='noopener noreferrer'
+                className='text-foreground underline underline-offset-2'
+              >
+                {snapshot.source.name}
+              </a>
+            ) : (
+              <span className='text-foreground'>{snapshot.source.name}</span>
+            )}
           </p>
         </>
       )}

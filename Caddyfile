@@ -40,12 +40,37 @@ https://{$SITE_ADDRESS} {
 		format filter {
 			wrap json
 			fields {
+				# Drop all request headers so custom API key headers (x-api-key,
+				# x-goog-api-key, api-key, etc.) are never logged in plaintext.
+				# Standard fields (remote_ip, method, host, uri, status, duration) remain.
+				request>headers delete
 				request>uri query {
 					replace token REDACTED
 					replace code REDACTED
 					replace key REDACTED
 					replace api_key REDACTED
+					replace api-key REDACTED
+					replace apikey REDACTED
+					replace x-api-key REDACTED
 					replace access_token REDACTED
+					replace refresh_token REDACTED
+					replace id_token REDACTED
+					replace authorization REDACTED
+					replace auth REDACTED
+					replace client_secret REDACTED
+					replace secret REDACTED
+					replace password REDACTED
+					replace passwd REDACTED
+					replace private_key REDACTED
+					replace private-key REDACTED
+					replace privatekey REDACTED
+					replace signature REDACTED
+					replace sig REDACTED
+					replace state REDACTED
+					replace awsaccesskeyid REDACTED
+					replace x-amz-credential REDACTED
+					replace x-amz-security-token REDACTED
+					replace x-amz-signature REDACTED
 				}
 			}
 		}

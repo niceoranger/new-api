@@ -988,8 +988,17 @@ func TestEnqueueOutcomeIsAtomicIdempotentAndCarriesChannel(t *testing.T) {
 	assert.Equal(t, now+int64(SettleGraceSeconds), settleEvent.NextAttemptAt)
 	assert.Empty(t, settleEvent.Reason)
 	assert.Equal(t, OutboxKindRelease, releaseEvent.Kind)
+	assert.Equal(t, "primary", releaseEvent.DependsOnRequestID)
 	assert.Equal(t, "covered", releaseEvent.Reason)
 	assert.Zero(t, releaseEvent.ChannelID)
+	// Supplementary release must remain withheld until the primary settle is acked.
+	dueAtNow, err := store.PendingEvents(now, 10)
+	require.NoError(t, err)
+	assert.Empty(t, dueAtNow)
+	dueAfterGrace, err := store.PendingEvents(now+int64(SettleGraceSeconds), 10)
+	require.NoError(t, err)
+	require.Len(t, dueAfterGrace, 1)
+	assert.Equal(t, "primary", dueAfterGrace[0].RequestID)
 	execution, err = store.Execution("primary")
 	require.NoError(t, err)
 	assert.Equal(t, ExecutionSettlePending, execution.State)
@@ -1153,4 +1162,34 @@ func TestStartFromEnvRequiresDurableStoreAndBindsNodeIdentity(t *testing.T) {
 
 	_, err = OpenStore("relative?mode=memory")
 	assert.Error(t, err)
+}
+
+func TestSupplementaryReleaseWaitsForPrimaryAckAndStaysBlockedWhenDead(t *testing.T) {
+	store, err := OpenStore(filepath.Join(t.TempDir(), "order.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	require.NoError(t, store.BindNode("node-a"))
+	require.NoError(t, store.BindNode("node-a"))
+	assert.ErrorIs(t, store.BindNode("node-b"), ErrStoreNodeMismatch)
+
+	now := int64(1_800_000_500)
+	for _, id := range []string{"p-ok", "e-ok", "p-dead", "e-dead"} {
+		require.NoError(t, store.RecordReserved(id, 50, now))
+	}
+	actual := int64(80)
+	require.NoError(t, store.EnqueueOutcome([]string{"p-ok", "e-ok"}, &actual, 1, "covered", now))
+	require.NoError(t, store.EnqueueOutcome([]string{"p-dead", "e-dead"}, &actual, 1, "covered", now))
+
+	due, err := store.pendingEvents(now, 10, true)
+	require.NoError(t, err)
+	require.Len(t, due, 2)
+	assert.Equal(t, []string{"p-ok", "p-dead"}, []string{due[0].RequestID, due[1].RequestID})
+
+	require.NoError(t, store.MarkAcked(due[0].Id, now+1))
+	require.NoError(t, store.MarkDead(due[1].Id, "permanent", now+1))
+
+	due, err = store.PendingEvents(now+1, 10)
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	assert.Equal(t, "e-ok", due[0].RequestID)
 }

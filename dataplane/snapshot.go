@@ -335,12 +335,18 @@ func (c *SnapshotCache) Apply(snapshot *nodebilling.Snapshot, fingerprint string
 	if !isHexString(fingerprint) || len(fingerprint) != 64 {
 		return fmt.Errorf("%w: invalid fingerprint", ErrSnapshotInvalid)
 	}
-	// The replica DB holds upstream channel keys encrypted; the snapshot cache
-	// needs only configuration and fingerprints, never another plaintext copy.
+	// The replica DB holds upstream channel config (with Key encrypted); the
+	// snapshot cache needs only metadata and fingerprints, never plaintext keys,
+	// proxy credentials, or custom auth headers.
 	stored := *snapshot
 	stored.Channels = append([]nodebilling.SnapshotChannel(nil), snapshot.Channels...)
 	for i := range stored.Channels {
 		stored.Channels[i].Key = ""
+		stored.Channels[i].Other = ""
+		stored.Channels[i].OtherSettings = ""
+		stored.Channels[i].Setting = nil
+		stored.Channels[i].HeaderOverride = nil
+		stored.Channels[i].ParamOverride = nil
 	}
 	payload, err := common.Marshal(&stored)
 	if err != nil {

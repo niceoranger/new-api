@@ -8,17 +8,20 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/nodebilling"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
 	// localBillingNode cannot be a registered data node ID, so these events
 	// never collide with a node's reservation namespace.
-	localBillingNode = "@local"
-	localReserve     = "reserve"
-	localSettle      = "settle"
-	localRelease     = "release"
-	localMaxAttempts = 3
+	localBillingNode    = "@local"
+	localReserve        = "reserve"
+	localSettle         = "settle"
+	localRelease        = "release"
+	localExpiredRelease = "expired_release"
+	localMaxAttempts    = 3
 
 	defaultLocalBillingHoldTTL = 6 * 60 * 60
 	localBillingSweepInterval  = time.Minute
@@ -30,6 +33,83 @@ var (
 	ErrLocalTokenInsufficient  = errors.New("insufficient token quota")
 	ErrLocalBillingClosed      = errors.New("stale or closed local reservation")
 )
+
+// LocalBillingHold tracks only currently open @local holds so sweeping stale
+// holds and checking refund/delete guards stay O(open holds) instead of
+// rescanning the append-only BillingEvent ledger forever.
+type LocalBillingHold struct {
+	RequestID      string `gorm:"type:varchar(64);primaryKey"`
+	UserID         int    `gorm:"not null;index"`
+	TokenID        int    `gorm:"not null"`
+	SubscriptionID int    `gorm:"not null;default:0"`
+	HeldQuota      int64  `gorm:"type:bigint;not null"`
+	CreatedAt      int64  `gorm:"type:bigint;not null;index"`
+	UpdatedAt      int64  `gorm:"type:bigint;not null;index"`
+}
+
+func (LocalBillingHold) TableName() string { return "local_billing_holds" }
+
+// HasOpenBillingHoldsTx reports whether userID currently has any unsettled
+// local hold or reserved data-node hold inside tx.
+func HasOpenBillingHoldsTx(tx *gorm.DB, userID int) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
+	if tx.Migrator().HasTable(&LocalBillingHold{}) {
+		var count int64
+		if err := tx.Model(&LocalBillingHold{}).Where("user_id = ?", userID).Limit(1).Count(&count).Error; err != nil {
+			return false, err
+		}
+		if count > 0 {
+			return true, nil
+		}
+	}
+	if tx.Migrator().HasTable(&DataNodeReservation{}) {
+		var count int64
+		if err := tx.Model(&DataNodeReservation{}).
+			Where("user_id = ? AND status = ?", userID, nodebilling.ReservationReserved).
+			Limit(1).Count(&count).Error; err != nil {
+			return false, err
+		}
+		if count > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// migrateOpenLocalBillingHolds backfills open @local holds once when upgrading
+// from a schema that did not yet have local_billing_holds.
+func migrateOpenLocalBillingHolds(hadTableBefore bool) error {
+	if hadTableBefore || !DB.Migrator().HasTable(&BillingEvent{}) {
+		return nil
+	}
+	sub := DB.Model(&BillingEvent{}).
+		Select("MAX(id) AS max_id").
+		Where("node_id = ?", localBillingNode).
+		Group("request_id")
+	var rows []BillingEvent
+	if err := DB.Model(&BillingEvent{}).
+		Joins("JOIN (?) latest ON latest.max_id = data_node_billing_entries.id", sub).
+		Where("node_id = ? AND kind NOT IN ? AND held_quota > 0",
+			localBillingNode, []string{localSettle, localRelease, localExpiredRelease}).
+		Find(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	holds := make([]LocalBillingHold, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		holds = append(holds, LocalBillingHold{
+			RequestID: r.RequestID, UserID: r.UserID, TokenID: r.TokenID,
+			SubscriptionID: r.SubscriptionID, HeldQuota: r.HeldQuota,
+			CreatedAt: r.CreatedAt, UpdatedAt: r.CreatedAt,
+		})
+	}
+	return DB.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(holds, 200).Error
+}
 
 // LocalBilling is the hold of one server-issued request. Held and
 // SubscriptionID follow the last committed event, so a session that lost a
@@ -146,11 +226,16 @@ func (b *LocalBilling) attempt(op localBillingOp) (LocalBillingResult, error) {
 // well. dataNodeQuotaAfter(value, debit) subtracts a positive debit.
 func (b *LocalBilling) post(tx *gorm.DB, event *BillingEvent, op localBillingOp, token *Token, result *LocalBillingResult) error {
 	initial := op.kind == localReserve
-	closing := op.kind == localSettle || op.kind == localRelease
+	closing := op.kind == localSettle || op.kind == localRelease || op.kind == localExpiredRelease
 	target := op.target
 
 	var user User
-	if err := lockForUpdate(tx).Select("id", "quota", "username").First(&user, b.UserID).Error; err != nil {
+	userQuery := lockForUpdate(tx).Select("id", "quota", "username")
+	if closing {
+		// A user soft-deleted while a request was in flight still owns its hold.
+		userQuery = userQuery.Unscoped()
+	}
+	if err := userQuery.First(&user, b.UserID).Error; err != nil {
 		return err
 	}
 	result.Balance = user.Quota
@@ -177,10 +262,19 @@ func (b *LocalBilling) post(tx *gorm.DB, event *BillingEvent, op localBillingOp,
 	if err := history.Order("id DESC").Limit(1).Find(&last).Error; err != nil {
 		return err
 	}
+	effectiveHeld := b.Held
 	if initial {
 		if last.Id != 0 || b.Held != 0 || b.SubscriptionID != 0 {
 			return errors.New("duplicate local reservation")
 		}
+	} else if op.kind == localSettle && last.Kind == localExpiredRelease {
+		// A late settlement after TTL expiration must still collect the actual
+		// charge so long-running requests cannot become free after release.
+		if last.UserID != b.UserID || last.TokenID != b.TokenID ||
+			last.SubscriptionID != b.SubscriptionID || b.Subscription != (last.SubscriptionID > 0) {
+			return ErrLocalBillingClosed
+		}
+		effectiveHeld = 0
 	} else if err := b.checkOpen(&last); err != nil {
 		return err
 	}
@@ -205,7 +299,7 @@ func (b *LocalBilling) post(tx *gorm.DB, event *BillingEvent, op localBillingOp,
 				result.Trusted = true
 			}
 		}
-		delta := int64(target - b.Held)
+		delta := int64(target - effectiveHeld)
 		// A raise asked for before submission must be covered, like the
 		// first hold. A later raise and the final charge may go into arrears.
 		if op.strict && delta > int64(user.Quota) {
@@ -213,7 +307,7 @@ func (b *LocalBilling) post(tx *gorm.DB, event *BillingEvent, op localBillingOp,
 		}
 		event.DeltaQuota = -delta
 	}
-	delta := int64(target - b.Held)
+	delta := int64(target - effectiveHeld)
 	if !closing && b.TokenID > 0 && !token.UnlimitedQuota && delta > 0 && int64(token.RemainQuota) < delta {
 		return ErrLocalTokenInsufficient
 	}
@@ -235,7 +329,7 @@ func (b *LocalBilling) post(tx *gorm.DB, event *BillingEvent, op localBillingOp,
 	}
 	event.UserBalanceAfter = balance
 	if !b.Subscription && delta != 0 {
-		if err := tx.Model(&user).UpdateColumn("quota", balance).Error; err != nil {
+		if err := tx.Unscoped().Model(&user).UpdateColumn("quota", balance).Error; err != nil {
 			return err
 		}
 	}
@@ -264,6 +358,27 @@ func (b *LocalBilling) post(tx *gorm.DB, event *BillingEvent, op localBillingOp,
 	if err := tx.Create(event).Error; err != nil {
 		return err
 	}
+	if closing {
+		if err := tx.Where("request_id = ?", b.ID).Delete(&LocalBillingHold{}).Error; err != nil {
+			return err
+		}
+	} else if event.HeldQuota > 0 {
+		hold := LocalBillingHold{
+			RequestID: b.ID, UserID: b.UserID, TokenID: b.TokenID,
+			SubscriptionID: event.SubscriptionID, HeldQuota: event.HeldQuota,
+			CreatedAt: event.CreatedAt, UpdatedAt: event.CreatedAt,
+		}
+		if initial {
+			if err := tx.Create(&hold).Error; err != nil {
+				return err
+			}
+		} else if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "request_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"held_quota", "updated_at", "subscription_id"}),
+		}).Create(&hold).Error; err != nil {
+			return err
+		}
+	}
 	if op.fallback != nil && common.LogConsumeEnabled && ConsumeLogOutboxEnabled() {
 		row := *op.fallback
 		row.UserId, row.Username = b.UserID, user.Username
@@ -285,7 +400,8 @@ func (b *LocalBilling) checkOpen(last *BillingEvent) error {
 		b.Subscription != (last.SubscriptionID > 0),
 		last.HeldQuota != int64(b.Held),
 		last.Kind == localSettle,
-		last.Kind == localRelease:
+		last.Kind == localRelease,
+		last.Kind == localExpiredRelease:
 		return ErrLocalBillingClosed
 	}
 	return nil
@@ -301,7 +417,7 @@ func (b *LocalBilling) applySubscription(tx *gorm.DB, event *BillingEvent, kind 
 		if err == nil {
 			event.SubscriptionID = result.Pre.UserSubscriptionId
 		}
-	case localRelease:
+	case localRelease, localExpiredRelease:
 		// The pre-consume record returns the first hold. A raise has no
 		// record of its own, so its amount is given back directly.
 		err = refundSubscriptionPreConsumeTx(tx, b.ID)
@@ -331,55 +447,47 @@ func (b *LocalBilling) applySubscription(tx *gorm.DB, event *BillingEvent, kind 
 }
 
 // LocalBillingSweeper releases local holds whose process disappeared before
-// settle or refund. It only reads the append-only ledger, so it is safe to
-// run from multiple processes: a sweep only closes a hold that is still the
-// request's latest event.
+// settle or refund. It queries the compact LocalBillingHold index (only active
+// holds) rather than rescanning the entire append-only ledger.
 type LocalBillingSweeper struct {
-	lastID int
+	lastRequestID string
 }
 
-// Sweep releases holds left open for longer than ttlSeconds. An unsettled hold
-// is identified by its latest ledger event carrying the full held amount. A
-// closed reservation or an uncertain settlement that committed is skipped.
+// Sweep releases holds left open for longer than ttlSeconds. Expired holds are
+// recorded with localExpiredRelease so a late Settle can still collect the
+// actual charge instead of granting free usage.
 func (s *LocalBillingSweeper) Sweep(now, ttlSeconds int64, limit int) (int, error) {
 	if ttlSeconds <= 0 || limit <= 0 || now <= ttlSeconds {
 		return 0, errors.New("invalid local billing sweep")
 	}
 	limit = min(limit, 500)
 	cutoff := now - ttlSeconds
-	var candidates []BillingEvent
-	err := DB.Where("node_id = ? AND id > ? AND created_at <= ? AND kind <> ? AND kind <> ?",
-		localBillingNode, s.lastID, cutoff, localSettle, localRelease).
-		Order("id").Limit(limit).Find(&candidates).Error
+	var holds []LocalBillingHold
+	err := DB.Where("updated_at <= ? AND request_id > ?", cutoff, s.lastRequestID).
+		Order("request_id ASC").Limit(limit).Find(&holds).Error
 	if err != nil {
 		return 0, err
 	}
-	lastScanned := s.lastID
+	lastScanned := s.lastRequestID
 	var firstErr error
 	released := 0
-	for i := range candidates {
-		row := &candidates[i]
-		lastScanned = row.Id
-		var latest BillingEvent
-		if err := DB.Where("node_id = ? AND request_id = ?", localBillingNode, row.RequestID).
-			Order("id DESC").Limit(1).Take(&latest).Error; err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		// A further hold event or close means this is not the open event.
-		if latest.Id != row.Id || latest.HeldQuota <= 0 || latest.HeldQuota > int64(common.MaxQuota) {
+	for i := range holds {
+		hold := &holds[i]
+		lastScanned = hold.RequestID
+		if hold.HeldQuota <= 0 || hold.HeldQuota > int64(common.MaxQuota) {
+			_ = DB.Where("request_id = ?", hold.RequestID).Delete(&LocalBillingHold{}).Error
 			continue
 		}
 		billing := LocalBilling{
-			ID: latest.RequestID, UserID: latest.UserID, TokenID: latest.TokenID,
-			Subscription: latest.SubscriptionID > 0, SubscriptionID: latest.SubscriptionID,
-			Held: int(latest.HeldQuota),
+			ID: hold.RequestID, UserID: hold.UserID, TokenID: hold.TokenID,
+			Subscription: hold.SubscriptionID > 0, SubscriptionID: hold.SubscriptionID,
+			Held: int(hold.HeldQuota),
 		}
-		if _, err := billing.Close(0, true, nil); err != nil {
+		if _, err := billing.apply(localBillingOp{kind: localExpiredRelease}); err != nil {
 			if errors.Is(err, ErrLocalBillingClosed) {
-				continue // another process closed this hold first
+				// Self-heal stale hold index entry already closed elsewhere.
+				_ = DB.Where("request_id = ? AND updated_at = ?", hold.RequestID, hold.UpdatedAt).Delete(&LocalBillingHold{}).Error
+				continue
 			}
 			if firstErr == nil {
 				firstErr = err
@@ -387,13 +495,11 @@ func (s *LocalBillingSweeper) Sweep(now, ttlSeconds int64, limit int) (int, erro
 			continue
 		}
 		released++
-		common.SysError(common.LogText("released stale local billing hold: event=%s user_id=%d held=%d", latest.RequestID, latest.UserID, latest.HeldQuota))
+		common.SysError(common.LogText("released stale local billing hold: event=%s user_id=%d held=%d", hold.RequestID, hold.UserID, hold.HeldQuota))
 	}
-	// Keep scanning from the last reviewed row until a whole batch fits, then
-	// start the next pass so holds created later are found too.
-	s.lastID = lastScanned
-	if len(candidates) < limit {
-		s.lastID = 0
+	s.lastRequestID = lastScanned
+	if len(holds) < limit {
+		s.lastRequestID = ""
 	}
 	return released, firstErr
 }

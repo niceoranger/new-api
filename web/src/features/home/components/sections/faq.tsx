@@ -171,10 +171,10 @@ export function FAQ() {
   const { systemName } = useSystemConfig()
   const isAuthenticated = useAuthStore((s) => Boolean(s.auth.user))
   const docsUrl = (status?.docs_link as string | undefined) || DEFAULT_DOCS_URL
-  const { publicApiBaseUrl } = resolveApiAddresses(status)
+  const { baseUrl } = resolveApiAddresses(status)
   const values = {
     name: systemName,
-    baseUrl: publicApiBaseUrl || window.location.origin,
+    baseUrl,
   }
   const supportTarget = isAuthenticated ? '/tickets' : '/about'
   const supportLinkClassName =

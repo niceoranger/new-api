@@ -108,6 +108,22 @@ export function resolveApiAddresses(
 }
 
 /**
+ * Returns true when an explicit public API gateway origin differs from the
+ * site/control-plane origin (dual-domain split deployment).
+ */
+export function isDualDomainSplit(
+  status: StatusData | null | undefined
+): boolean {
+  const { publicApiBaseUrl, siteUrl } = resolveApiAddresses(status)
+  if (!publicApiBaseUrl) return false
+  try {
+    return new URL(publicApiBaseUrl).origin !== new URL(siteUrl).origin
+  } catch {
+    return false
+  }
+}
+
+/**
  * Returns an absolute HTTP(S) URL or an empty string. Values that reach an
  * anchor or window.open must pass through this check so a stored
  * `javascript:` or `data:` link cannot execute.

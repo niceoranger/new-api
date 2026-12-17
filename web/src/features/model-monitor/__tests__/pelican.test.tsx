@@ -503,15 +503,11 @@ it('labels upstream results with their source and never shows a failed or change
   expect(pro).toHaveTextContent('relay-pro')
   expect(within(paused).queryByText('Paused')).not.toBeInTheDocument()
   const failed = await latestUpstreamTile(pro, 'up-sol · high')
-  expect(
-    failed.getByText('Insufficient quota, generation failed.')
-  ).toBeVisible()
+  expect(failed.getByText('Generation failed.')).toBeVisible()
   expect(failed.queryByText('Upstream request rejected')).not.toBeInTheDocument()
-  expect(
-    within(pro).getAllByText('Insufficient quota, generation failed.')
-  ).toHaveLength(1)
+  expect(within(pro).getAllByText('Generation failed.')).toHaveLength(1)
   expect(pro).toHaveTextContent('Matches baseline')
-  expect(pro).toHaveTextContent('Insufficient quota, generation failed.')
+  expect(pro).toHaveTextContent('Generation failed.')
   expect(pro).toHaveTextContent('Differs from baseline')
   // A changed drawing is a warning and a failed one an error, as on the
   // upstream's own page; a check not compared yet is not called either.
@@ -522,9 +518,7 @@ it('labels upstream results with their source and never shows a failed or change
       .closest('[data-slot="status-badge"]')
   ).toHaveClass('text-warning')
   expect(
-    failed
-      .getByText('Insufficient quota, generation failed.')
-      .closest('[data-slot="status-badge"]')
+    failed.getByText('Generation failed.').closest('[data-slot="status-badge"]')
   ).toHaveClass('text-destructive')
   const pending = await latestUpstreamTile(pro, 'up-late · low')
   expect(pending.getByText('Pending')).toBeVisible()

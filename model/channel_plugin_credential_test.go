@@ -581,6 +581,22 @@ func TestModelSecretsEncryptedAtRestAndHealthHidesManualDisabled(t *testing.T) {
 	require.NoError(t, DB.Raw("SELECT `key` FROM channels WHERE id = ?", ch.Id).Scan(&rawChannelKey).Error)
 	assert.Contains(t, rawChannelKey, "enc:v1:")
 
+	// 1b. UpdateTaskPluginChannelLocked encrypts target.Key before saving.
+	pluginCh := Channel{Type: constant.ChannelTypeTaskPlugin, Name: "enc-plugin-channel", Key: "sk-plugin-initial", Status: common.ChannelStatusEnabled, Models: "gpt-4o", Group: "default"}
+	require.NoError(t, pluginCh.Insert())
+	require.NoError(t, UpdateTaskPluginChannelLocked(pluginCh.Id, func(c *Channel, _ []*Channel) error {
+		assert.Equal(t, "sk-plugin-initial", c.Key)
+		c.Key = "sk-plugin-oauth-secret"
+		return nil
+	}))
+	var rawPluginKey string
+	require.NoError(t, DB.Raw("SELECT `key` FROM channels WHERE id = ?", pluginCh.Id).Scan(&rawPluginKey).Error)
+	assert.Contains(t, rawPluginKey, "enc:v1:")
+	assert.NotContains(t, rawPluginKey, "sk-plugin-oauth-secret")
+	reloadedPluginCh, err := GetChannelById(pluginCh.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-plugin-oauth-secret", reloadedPluginCh.Key)
+
 	// 2. TwoFA.Secret and CustomOAuthProvider.ClientSecret are encrypted at rest.
 	tfa := TwoFA{UserId: 88801, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}
 	require.NoError(t, DB.Create(&tfa).Error)

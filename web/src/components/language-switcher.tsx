@@ -37,8 +37,8 @@ import { useAuthStore } from '@/stores/auth-store'
 
 type LanguageSwitcherProps = {
   /**
-   * What the trigger shows: the languages icon, or the flag and short code
-   * of the current language (the icon on phones, where space is short).
+   * What the trigger shows: the languages icon, or the icon and short code
+   * of the current language (icon only on phones, where space is short).
    * @default 'icon'
    */
   variant?: 'icon' | 'code'
@@ -80,12 +80,10 @@ export function LanguageSwitcher(props: LanguageSwitcherProps = {}) {
       >
         {showsCode ? (
           <>
-            <span
+            <Languages
               aria-hidden='true'
-              className='hidden text-base leading-none sm:inline'
-            >
-              {currentLanguage.flag}
-            </span>
+              className='hidden size-4 sm:inline'
+            />
             <span className='hidden text-sm font-medium sm:inline'>
               {currentLanguage.shortLabel}
             </span>

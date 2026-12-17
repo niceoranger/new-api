@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -22,19 +23,23 @@ import (
 const oauthAuthFlowTTL = 10 * time.Minute
 
 type oauthStateRequest struct {
-	Provider string          `json:"provider"`
-	Intent   string          `json:"intent"`
-	Aff      string          `json:"aff,omitempty"`
-	Scope    string          `json:"scope,omitempty"`
-	Context  json.RawMessage `json:"context,omitempty"`
+	Provider                 string          `json:"provider"`
+	Intent                   string          `json:"intent"`
+	Aff                      string          `json:"aff,omitempty"`
+	Scope                    string          `json:"scope,omitempty"`
+	Context                  json.RawMessage `json:"context,omitempty"`
+	LegalConsentAgreed       bool            `json:"legal_consent_agreed,omitempty"`
+	CrossBorderConsentAgreed bool            `json:"cross_border_consent_agreed,omitempty"`
 }
 
 type oauthFlowPayload struct {
-	AffiliateCode   string                         `json:"affiliate_code,omitempty"`
-	Verification    *service.OAuthVerificationFlow `json:"verification,omitempty"`
-	Telegram        *oauth.TelegramOAuthFlow       `json:"telegram,omitempty"`
-	SessionIdentity *service.AuthIdentity          `json:"session_identity,omitempty"`
-	Authorization   *model.AuthFlowAuthorization   `json:"authorization,omitempty"`
+	AffiliateCode            string                         `json:"affiliate_code,omitempty"`
+	LegalConsentAgreed       bool                           `json:"legal_consent_agreed,omitempty"`
+	CrossBorderConsentAgreed bool                           `json:"cross_border_consent_agreed,omitempty"`
+	Verification             *service.OAuthVerificationFlow `json:"verification,omitempty"`
+	Telegram                 *oauth.TelegramOAuthFlow       `json:"telegram,omitempty"`
+	SessionIdentity          *service.AuthIdentity          `json:"session_identity,omitempty"`
+	Authorization            *model.AuthFlowAuthorization   `json:"authorization,omitempty"`
 }
 
 // providerParams returns the params of messages that name the OAuth provider.
@@ -62,7 +67,11 @@ func GenerateOAuthCode(c *gin.Context) {
 	}
 	userID := 0
 	sessionID := ""
-	flowPayload := oauthFlowPayload{AffiliateCode: request.Aff}
+	flowPayload := oauthFlowPayload{
+		AffiliateCode:            request.Aff,
+		LegalConsentAgreed:       request.Intent == model.AuthFlowIntentLogin && request.LegalConsentAgreed,
+		CrossBorderConsentAgreed: request.Intent == model.AuthFlowIntentLogin && request.CrossBorderConsentAgreed,
+	}
 	bindingStarted := false
 	if request.Provider == "telegram" {
 		telegramFlow, err := oauth.NewTelegramOAuthFlow()
@@ -312,7 +321,7 @@ func handleOAuthLogin(c *gin.Context, provider oauth.Provider, oauthUser *oauth.
 		writeSecurityOperationError(c, err)
 		return
 	}
-	user, migration, err := findOrCreateOAuthUser(c, provider, oauthUser, token, payload.AffiliateCode)
+	user, migration, err := findOrCreateOAuthUser(c, provider, oauthUser, token, payload.AffiliateCode, payload.LegalConsentAgreed, payload.CrossBorderConsentAgreed)
 	if err != nil {
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
 			common.ApiErrorT(c, "Email address is already in use")
@@ -323,6 +332,10 @@ func handleOAuthLogin(c *gin.Context, provider oauth.Provider, oauthUser *oauth.
 			common.ApiErrorT(c, "User has been deleted")
 		case *OAuthRegistrationDisabledError:
 			common.ApiErrorT(c, "New user registration has been disabled by administrator")
+		case *OAuthLegalConsentRequiredError:
+			common.ApiErrorT(c, "Please agree to the User Agreement, Privacy Policy, and Refund Policy")
+		case *OAuthCrossBorderConsentRequiredError:
+			common.ApiErrorT(c, "Please agree to the cross-border data transfer notice")
 		case *OAuthEmailAlreadyTakenError:
 			common.ApiErrorT(c, "Email address is already in use")
 		case *OAuthLegacyBindingNotConfirmedError:
@@ -396,7 +409,7 @@ func handleOAuthBind(c *gin.Context, providerName string, provider oauth.Provide
 // findOrCreateOAuthUser finds the existing user or creates a new one. For a
 // legacy GitHub binding that still waits for the login verification, it also
 // returns the rewrite to carry into the challenge.
-func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *oauth.OAuthUser, token *oauth.OAuthToken, affiliateCode string) (*model.User, *service.LegacyGitHubMigration, error) {
+func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *oauth.OAuthUser, token *oauth.OAuthToken, affiliateCode string, legalConsentAgreed, crossBorderConsentAgreed bool) (*model.User, *service.LegacyGitHubMigration, error) {
 	user := &model.User{}
 	if provider.ProviderUserIDColumn() == "telegram_id" {
 		err := provider.FillUserByProviderID(user, oauthUser.ProviderUserID)
@@ -478,6 +491,13 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 	// User doesn't exist, create new user if registration is enabled
 	if !common.RegisterEnabled {
 		return nil, nil, &OAuthRegistrationDisabledError{}
+	}
+	legalDocsPublished := system_setting.HasPublishedLegalDocs()
+	if legalDocsPublished && !legalConsentAgreed {
+		return nil, nil, &OAuthLegalConsentRequiredError{}
+	}
+	if legalDocsPublished && !crossBorderConsentAgreed {
+		return nil, nil, &OAuthCrossBorderConsentRequiredError{}
 	}
 
 	// Set up new user
@@ -581,6 +601,9 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 		user.FinalizeOAuthUserCreation(inviterId)
 	}
 
+	if legalDocsPublished {
+		recordLegalConsentAudit(c, user.Id, "oauth:"+provider.GetName())
+	}
 	return user, nil, nil
 }
 
@@ -605,6 +628,18 @@ type OAuthRegistrationDisabledError struct{}
 
 func (e *OAuthRegistrationDisabledError) Error() string {
 	return "registration is disabled"
+}
+
+type OAuthLegalConsentRequiredError struct{}
+
+func (e *OAuthLegalConsentRequiredError) Error() string {
+	return "legal consent is required"
+}
+
+type OAuthCrossBorderConsentRequiredError struct{}
+
+func (e *OAuthCrossBorderConsentRequiredError) Error() string {
+	return "cross-border data transfer consent is required"
 }
 
 type OAuthEmailAlreadyTakenError struct{}

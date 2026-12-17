@@ -926,7 +926,11 @@ func (s *responsesWSSession) registerChannelClose(channelID int) {
 // closeForPolicy tells both peers why the connection ends, like the realtime
 // relay does.
 func (s *responsesWSSession) closeForPolicy(reason string) {
-	s.shutdown(websocket.ClosePolicyViolation, reason)
+	code := websocket.ClosePolicyViolation
+	if reason == "server shutting down" {
+		code = websocket.CloseGoingAway
+	}
+	s.shutdown(code, reason)
 }
 
 // Stream identity belongs to the WebSocket envelope. For the legacy wrapped

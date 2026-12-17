@@ -426,6 +426,25 @@ describe('playground entry', () => {
     expect(titles).not.toContain('Model Monitor')
     expect(titles).toContain('Playground')
   })
+
+  it('hides Playground by default in dual-domain split mode unless explicitly enabled', () => {
+    const splitStatus = {
+      server_address: 'https://console.example.com',
+      public_api_base_url: 'https://api.example.com',
+    }
+    const defaultSplit = sidebarFor(undefined, undefined, true, splitStatus)
+    expect(allEntryTitles(defaultSplit.result.current)).not.toContain(
+      'Playground'
+    )
+
+    const explicitSplit = sidebarFor(
+      { chat: { enabled: true, playground: true } },
+      undefined,
+      true,
+      splitStatus
+    )
+    expect(allEntryTitles(explicitSplit.result.current)).toContain('Playground')
+  })
 })
 
 describe('removed rankings page', () => {

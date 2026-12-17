@@ -21,9 +21,11 @@ import (
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1152,17 +1154,73 @@ func TestOAuthRegistrationPersistsInviter(t *testing.T) {
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			provider := &oauth.GitHubProvider{}
 			identity := &oauth.OAuthUser{ProviderUserID: "inviter-test-" + tc.name, Username: "oauth-" + tc.name}
-			created, _, err := findOrCreateOAuthUser(ctx, provider, identity, &oauth.OAuthToken{}, tc.code)
+			created, _, err := findOrCreateOAuthUser(ctx, provider, identity, &oauth.OAuthToken{}, tc.code, false, false)
 			require.NoError(t, err)
 			var stored model.User
 			require.NoError(t, db.First(&stored, created.Id).Error)
 			assert.Equal(t, tc.want, stored.InviterId)
 			assert.Equal(t, identity.ProviderUserID, stored.GitHubId)
-			existing, _, err := findOrCreateOAuthUser(ctx, provider, identity, &oauth.OAuthToken{}, "valid-aff")
+			existing, _, err := findOrCreateOAuthUser(ctx, provider, identity, &oauth.OAuthToken{}, "valid-aff", false, false)
 			require.NoError(t, err)
 			assert.Equal(t, created.Id, existing.Id)
 			require.NoError(t, db.First(&stored, created.Id).Error)
 			assert.Equal(t, tc.want, stored.InviterId, "login must not reassign the inviter")
 		})
 	}
+
+	// When legal docs are published, first-time OAuth signup requires both legal
+	// and separate cross-border consent; returning users can still log in without them.
+	legal := system_setting.GetLegalSettings()
+	prevLegal := *legal
+	t.Cleanup(func() { *legal = prevLegal })
+	legal.OperatorName = "OAuth Legal Co., Ltd."
+	legal.ContactEmail = "legal@oauth.example"
+	require.True(t, system_setting.HasPublishedLegalDocs())
+
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/oauth/github", nil)
+	provider := &oauth.GitHubProvider{}
+	newIdentity := &oauth.OAuthUser{ProviderUserID: "consent-new-1", Username: "oauth-consent-1"}
+
+	_, _, err := findOrCreateOAuthUser(ctx, provider, newIdentity, &oauth.OAuthToken{}, "", false, false)
+	var legalErr *OAuthLegalConsentRequiredError
+	require.ErrorAs(t, err, &legalErr)
+
+	_, _, err = findOrCreateOAuthUser(ctx, provider, newIdentity, &oauth.OAuthToken{}, "", true, false)
+	var crossErr *OAuthCrossBorderConsentRequiredError
+	require.ErrorAs(t, err, &crossErr)
+
+	created, _, err := findOrCreateOAuthUser(ctx, provider, newIdentity, &oauth.OAuthToken{}, "", true, true)
+	require.NoError(t, err)
+	require.NotZero(t, created.Id)
+
+	returning, _, err := findOrCreateOAuthUser(ctx, provider, newIdentity, &oauth.OAuthToken{}, "", false, false)
+	require.NoError(t, err)
+	assert.Equal(t, created.Id, returning.Id)
+}
+
+func TestLoginFailureLimiterUsesRedisWhenEnabled(t *testing.T) {
+	prevEnabled, prevClient := common.RedisEnabled, common.RDB
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() {
+		common.RedisEnabled, common.RDB = prevEnabled, prevClient
+		_ = client.Close()
+	})
+	common.RedisEnabled = true
+	common.RDB = client
+
+	ctx := context.Background()
+	// A succeeded login releases its slot.
+	slot := reserveLoginFailureSlot(ctx, "Alice")
+	require.NotNil(t, slot)
+	slot.Complete(ctx, false)
+
+	for range loginMaxFailedAttemptsPerAccount {
+		s := reserveLoginFailureSlot(ctx, "alice")
+		require.NotNil(t, s)
+		s.Complete(ctx, true)
+	}
+	assert.Nil(t, reserveLoginFailureSlot(ctx, "ALICE"), "account must be throttled after max failures across case variants")
+	assert.NotNil(t, reserveLoginFailureSlot(ctx, "bob"), "other accounts remain unaffected")
 }

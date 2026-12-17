@@ -72,11 +72,15 @@ export function SignUpForm({
   const [isLoading, setIsLoading] = useState(false)
   const [verificationCode, setVerificationCode] = useState('')
   const [agreedToLegal, setAgreedToLegal] = useState(false)
+  const [agreedToCrossBorder, setAgreedToCrossBorder] = useState(false)
   const [wechatCode, setWeChatCode] = useState('')
   const [isWeChatDialogOpen, setIsWeChatDialogOpen] = useState(false)
   const [isWeChatSubmitting, setIsWeChatSubmitting] = useState(false)
   const [turnstileWidgetKey, setTurnstileWidgetKey] = useState(0)
   const legalConsentErrorMessage = t('Please agree to the legal terms first')
+  const crossBorderConsentErrorMessage = t(
+    'Please agree to the cross-border data transfer notice'
+  )
 
   const { status } = useStatus()
   const {
@@ -143,10 +147,15 @@ export function SignUpForm({
   useEffect(() => {
     if (requiresLegalConsent) {
       setAgreedToLegal(false)
+      setAgreedToCrossBorder(false)
     } else {
       setAgreedToLegal(true)
+      setAgreedToCrossBorder(true)
     }
   }, [requiresLegalConsent])
+
+  const allConsentsAgreed =
+    !requiresLegalConsent || (agreedToLegal && agreedToCrossBorder)
 
   useEffect(() => {
     const aff = new URLSearchParams(window.location.search).get('aff')?.trim()
@@ -158,6 +167,10 @@ export function SignUpForm({
   async function onSubmit(data: z.infer<typeof registerFormSchema>) {
     if (requiresLegalConsent && !agreedToLegal) {
       toast.error(legalConsentErrorMessage)
+      return
+    }
+    if (requiresLegalConsent && !agreedToCrossBorder) {
+      toast.error(crossBorderConsentErrorMessage)
       return
     }
 
@@ -185,6 +198,7 @@ export function SignUpForm({
         aff_code: getAffiliateCode(),
         turnstile: turnstileToken,
         legal_consent_agreed: agreedToLegal,
+        cross_border_consent_agreed: agreedToCrossBorder,
       })
 
       if (res?.success) {
@@ -222,6 +236,10 @@ export function SignUpForm({
       toast.error(legalConsentErrorMessage)
       return
     }
+    if (requiresLegalConsent && !agreedToCrossBorder) {
+      toast.error(crossBorderConsentErrorMessage)
+      return
+    }
 
     setIsWeChatDialogOpen(true)
   }
@@ -242,7 +260,10 @@ export function SignUpForm({
 
     setIsWeChatSubmitting(true)
     try {
-      const res = await wechatLoginByCode(wechatCode)
+      const res = await wechatLoginByCode(wechatCode, {
+        legalConsentAgreed: agreedToLegal,
+        crossBorderConsentAgreed: agreedToCrossBorder,
+      })
       if (res?.success) {
         handleWeChatDialogChange(false)
         if (await handleLoginResult(res.data)) {
@@ -418,6 +439,8 @@ export function SignUpForm({
           status={status}
           checked={agreedToLegal}
           onCheckedChange={setAgreedToLegal}
+          crossBorderChecked={agreedToCrossBorder}
+          onCrossBorderCheckedChange={setAgreedToCrossBorder}
           className='mt-1'
         />
 
@@ -425,11 +448,7 @@ export function SignUpForm({
         <Button
           type='submit'
           className='mt-2 w-full justify-center gap-2'
-          disabled={
-            isLoading ||
-            (requiresLegalConsent && !agreedToLegal) ||
-            !turnstileReady
-          }
+          disabled={isLoading || !allConsentsAgreed || !turnstileReady}
         >
           {isLoading ? <Loader2 className='h-4 w-4 animate-spin' /> : null}
           {t('Create account')}
@@ -439,9 +458,13 @@ export function SignUpForm({
           <OAuthProviders
             status={status}
             redirectTo={redirectTo}
-            disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
+            disabled={isLoading || !allConsentsAgreed}
             onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
             isWeChatLoading={isWeChatSubmitting}
+            legalConsent={{
+              legalConsentAgreed: agreedToLegal,
+              crossBorderConsentAgreed: agreedToCrossBorder,
+            }}
             className='pt-2'
           />
         )}
@@ -475,7 +498,7 @@ export function SignUpForm({
                 disabled={
                   isWeChatSubmitting ||
                   !wechatCode.trim() ||
-                  (requiresLegalConsent && !agreedToLegal)
+                  !allConsentsAgreed
                 }
                 className='gap-2'
               >

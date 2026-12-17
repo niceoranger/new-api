@@ -91,6 +91,13 @@ func userInScope(scope *NodeScope, userID int) bool {
 	return slices.Contains(scope.UserIDs, userID)
 }
 
+func channelInScope(scope *NodeScope, channelID int) bool {
+	if scope == nil || scope.AllChannels || channelID == 0 {
+		return true
+	}
+	return slices.Contains(scope.ChannelIDs, channelID)
+}
+
 func buildSnapshot(nodeID string, scope *NodeScope, secret []byte) (*nodebilling.Snapshot, error) {
 	snap := &nodebilling.Snapshot{
 		Version:    1,

@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { QueryClient } from '@tanstack/react-query'
 
 import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
+import { isDualDomainSplit } from '@/lib/url'
 
 export type ModuleAccess = { enabled: boolean; requireAuth: boolean }
 
@@ -196,10 +197,12 @@ export function isSidebarModuleEnabled(
   module: string
 ): boolean {
   const status = readCachedStatus()
+  const splitPlaygroundDefaultOff =
+    section === 'chat' && module === 'playground' && isDualDomainSplit(status)
   if (!status) return true
 
   const raw = status.SidebarModulesAdmin
-  if (!raw || String(raw).trim() === '') return true
+  if (!raw || String(raw).trim() === '') return !splitPlaygroundDefaultOff
 
   try {
     const parsed = JSON.parse(String(raw)) as Record<
@@ -207,11 +210,14 @@ export function isSidebarModuleEnabled(
       Record<string, boolean>
     >
     const sectionConfig = parsed[section]
-    if (!sectionConfig) return true
+    if (!sectionConfig) return !splitPlaygroundDefaultOff
     if (sectionConfig.enabled === false) return false
     if (sectionConfig[module] === false) return false
+    if (splitPlaygroundDefaultOff && sectionConfig[module] !== true) {
+      return false
+    }
     return true
   } catch {
-    return true
+    return !splitPlaygroundDefaultOff
   }
 }

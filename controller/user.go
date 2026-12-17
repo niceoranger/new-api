@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -38,6 +39,25 @@ type LoginRequest struct {
 const (
 	loginMaxFailedAttemptsPerAccount = 10
 	loginFailureWindowSeconds        = 15 * 60
+
+	loginFailReserveLua = `
+local count = tonumber(redis.call('GET', KEYS[1]) or '0')
+if count >= tonumber(ARGV[1]) then
+  return 0
+end
+count = redis.call('INCR', KEYS[1])
+if count == 1 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+return 1
+`
+	loginFailReleaseLua = `
+local count = tonumber(redis.call('GET', KEYS[1]) or '0')
+if count > 0 then
+  return redis.call('DECR', KEYS[1])
+end
+return 0
+`
 )
 
 var (
@@ -45,12 +65,65 @@ var (
 	loginAccountFailLimiterOnce sync.Once
 )
 
-func reserveLoginFailureSlot(username string) *common.RateLimitReservation {
+type loginFailureSlot struct {
+	redisKey string
+	mem      *common.RateLimitReservation
+	once     sync.Once
+}
+
+func (s *loginFailureSlot) Complete(ctx context.Context, failed bool) {
+	if s == nil {
+		return
+	}
+	s.once.Do(func() {
+		if s.mem != nil {
+			s.mem.Complete(failed)
+			return
+		}
+		if s.redisKey != "" && !failed && common.RedisEnabled && common.RDB != nil {
+			if err := common.RDB.Eval(ctx, loginFailReleaseLua, []string{s.redisKey}).Err(); err != nil {
+				common.SysLog(common.LogText("failed to release login failure Redis slot: %v", err))
+			}
+		}
+	})
+}
+
+func reserveLoginFailureSlot(ctx context.Context, username string) *loginFailureSlot {
+	key := "login_fail:" + strings.ToLower(strings.TrimSpace(username))
+	if common.RedisEnabled && common.RDB != nil {
+		allowed, err := common.RDB.Eval(ctx, loginFailReserveLua, []string{key}, loginMaxFailedAttemptsPerAccount, loginFailureWindowSeconds).Int()
+		if err == nil {
+			if allowed == 0 {
+				return nil
+			}
+			return &loginFailureSlot{redisKey: key}
+		}
+		common.SysLog(common.LogText("login failure Redis limiter unavailable, falling back to memory: %v", err))
+	}
 	loginAccountFailLimiterOnce.Do(func() {
 		loginAccountFailLimiter.Init(time.Duration(loginFailureWindowSeconds) * time.Second)
 	})
-	key := "login_fail:" + strings.ToLower(strings.TrimSpace(username))
-	return loginAccountFailLimiter.Reserve(key, loginMaxFailedAttemptsPerAccount, loginFailureWindowSeconds)
+	res := loginAccountFailLimiter.Reserve(key, loginMaxFailedAttemptsPerAccount, loginFailureWindowSeconds)
+	if res == nil {
+		return nil
+	}
+	return &loginFailureSlot{mem: res}
+}
+
+func recordLegalConsentAudit(c *gin.Context, userID int, method string) {
+	if c == nil || c.Request == nil || userID <= 0 {
+		return
+	}
+	recordUserSecurityAudit(c, userID, "user.legal_consent", map[string]any{
+		"success":              true,
+		"method":               method,
+		"user_agreement":       true,
+		"privacy_policy":       true,
+		"refund_policy":        true,
+		"cross_border_consent": true,
+		"docs_version":         system_setting.LegalDocsVersion(),
+		"agreed_at":            common.GetTimestamp(),
+	})
 }
 
 func recordFailedLoginAudit(c *gin.Context, username string, status int, reason string) {
@@ -114,7 +187,8 @@ func Login(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	failSlot := reserveLoginFailureSlot(username)
+	reqCtx := c.Request.Context()
+	failSlot := reserveLoginFailureSlot(reqCtx, username)
 	if failSlot == nil {
 		recordFailedLoginAudit(c, username, http.StatusTooManyRequests, "Password login throttled after repeated failures")
 		common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Too many failed login attempts, please try again later"))
@@ -128,20 +202,20 @@ func Login(c *gin.Context) {
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrDatabase):
-			failSlot.Complete(false)
+			failSlot.Complete(reqCtx, false)
 			common.SysLog(common.LogText("Login database error for user %s: %v", username, err))
 			common.ApiErrorT(c, "Database error, please contact the administrator")
 		case errors.Is(err, model.ErrUserEmptyCredentials):
-			failSlot.Complete(false)
+			failSlot.Complete(reqCtx, false)
 			common.ApiErrorT(c, "Invalid parameters")
 		default:
-			failSlot.Complete(true)
+			failSlot.Complete(reqCtx, true)
 			recordFailedLoginAudit(c, username, http.StatusUnauthorized, "Failed password login attempt")
 			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
 		}
 		return
 	}
-	failSlot.Complete(false)
+	failSlot.Complete(reqCtx, false)
 
 	setupLogin(&user, nil, c)
 }
@@ -291,6 +365,10 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Please agree to the User Agreement, Privacy Policy, and Refund Policy")
 		return
 	}
+	if legalDocsPublished && !user.CrossBorderConsentAgreed {
+		common.ApiErrorT(c, "Please agree to the cross-border data transfer notice")
+		return
+	}
 	if common.EmailVerificationEnabled {
 		if user.Email == "" || user.VerificationCode == "" {
 			common.ApiErrorT(c, "Email verification is enabled, please enter email address and verification code")
@@ -355,13 +433,7 @@ func Register(c *gin.Context) {
 		return
 	}
 	if legalDocsPublished {
-		recordUserSecurityAudit(c, insertedUser.Id, "user.legal_consent", map[string]any{
-			"success":        true,
-			"user_agreement": true,
-			"privacy_policy": true,
-			"refund_policy":  true,
-			"agreed_at":      common.GetTimestamp(),
-		})
+		recordLegalConsentAudit(c, insertedUser.Id, "password")
 	}
 	// 生成默认令牌
 	if constant.GenerateDefaultToken {

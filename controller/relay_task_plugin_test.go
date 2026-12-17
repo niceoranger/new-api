@@ -543,7 +543,7 @@ func openTaskDialectDatabase(t *testing.T, models ...any) (*gorm.DB, common.Data
 
 func setupTaskBillingDatabase(t *testing.T, models ...any) *gorm.DB {
 	t.Helper()
-	db, dialect := openTaskDialectDatabase(t, append(models, &model.BillingEvent{}, &model.User{}, &model.UserSubscription{}, &model.Channel{}, &model.Log{})...)
+	db, dialect := openTaskDialectDatabase(t, append(models, &model.BillingEvent{}, &model.LocalBillingHold{}, &model.User{}, &model.UserSubscription{}, &model.Channel{}, &model.Log{})...)
 	oldDB, oldLogDB := model.DB, model.LOG_DB
 	oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
 	oldRedis, oldMemory, oldBatch, oldConsume, oldExport := common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled

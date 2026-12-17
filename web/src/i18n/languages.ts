@@ -17,13 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 export const INTERFACE_LANGUAGE_OPTIONS = [
-  { code: 'zhCN', label: '简体中文', shortLabel: 'ZH', flag: '🇨🇳' },
-  { code: 'en', label: 'English', shortLabel: 'EN', flag: '🇺🇸' },
-  { code: 'fr', label: 'Français', shortLabel: 'FR', flag: '🇫🇷' },
-  { code: 'ru', label: 'Русский', shortLabel: 'RU', flag: '🇷🇺' },
-  { code: 'ja', label: '日本語', shortLabel: 'JA', flag: '🇯🇵' },
-  { code: 'vi', label: 'Tiếng Việt', shortLabel: 'VI', flag: '🇻🇳' },
-  { code: 'zhTW', label: '繁體中文', shortLabel: '繁', flag: '🇹🇼' },
+  { code: 'zhCN', label: '简体中文', shortLabel: 'ZH' },
+  { code: 'en', label: 'English', shortLabel: 'EN' },
+  { code: 'fr', label: 'Français', shortLabel: 'FR' },
+  { code: 'ru', label: 'Русский', shortLabel: 'RU' },
+  { code: 'ja', label: '日本語', shortLabel: 'JA' },
+  { code: 'vi', label: 'Tiếng Việt', shortLabel: 'VI' },
+  { code: 'zhTW', label: '繁體中文', shortLabel: '繁' },
 ] as const
 
 export type InterfaceLanguageCode =

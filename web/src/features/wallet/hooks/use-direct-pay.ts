@@ -120,7 +120,7 @@ export function useDirectPayPayment() {
         trade_no: trimmed,
         amount: 0,
         money: 0,
-        payment_method: 'alipay_direct',
+        payment_method: '',
         status: 'pending',
         resuming: true,
       }

@@ -36,6 +36,11 @@ export interface TwoFAPayload {
   flow_token: string
 }
 
+export interface LegalConsentFlags {
+  legalConsentAgreed?: boolean
+  crossBorderConsentAgreed?: boolean
+}
+
 export interface RegisterPayload {
   username: string
   password: string
@@ -44,6 +49,7 @@ export interface RegisterPayload {
   aff_code?: string
   turnstile?: string
   legal_consent_agreed?: boolean
+  cross_border_consent_agreed?: boolean
 }
 
 export interface PasswordResetPayload {

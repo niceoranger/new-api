@@ -210,10 +210,10 @@ export function Observatory() {
 
             <div className='mt-4 flex flex-wrap items-center gap-3 text-[12px]'>
               <span className='inline-flex items-center gap-1.5 font-medium text-(--obs-ink)'>
-                <span className='relative flex size-2'>
-                  <span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60' />
-                  <span className='relative inline-flex size-2 rounded-full bg-emerald-500' />
-                </span>
+                <span
+                  aria-hidden='true'
+                  className='inline-flex size-2 rounded-full bg-emerald-500'
+                />
                 {t('home.observatory.status')}
               </span>
               <span className='home-obs-chip rounded-full border px-2.5 py-0.5 text-[11px]'>

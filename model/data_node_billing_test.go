@@ -170,7 +170,7 @@ func TestDataNodeBillingEvictsCacheAfterUncertainCommit(t *testing.T) {
 
 func dataNodeTestFixture(t *testing.T, db *gorm.DB) (User, Token) {
 	t.Helper()
-	require.NoError(t, db.AutoMigrate(&User{}, &Token{}, &UserSubscription{}, &Channel{}, &DataNodeReservation{}, &DataNodeBillingEntry{}))
+	require.NoError(t, db.AutoMigrate(&User{}, &Token{}, &UserSubscription{}, &Channel{}, &DataNodeReservation{}, &DataNodeBillingEntry{}, &LocalBillingHold{}))
 	require.NoError(t, LOG_DB.AutoMigrate(&Log{}, &DataNodeLogReceipt{}))
 	oldConsume, oldExport := common.LogConsumeEnabled, common.DataExportEnabled
 	common.LogConsumeEnabled, common.DataExportEnabled = true, false
@@ -778,6 +778,15 @@ func TestLocalBillingSweepReleasesStaleHoldsDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, 750, storedUser.Quota)
 			assert.Equal(t, 350, storedToken.RemainQuota)
 			assert.Equal(t, 300, storedToken.UsedQuota)
+			// Late settle after TTL expiration must still collect the actual charge
+			// instead of granting free usage, and a duplicate settle must be rejected.
+			_, err = stale.Close(250, false, nil)
+			require.NoError(t, err)
+			require.NoError(t, db.First(&storedUser, user.Id).Error)
+			require.NoError(t, db.First(&storedToken, token.Id).Error)
+			assert.Equal(t, 500, storedUser.Quota)
+			assert.Equal(t, 100, storedToken.RemainQuota)
+			assert.Equal(t, 550, storedToken.UsedQuota)
 			_, err = stale.Close(250, false, nil)
 			require.ErrorIs(t, err, ErrLocalBillingClosed)
 			released, err = sweeper.Sweep(now+7200, 3600, 100)

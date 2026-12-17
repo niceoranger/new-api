@@ -84,6 +84,7 @@ export interface DirectPayOrderStatus {
   trade_no: string
   status: 'pending' | 'success' | 'expired' | string
   remote_status?: string
+  payment_method?: string
 }
 
 export type DirectPayOrderStatusResponse = ApiResponse<DirectPayOrderStatus>

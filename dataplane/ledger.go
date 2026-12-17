@@ -327,6 +327,14 @@ func (r *Runtime) FlushOnce(ctx context.Context) (FlushResult, error) {
 	return r.sender.FlushOnce(ctx)
 }
 
+// Drain flushes pending outbox events until empty, stalled, or ctx expires.
+func (r *Runtime) Drain(ctx context.Context) (FlushResult, error) {
+	if r == nil || r.sender == nil {
+		return FlushResult{}, nil
+	}
+	return r.sender.Drain(ctx)
+}
+
 // Run keeps recovery independent of settlement and waits for both on shutdown.
 func (r *Runtime) Run(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
@@ -361,9 +369,16 @@ func (r *Runtime) Run(ctx context.Context, interval time.Duration) {
 	lastError := ""
 	lastPrune := time.Time{}
 	for {
-		var err error
+		var (
+			res FlushResult
+			err error
+		)
+		batch := defaultSenderBatch
 		if r != nil && r.sender != nil {
-			_, err = r.sender.FlushOnce(ctx)
+			if r.sender.Batch > 0 {
+				batch = r.sender.Batch
+			}
+			res, err = r.sender.FlushOnce(ctx)
 		}
 		if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 			if text := err.Error(); text != lastError {
@@ -379,6 +394,11 @@ func (r *Runtime) Run(ctx context.Context, interval time.Duration) {
 				common.SysError(common.LogText("data node store prune failed: %v", pruneErr))
 			}
 			lastPrune = time.Now()
+		}
+		// Keep draining immediately when a full batch completed or a settle ack
+		// may have unblocked dependent supplementary releases.
+		if ctx.Err() == nil && err == nil && (res.Processed >= batch || res.Acked > 0) {
+			continue
 		}
 		select {
 		case <-ctx.Done():

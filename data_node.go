@@ -9,6 +9,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pkg/wsmanager"
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -25,7 +28,12 @@ import (
 // runDataNode serves only the relay endpoints against the local SQLite
 // replica and the control-plane quota ledger. No management route, background
 // control task, local wallet write, or password login exists in this process.
-func runDataNode() {
+func runDataNode(startTime time.Time) {
+	defer func() {
+		if err := model.CloseDB(); err != nil {
+			common.SysError(common.LogText("failed to close data node replica database: %v", err))
+		}
+	}()
 	common.SysLog(common.LogText("API Gateway %s started", common.Version))
 	jsplugin.DefaultRegistry.RestrictToStaticAPIKeyProviders()
 	if os.Getenv("GIN_MODE") != "debug" {
@@ -95,23 +103,33 @@ func runDataNode() {
 		}
 	}()
 	time.Sleep(100 * time.Millisecond)
-	common.LogStartupSuccess(time.Now(), host, port)
+	common.LogStartupSuccess(startTime, host, port)
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	sig := <-quit
 	common.SysLog(common.LogText("received signal: %v, shutting down...", sig))
+	common.DataNodeReady = func() bool { return false }
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer shutdownCancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		common.SysError(common.LogText("server forced to shutdown: %v", err))
-	}
+	var drainWG sync.WaitGroup
+	drainWG.Go(func() {
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			common.SysError(common.LogText("server forced to shutdown: %v", err))
+		}
+	})
+	drainWG.Go(func() {
+		if _, err := wsmanager.CloseAllAndWait(shutdownCtx, "server shutting down"); err != nil {
+			common.SysError(common.LogText("active websockets forced to shutdown: %v", err))
+		}
+	})
+	drainWG.Wait()
 	cancel()
 	nodeRuntime.Wait()
-	flushCtx, flushCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	if _, err := nodeRuntime.FlushOnce(flushCtx); err != nil {
-		common.SysError(common.LogText("data node final outbox flush failed: %v", err))
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	if _, err := nodeRuntime.Drain(flushCtx); err != nil {
+		common.SysError(common.LogText("data node final outbox drain failed: %v", err))
 	}
 	flushCancel()
 	common.DataNodeReady = nil
@@ -121,6 +139,10 @@ func runDataNode() {
 // before SQLite opens it, including any journals left by a previous crash.
 func prepareDataNodeSQLite() error {
 	path := os.Getenv("SQLITE_PATH")
+	if strings.TrimSpace(path) == "" || path != strings.TrimSpace(path) ||
+		strings.HasPrefix(strings.ToLower(path), "file:") || strings.ContainsAny(path, "?#\x00") {
+		return errors.New("SQLITE_PATH must be a plain filesystem path")
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}

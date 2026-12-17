@@ -431,7 +431,7 @@ func setupDirectPayTest(t *testing.T) *directPayTestEnv {
 	require.NoError(t, model.InitDB())
 	db := model.DB
 	model.LOG_DB = db
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.TopUp{}, &model.BillingEvent{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.TopUp{}, &model.BillingEvent{}, &model.LocalBillingHold{}, &model.Log{}))
 	common.QuotaPerUnit = 500000
 	operation_setting.Price = 7.15
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
@@ -1407,7 +1407,8 @@ func TestUpdateOptionValidatesDirectPaySettings(t *testing.T) {
 		{"Alipay public key", operation_setting.AlipayPublicKeyOptionKey, keys.alipayPublicKey, ""},
 		{"Alipay certificate is not a certificate", operation_setting.AlipayAppCertOptionKey, "not a certificate", "The Alipay certificate is invalid"},
 		{"Alipay root certificate is not a certificate", operation_setting.AlipayRootCertOptionKey, "not a certificate", "The Alipay root certificate is invalid"},
-		{"Alipay notify URL with another scheme", operation_setting.AlipayNotifyURLOptionKey, "ftp://example.com/notify", "URL must be a valid http(s) address"},
+		{"Alipay notify URL with another scheme", operation_setting.AlipayNotifyURLOptionKey, "ftp://example.com/notify", "The Alipay notify URL must use https://"},
+		{"Alipay notify URL with plaintext http", operation_setting.AlipayNotifyURLOptionKey, "http://example.com/notify", "The Alipay notify URL must use https://"},
 		{"Alipay notify URL", operation_setting.AlipayNotifyURLOptionKey, "https://example.com/notify", ""},
 		{"WeChat Pay private key is not a key", operation_setting.WechatPayPrivateKeyOptionKey, "not a key", "The WeChat Pay merchant private key is invalid"},
 		{"WeChat Pay private key", operation_setting.WechatPayPrivateKeyOptionKey, keys.wechatPrivateKey, ""},

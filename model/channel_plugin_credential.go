@@ -186,9 +186,13 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 			return err
 		}
 		statusChanged, enabled = target.Status != status, target.Status == common.ChannelStatusEnabled
+		encryptedKey, err := encryptModelSecret(target.Key)
+		if err != nil {
+			return err
+		}
 		target.Keys = nil
 		updates := map[string]any{
-			"key":          target.Key,
+			"key":          encryptedKey,
 			"status":       target.Status,
 			"other_info":   target.OtherInfo,
 			"channel_info": target.ChannelInfo,

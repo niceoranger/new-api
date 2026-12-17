@@ -87,6 +87,15 @@ services:
       - DEFAULT_LANGUAGE=${DEFAULT_LANGUAGE:-zh-CN}  # 默认语言：日志输出，以及对方没有指定语言时返回的提示、邮件和通知；可选 en、zh-CN、zh-TW
       - PLAYGROUND_RATE_LIMIT=${PLAYGROUND_RATE_LIMIT:-30}
       - PLAYGROUND_RATE_LIMIT_DURATION=${PLAYGROUND_RATE_LIMIT_DURATION:-60}
+      # Dual-domain split (optional; leave empty for standalone single-node):
+      - PUBLIC_API_BASE_URL=${PUBLIC_API_BASE_URL:-}
+      - CONTROL_INTERNAL_LISTEN=${CONTROL_INTERNAL_LISTEN:-}
+      - DATA_NODE_SECRETS=${DATA_NODE_SECRETS:-}
+      - DATA_NODE_SCOPES=${DATA_NODE_SCOPES:-}
+      - DATA_NODE_RESERVATION_TTL_SECONDS=${DATA_NODE_RESERVATION_TTL_SECONDS:-}
+      - DATA_NODE_MAX_OPEN_HOLDS=${DATA_NODE_MAX_OPEN_HOLDS:-}
+      - DATA_NODE_MAX_REQUESTS_PER_MINUTE=${DATA_NODE_MAX_REQUESTS_PER_MINUTE:-}
+      - LOCAL_BILLING_HOLD_TTL_SECONDS=${LOCAL_BILLING_HOLD_TTL_SECONDS:-}
 #      - STREAMING_TIMEOUT=300  # 流模式无响应超时时间，单位秒，默认300秒，如果出现空补全可以尝试改为更大值 (Streaming timeout in seconds, default is 300s. Increase if experiencing empty completions)
 #      - RELAY_IDLE_CONN_TIMEOUT=90  # Relay HTTP 客户端空闲连接超时时间，单位秒，默认跟随 Go 标准库，设置为0表示不限制 (Relay HTTP client idle keep-alive timeout in seconds, defaults to Go standard library; set 0 to disable)
       # Console origin and proxy trust. The defaults keep local HTTP development

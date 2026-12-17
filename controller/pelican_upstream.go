@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -188,6 +189,7 @@ type pelicanUpstreamGallery struct {
 
 var pelicanUpstream struct {
 	sync.Mutex
+	flight    singleflight.Group
 	snapshot  pelicanUpstreamSnapshot
 	fetchedAt time.Time
 	// retryAt is set after a failed refresh, which is not attempted again
@@ -195,34 +197,70 @@ var pelicanUpstream struct {
 	retryAt time.Time
 }
 
+func pelicanUpstreamConfig() (enabled bool, name, site, baseURL string) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("PELICAN_UPSTREAM_ENABLED")), "false") {
+		return false, "", "", ""
+	}
+	name = common.GetEnvOrDefaultString("PELICAN_UPSTREAM_NAME", pelicanUpstreamName)
+	site = common.GetEnvOrDefaultString("PELICAN_UPSTREAM_SITE", pelicanUpstreamSite)
+	baseURL = strings.TrimRight(common.GetEnvOrDefaultString("PELICAN_UPSTREAM_BASE_URL", pelicanUpstreamBaseURL), "/")
+	return baseURL != "", name, site, baseURL
+}
+
 func GetPelicanUpstream(c *gin.Context) {
-	pelicanUpstream.Lock()
-	defer pelicanUpstream.Unlock()
-	now := time.Now()
-	expired := now.Sub(pelicanUpstream.fetchedAt) >= pelicanUpstreamTTL
-	if !expired {
-		common.ApiSuccess(c, pelicanUpstream.snapshot)
+	enabled, _, _, _ := pelicanUpstreamConfig()
+	if !enabled {
+		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("No data available"))
 		return
 	}
-	// A failed refresh is not repeated before retryAt, so an unreachable source
-	// is not asked again by every visitor. A refresh outlives the visitor's
-	// request: its result is shared by every later caller, and a canceled
-	// browser must not abort it.
-	if now.After(pelicanUpstream.retryAt) {
-		fetched, err := fetchPelicanUpstream(context.Background())
-		if err != nil {
-			common.SysError(common.LogText("failed to refresh pelican upstream checks: %v", err))
-			pelicanUpstream.retryAt = now.Add(pelicanUpstreamRetryDelay)
-		} else {
-			pelicanUpstream.snapshot, pelicanUpstream.fetchedAt = fetched, now
-			expired = false
-		}
-	}
+	now := time.Now()
+	pelicanUpstream.Lock()
+	expired := now.Sub(pelicanUpstream.fetchedAt) >= pelicanUpstreamTTL
+	shouldRefresh := expired && now.After(pelicanUpstream.retryAt)
 	snapshot := pelicanUpstream.snapshot
+	fetchedAt := pelicanUpstream.fetchedAt
+	pelicanUpstream.Unlock()
+
+	if !expired {
+		common.ApiSuccess(c, snapshot)
+		return
+	}
+	// A failed refresh is not repeated before retryAt, and singleflight runs the
+	// upstream HTTP fetch outside the mutex so concurrent gallery requests and
+	// visitors do not stall on a slow upstream.
+	if shouldRefresh {
+		_, _, _ = pelicanUpstream.flight.Do("snapshot", func() (any, error) {
+			checkNow := time.Now()
+			pelicanUpstream.Lock()
+			stillDue := checkNow.Sub(pelicanUpstream.fetchedAt) >= pelicanUpstreamTTL && checkNow.After(pelicanUpstream.retryAt)
+			pelicanUpstream.Unlock()
+			if !stillDue {
+				return nil, nil
+			}
+			fetched, err := fetchPelicanUpstream(context.Background())
+			pelicanUpstream.Lock()
+			defer pelicanUpstream.Unlock()
+			doneNow := time.Now()
+			if err != nil {
+				common.SysError(common.LogText("failed to refresh pelican upstream checks: %v", err))
+				pelicanUpstream.retryAt = doneNow.Add(pelicanUpstreamRetryDelay)
+				return nil, err
+			}
+			pelicanUpstream.snapshot, pelicanUpstream.fetchedAt = fetched, doneNow
+			return nil, nil
+		})
+		pelicanUpstream.Lock()
+		now = time.Now()
+		snapshot = pelicanUpstream.snapshot
+		refreshed := pelicanUpstream.fetchedAt.After(fetchedAt)
+		fetchedAt = pelicanUpstream.fetchedAt
+		expired = !refreshed && now.Sub(fetchedAt) >= pelicanUpstreamTTL
+		pelicanUpstream.Unlock()
+	}
 	if expired {
 		// Keep showing the last good copy, marked as such, until it is too old
 		// to tell visitors anything about the accounts right now.
-		if pelicanUpstream.fetchedAt.Add(pelicanUpstreamMaxAge).Before(now) {
+		if fetchedAt.Add(pelicanUpstreamMaxAge).Before(now) {
 			common.ApiErrorT(c, "Failed to load")
 			return
 		}
@@ -259,8 +297,9 @@ func fetchPelicanUpstream(ctx context.Context) (pelicanUpstreamSnapshot, error) 
 	if slices.ContainsFunc(histories, func(history pelicanUpstreamHistory) bool { return history.Code != 0 }) {
 		return pelicanUpstreamSnapshot{}, errors.New("upstream rejected a history request")
 	}
+	_, sourceName, sourceSite, _ := pelicanUpstreamConfig()
 	snapshot := pelicanUpstreamSnapshot{
-		Source:    pelicanUpstreamSource{Name: pelicanUpstreamName, URL: pelicanUpstreamSite},
+		Source:    pelicanUpstreamSource{Name: sourceName, URL: sourceSite},
 		FetchedAt: time.Now().Unix(),
 		Monitors:  make([]pelicanUpstreamMonitor, 0, len(monitors)),
 	}
@@ -336,6 +375,10 @@ func publishPelicanUpstreamArts(ids []string) {
 }
 
 func GetPelicanUpstreamRecords(c *gin.Context) {
+	if enabled, _, _, _ := pelicanUpstreamConfig(); !enabled {
+		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("No data available"))
+		return
+	}
 	var request struct {
 		Monitor  int    `form:"monitor"`
 		Model    string `form:"model"`
@@ -466,6 +509,10 @@ func fetchPelicanUpstreamRecords(monitor int, model, beforeAt, beforeID string) 
 }
 
 func GetPelicanUpstreamArt(c *gin.Context) {
+	if enabled, _, _, _ := pelicanUpstreamConfig(); !enabled {
+		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("No data available"))
+		return
+	}
 	id := c.Param("id")
 	pelicanUpstreamArts.Lock()
 	seen, published := pelicanUpstreamArts.published[id]
@@ -563,11 +610,17 @@ func getPelicanUpstreamJSON(ctx context.Context, client *http.Client, path strin
 }
 
 func getPelicanUpstream(ctx context.Context, client *http.Client, path, accept string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pelicanUpstreamBaseURL+path, nil)
+	_, _, _, baseURL := pelicanUpstreamConfig()
+	if baseURL == "" {
+		return nil, errors.New("pelican upstream is disabled")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", accept)
-	req.Header.Set("User-Agent", "new-api")
-	return client.Do(req)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; ModelMonitor/1.0)")
+	noRedirects := *client
+	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return noRedirects.Do(req)
 }

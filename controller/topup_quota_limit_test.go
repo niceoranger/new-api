@@ -257,7 +257,7 @@ func setupCnyEpayTopUpTest(t *testing.T) *model.User {
 	require.NoError(t, model.InitDB())
 	db := model.DB
 	model.LOG_DB = db
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.TopUp{}, &model.BillingEvent{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.TopUp{}, &model.BillingEvent{}, &model.LocalBillingHold{}, &model.Log{}))
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB = originalDB, originalLogDB
 		common.SQLitePath, common.RedisEnabled = originalSQLitePath, originalRedisEnabled

@@ -760,6 +760,11 @@ func RefundTopUp(tradeNo string, reason string, operatorId int, callerIp string)
 		if topUp.Status != common.TopUpStatusSuccess {
 			return ErrTopUpNotRefundable
 		}
+		if hasOpenHolds, err := HasOpenBillingHoldsTx(tx, topUp.UserId); err != nil {
+			return err
+		} else if hasOpenHolds {
+			return common.NewMessage("Cannot refund while the user has active in-flight requests")
+		}
 
 		alreadyRefundedMoney, alreadyDeducted, alreadyShortfall, err := sumTopUpRefundsTx(tx, topUp.TradeNo)
 		if err != nil {

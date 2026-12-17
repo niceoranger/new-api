@@ -91,7 +91,10 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				_, message, err := clientConn.ReadMessage()
 				if err != nil {
 					if !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-						errChan <- fmt.Errorf("error reading from client: %v", err)
+						select {
+						case errChan <- fmt.Errorf("error reading from client: %v", err):
+						default:
+						}
 					}
 					close(clientClosed)
 					return
@@ -100,7 +103,10 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				realtimeEvent := &dto.RealtimeEvent{}
 				err = common.Unmarshal(message, realtimeEvent)
 				if err != nil {
-					errChan <- fmt.Errorf("error unmarshalling message: %v", err)
+					select {
+					case errChan <- fmt.Errorf("error unmarshalling message: %v", err):
+					default:
+					}
 					return
 				}
 				if plugins != nil {
@@ -111,7 +117,10 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					if patched != nil {
 						message, realtimeEvent = patched, &dto.RealtimeEvent{}
 						if err = common.Unmarshal(message, realtimeEvent); err != nil {
-							errChan <- fmt.Errorf("error unmarshalling message: %v", err)
+							select {
+							case errChan <- fmt.Errorf("error unmarshalling message: %v", err):
+							default:
+							}
 							return
 						}
 					}
@@ -127,7 +136,10 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 
 				textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
 				if err != nil {
-					errChan <- fmt.Errorf("error counting text token: %v", err)
+					select {
+					case errChan <- fmt.Errorf("error counting text token: %v", err):
+					default:
+					}
 					return
 				}
 				logger.LogInfo(c, common.LogText("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
@@ -140,7 +152,10 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 
 				err = writeTarget(message)
 				if err != nil {
-					errChan <- fmt.Errorf("error writing to target: %v", err)
+					select {
+					case errChan <- fmt.Errorf("error writing to target: %v", err):
+					default:
+					}
 					return
 				}
 
@@ -171,7 +186,10 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				_, message, err := targetConn.ReadMessage()
 				if err != nil {
 					if !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-						errChan <- fmt.Errorf("error reading from target: %v", err)
+						select {
+						case errChan <- fmt.Errorf("error reading from target: %v", err):
+						default:
+						}
 					}
 					close(targetClosed)
 					return
@@ -180,7 +198,10 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				realtimeEvent := &dto.RealtimeEvent{}
 				err = common.Unmarshal(message, realtimeEvent)
 				if err != nil {
-					errChan <- fmt.Errorf("error unmarshalling message: %v", err)
+					select {
+					case errChan <- fmt.Errorf("error unmarshalling message: %v", err):
+					default:
+					}
 					return
 				}
 
@@ -279,7 +300,10 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					}
 					plugins.ServerEvent(realtimeEvent.Type, message, responseUsage, quota)
 				} else if err = writeClient(message); err != nil {
-					errChan <- fmt.Errorf("error writing to client: %v", err)
+					select {
+					case errChan <- fmt.Errorf("error writing to client: %v", err):
+					default:
+					}
 					return
 				}
 

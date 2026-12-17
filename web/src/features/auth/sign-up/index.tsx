@@ -27,8 +27,15 @@ import { SignUpForm } from './components/sign-up-form'
 
 export function SignUp() {
   const { t } = useTranslation()
-  const { redirect } = useSearch({ from: '/(auth)/sign-up' })
+  const { redirect, aff } = useSearch({ from: '/(auth)/sign-up' })
   const { status } = useStatus()
+  const signInSearch =
+    redirect || aff
+      ? {
+          ...(redirect ? { redirect } : {}),
+          ...(aff ? { aff } : {}),
+        }
+      : undefined
 
   return (
     <AuthLayout>
@@ -41,7 +48,7 @@ export function SignUp() {
             {t('Already have an account?')}{' '}
             <Link
               to='/sign-in'
-              search={redirect ? { redirect } : undefined}
+              search={signInSearch}
               className='hover:text-primary font-medium underline underline-offset-4'
             >
               {t('Sign in')}

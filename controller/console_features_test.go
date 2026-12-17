@@ -598,16 +598,17 @@ func TestSecurityBatch2Hardening(t *testing.T) {
 	assert.NoError(t, validateSubscriptionPlanDuration(model.SubscriptionDurationCustom, 3600))
 	assert.NoError(t, validateSubscriptionPlanDuration(model.SubscriptionDurationMonth, 0))
 
-	// 7. Hidden operator mode: legal documents fall back to common.SystemName
-	// when OperatorName is empty and ContactEmail is configured.
+	// 7. Legal documents MUST NOT fall back to common.SystemName when OperatorName
+	// is empty; both OperatorName and ContactEmail are required to publish.
 	prevSystemName := common.SystemName
 	common.SystemName = "Acme Gateway"
 	t.Cleanup(func() { common.SystemName = prevSystemName })
 	legal.OperatorName = ""
 	legal.ContactEmail = "support@acme.example"
 	legal.ICPLicense = ""
-	assert.True(t, system_setting.HasPublishedLegalDocs())
-	assert.Contains(t, system_setting.EffectiveUserAgreement(), "Acme Gateway")
+	assert.False(t, system_setting.HasPublishedLegalDocs())
+	assert.Empty(t, system_setting.EffectiveUserAgreement())
+	assert.Empty(t, system_setting.LegalDocsVersion())
 
 	// 8. AdminCompleteTopUp and AdminRefundTopUp reject PAT authentication.
 	for _, tc := range []struct {
@@ -705,8 +706,17 @@ func TestSecurityBatch2Hardening(t *testing.T) {
 	assert.Zero(t, remTokens)
 	assert.Zero(t, remTwoFA)
 
-	// 10. Register enforces server-side legal_consent_agreed when legal docs are published,
+	// 10. Register enforces server-side legal_consent_agreed and separate
+	// cross_border_consent_agreed when legal docs are published, records docs_version,
 	// and SecurityHeaders emits baseline Content-Security-Policy.
+	legal.OperatorName = "Acme Gateway Co., Ltd."
+	legal.ContactEmail = "support@acme.example"
+	require.True(t, system_setting.HasPublishedLegalDocs())
+	assert.Contains(t, system_setting.EffectivePrivacyPolicy(), "开票信息")
+	assert.Contains(t, system_setting.EffectivePrivacyPolicy(), "向境外提供个人信息")
+	docsVersion := system_setting.LegalDocsVersion()
+	assert.Len(t, docsVersion, 16)
+
 	prevReg, prevPwdReg, prevEmailVerify := common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled
 	common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled = true, true, false
 	t.Cleanup(func() {
@@ -722,9 +732,17 @@ func TestSecurityBatch2Hardening(t *testing.T) {
 	assert.Contains(t, wNoConsent.Body.String(), `"success":false`)
 	assert.Contains(t, wNoConsent.Body.String(), `Please agree to the User Agreement`)
 
+	wNoCrossBorder := httptest.NewRecorder()
+	cNoCrossBorder, _ := gin.CreateTestContext(wNoCrossBorder)
+	cNoCrossBorder.Request = httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(`{"username":"consent_u1b","password":"StrongPass123!","legal_consent_agreed":true}`))
+	cNoCrossBorder.Request.Header.Set("Content-Type", "application/json")
+	Register(cNoCrossBorder)
+	assert.Contains(t, wNoCrossBorder.Body.String(), `"success":false`)
+	assert.Contains(t, wNoCrossBorder.Body.String(), `Please agree to the cross-border data transfer notice`)
+
 	wWithConsent := httptest.NewRecorder()
 	cWithConsent, _ := gin.CreateTestContext(wWithConsent)
-	cWithConsent.Request = httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(`{"username":"consent_u2","password":"StrongPass123!","legal_consent_agreed":true}`))
+	cWithConsent.Request = httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(`{"username":"consent_u2","password":"StrongPass123!","legal_consent_agreed":true,"cross_border_consent_agreed":true}`))
 	cWithConsent.Request.Header.Set("Content-Type", "application/json")
 	Register(cWithConsent)
 	assert.Contains(t, wWithConsent.Body.String(), `"success":true`)

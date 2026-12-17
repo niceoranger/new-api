@@ -655,7 +655,7 @@ func TestCommercialHardeningDatabaseMatrix(t *testing.T) {
 	}
 
 	models := []any{
-		&User{}, &DeletedIdentityHash{}, &TopUp{}, &TopUpRefund{}, &InvoiceRequest{}, &BillingEvent{},
+		&User{}, &DeletedIdentityHash{}, &TopUp{}, &TopUpRefund{}, &InvoiceRequest{}, &BillingEvent{}, &LocalBillingHold{}, &DataNodeReservation{},
 		&SubscriptionPlan{}, &SubscriptionOrder{}, &UserSubscription{},
 		&SupportTicket{}, &SupportTicketMessage{}, &Checkin{}, &Midjourney{},
 		&Channel{}, &Ability{}, &TwoFA{}, &CustomOAuthProvider{},
@@ -964,6 +964,78 @@ func TestCommercialHardeningDatabaseMatrix(t *testing.T) {
 			loadedCh, err = GetChannelById(ch.Id, true)
 			require.NoError(t, err)
 			assert.Equal(t, "sk-matrix-rotated", loadedCh.Key)
+
+			// 4. Open billing hold guard, backfill migration, plaintext channel key migration, and soft-deleted user sweeper/invoice.
+			t.Run("open_holds_and_migrations", func(t *testing.T) {
+				holdUser := &User{
+					Username:    "hold_u_" + common.GetRandomString(6),
+					AffCode:     "hld_" + common.GetRandomString(6),
+					Status:      common.UserStatusEnabled,
+					Group:       "default",
+					Quota:       1000,
+					AuthVersion: 1,
+				}
+				require.NoError(t, db.Create(holdUser).Error)
+				holdNow := time.Now().Unix()
+				holdSID := "hld-sid-" + common.GetRandomString(6)
+				require.NoError(t, CreateUserSession(&UserSession{
+					SID: holdSID, UserID: holdUser.Id, Version: 1, UserAuthVersion: 1,
+					Status: UserSessionStatusActive, RefreshHash: "hld-hash-" + holdSID,
+					LoginMethod: "password", LastActiveAt: holdNow, ExpiresAt: holdNow + 3600,
+				}))
+				holdToken := &Token{UserId: holdUser.Id, Key: "hld-tok-" + common.GetRandomString(6), Status: common.TokenStatusEnabled, RemainQuota: 1000, ExpiredTime: -1}
+				require.NoError(t, db.Create(holdToken).Error)
+				holdTrade := "HOLD-" + common.GetRandomString(8)
+				require.NoError(t, db.Create(&TopUp{
+					UserId: holdUser.Id, TradeNo: holdTrade, Amount: 1, Money: 10, Currency: "CNY",
+					PaymentMethod: PaymentMethodAlipayDirect, PaymentProvider: PaymentProviderAlipay,
+					CreateTime: holdNow, Status: common.TopUpStatusSuccess,
+				}).Error)
+
+				lb := LocalBilling{ID: "hold-req-" + common.GetRandomString(6), UserID: holdUser.Id, TokenID: holdToken.Id}
+				_, err := lb.Reserve(200, true, false, 0)
+				require.NoError(t, err)
+				_, _, _, err = RefundTopUp(holdTrade, "blocked", 1, "")
+				require.ErrorContains(t, err, "Cannot refund while the user has active in-flight requests")
+				_, err = DeleteUserForSession(AuthSessionIdentity{
+					UserID: holdUser.Id, SessionID: holdSID, UserAuthVersion: 1, SessionVersion: 1,
+				})
+				require.ErrorIs(t, err, ErrAccountHasPendingFinancialRecords)
+
+				// Simulate upgrading from a schema without local_billing_holds by deleting the row and running the backfill.
+				require.NoError(t, db.Where("request_id = ?", lb.ID).Delete(&LocalBillingHold{}).Error)
+				require.NoError(t, migrateOpenLocalBillingHolds(false))
+				require.NoError(t, migrateOpenLocalBillingHolds(false))
+				var backfilled LocalBillingHold
+				require.NoError(t, db.Where("request_id = ?", lb.ID).First(&backfilled).Error)
+				assert.EqualValues(t, 200, backfilled.HeldQuota)
+
+				// Soft-deleted user's expired hold still releases cleanly via Unscoped.
+				require.NoError(t, db.Delete(holdUser).Error)
+				var sweeper LocalBillingSweeper
+				released, err := sweeper.Sweep(time.Now().Unix()+7200, 3600, 100)
+				require.NoError(t, err)
+				assert.Equal(t, 1, released)
+				var restored User
+				require.NoError(t, db.Unscoped().First(&restored, holdUser.Id).Error)
+				assert.Equal(t, 1000, restored.Quota)
+
+				// Soft-deleted user's username resolves in populateUsernamesForIds and invoice status update succeeds.
+				names := populateUsernamesForIds([]int{holdUser.Id})
+				assert.Equal(t, holdUser.Username, names[holdUser.Id])
+
+				// Raw plaintext channel key is encrypted idempotently by migratePlaintextChannelKeys.
+				require.NoError(t, db.Table("channels").Create(map[string]any{
+					"type": constant.ChannelTypeOpenAI, "name": "raw-plain-" + common.GetRandomString(4),
+					"key": "sk-legacy-plaintext", "status": common.ChannelStatusEnabled,
+					"models": "gpt-4o", "group": "default", "created_time": time.Now().Unix(),
+				}).Error)
+				require.NoError(t, migratePlaintextChannelKeys())
+				require.NoError(t, migratePlaintextChannelKeys())
+				var rawKey string
+				require.NoError(t, db.Table("channels").Select(commonKeyCol).Where("name LIKE 'raw-plain-%'").Order("id DESC").Limit(1).Scan(&rawKey).Error)
+				assert.True(t, strings.HasPrefix(rawKey, "enc:v1:"), "expected encrypted key, got %q", rawKey)
+			})
 		})
 	}
 }

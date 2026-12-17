@@ -29,7 +29,7 @@ import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { getUserModels } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
-import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
+import { statusQueryOptions } from '@/lib/status-query'
 import { resolveApiAddresses, type ApiAddresses } from '@/lib/url'
 
 const APP_CONFIGS = {
@@ -130,9 +130,7 @@ export function CCSwitchDialog(props: Props) {
       toast.warning(t('Please select a primary model'))
       return
     }
-    const status =
-      queryClient.getQueryData(statusQueryOptions.queryKey) ??
-      readCachedStatus()
+    const status = queryClient.getQueryData(statusQueryOptions.queryKey)
     const addresses = resolveApiAddresses(status)
     if (!addresses.canExport) {
       toast.error(t('URL must be a valid http(s) address'))

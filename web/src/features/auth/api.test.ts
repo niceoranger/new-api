@@ -23,7 +23,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { api, type RefreshOutcome } from '@/lib/api'
 import type { AuthBundle } from '@/stores/auth-store'
 
-import { executeLogout } from './api'
+import { createOAuthFlow, executeLogout } from './api'
 import { useOAuthLogin } from './hooks/use-oauth-login'
 import { consumeOAuthLoginRedirect } from './lib/oauth-callback-mode'
 
@@ -85,6 +85,27 @@ test.each([true, false])(
     }
   }
 )
+
+test('forwards legal and cross-border consent flags when starting OAuth login', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: 'oauth-state-1' } })
+  const state = await createOAuthFlow('github', 'login', undefined, undefined, {
+    legalConsentAgreed: true,
+    crossBorderConsentAgreed: true,
+  })
+  expect(state).toBe('oauth-state-1')
+  expect(post).toHaveBeenCalledWith(
+    '/api/oauth/state',
+    expect.objectContaining({
+      provider: 'github',
+      intent: 'login',
+      legal_consent_agreed: true,
+      cross_border_consent_agreed: true,
+    }),
+    expect.anything()
+  )
+})
 
 const bundle: AuthBundle = {
   access_token: 'access-token',

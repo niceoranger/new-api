@@ -169,6 +169,15 @@ func (n *NodeRuntime) FlushOnce(ctx context.Context) (FlushResult, error) {
 	return n.Runtime.FlushOnce(ctx)
 }
 
+// Drain repeatedly flushes pending outbox events (including initial-grace
+// settlements) until no more progress is made or ctx expires.
+func (n *NodeRuntime) Drain(ctx context.Context) (FlushResult, error) {
+	if n == nil || n.Runtime == nil {
+		return FlushResult{}, nil
+	}
+	return n.Runtime.Drain(ctx)
+}
+
 // Start launches the background loops and tracks them so Wait can guarantee
 // clean shutdown before Close releases SQLite handles.
 func (n *NodeRuntime) Start(ctx context.Context) {

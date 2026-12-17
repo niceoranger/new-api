@@ -40,7 +40,11 @@ func WssHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.
 		unregister := wsmanager.Register(info.ChannelId, wsmanager.KindRealtime, func(reason string) {
 			closeOnce.Do(func() {
 				deadline := time.Now().Add(time.Second)
-				closeMessage := websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason)
+				closeCode := websocket.ClosePolicyViolation
+				if reason == "server shutting down" {
+					closeCode = websocket.CloseGoingAway
+				}
+				closeMessage := websocket.FormatCloseMessage(closeCode, reason)
 				_ = info.ClientWs.WriteControl(websocket.CloseMessage, closeMessage, deadline)
 				_ = info.TargetWs.WriteControl(websocket.CloseMessage, closeMessage, deadline)
 				_ = info.ClientWs.Close()

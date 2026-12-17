@@ -108,7 +108,7 @@ func (a *taskAdjustment) post(tx *gorm.DB) error {
 	}
 	a.applied = true
 	var user User
-	if err := lockForUpdate(tx).Select("id", "username", "quota", "used_quota").First(&user, task.UserId).Error; err != nil {
+	if err := lockForUpdate(tx).Unscoped().Select("id", "username", "quota", "used_quota").First(&user, task.UserId).Error; err != nil {
 		return err
 	}
 	target := int64(actual)
@@ -173,7 +173,7 @@ func (a *taskAdjustment) post(tx *gorm.DB) error {
 	if event.DeltaQuota > 0 || pd.BillingSource != "subscription" {
 		updates["quota"] = event.UserBalanceAfter
 	}
-	if err := tx.Model(&user).UpdateColumns(updates).Error; err != nil {
+	if err := tx.Unscoped().Model(&user).UpdateColumns(updates).Error; err != nil {
 		return err
 	}
 	if err := recordDataNodeChannelUsage(tx, task.ChannelId, delta); err != nil {

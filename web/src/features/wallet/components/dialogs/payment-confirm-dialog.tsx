@@ -32,6 +32,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatLocalCurrencyAmount } from '@/lib/currency'
+import { readCachedStatus } from '@/lib/status-query'
 
 import { DEFAULT_DISCOUNT_RATE } from '../../constants'
 import { formatPayMoney, getPaymentIcon } from '../../lib'
@@ -70,6 +71,7 @@ export function PaymentConfirmDialog({
   const hasDiscount = discountRate > 0 && discountRate < 1 && paymentAmount > 0
   const originalAmount = hasDiscount ? paymentAmount / discountRate : 0
   const discountAmount = hasDiscount ? originalAmount - paymentAmount : 0
+  const showRefundPolicy = Boolean(readCachedStatus()?.refund_policy_enabled)
   // The charge is shown the same way as on the confirm button and the QR code
   const formatMoney = (amount: number) =>
     formatPayMoney(amount, paymentMethod?.type, locale)
@@ -149,6 +151,20 @@ export function PaymentConfirmDialog({
               </div>
             </div>
           </div>
+          {showRefundPolicy && (
+            <p className='text-muted-foreground text-xs'>
+              {t('By proceeding, you agree to the')}{' '}
+              <a
+                href='/refund-policy'
+                target='_blank'
+                rel='noopener noreferrer'
+                className='text-primary hover:underline'
+              >
+                {t('Refund Policy')}
+              </a>
+              .
+            </p>
+          )}
         </div>
 
         <AlertDialogFooter className='grid grid-cols-2 gap-2 sm:flex'>

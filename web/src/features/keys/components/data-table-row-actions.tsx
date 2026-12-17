@@ -47,7 +47,7 @@ import {
 import { encodeChannelConnectionInfo } from '@/lib/channel-connection-info'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import { handleServerError } from '@/lib/handle-server-error'
-import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
+import { statusQueryOptions } from '@/lib/status-query'
 import { resolveApiAddresses } from '@/lib/url'
 
 import { updateApiKeyStatus } from '../api'
@@ -78,9 +78,7 @@ export function DataTableRowActions<TData>({
   const isRealKeyLoading = Boolean(loadingKeys[apiKey.id])
 
   const getExportAddress = (): string | null => {
-    const status =
-      queryClient.getQueryData(statusQueryOptions.queryKey) ??
-      readCachedStatus()
+    const status = queryClient.getQueryData(statusQueryOptions.queryKey)
     const addresses = resolveApiAddresses(status)
     if (addresses.canExport) {
       return addresses.publicApiBaseUrl || addresses.siteUrl

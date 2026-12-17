@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -82,6 +83,15 @@ func WeChatAuth(c *gin.Context) {
 		}
 	} else {
 		if common.RegisterEnabled {
+			legalDocsPublished := system_setting.HasPublishedLegalDocs()
+			if legalDocsPublished && c.Query("legal_consent_agreed") != "true" {
+				common.ApiErrorT(c, "Please agree to the User Agreement, Privacy Policy, and Refund Policy")
+				return
+			}
+			if legalDocsPublished && c.Query("cross_border_consent_agreed") != "true" {
+				common.ApiErrorT(c, "Please agree to the cross-border data transfer notice")
+				return
+			}
 			user.Username = "wechat_" + strconv.Itoa(model.GetMaxUserId()+1)
 			user.DisplayName = "WeChat User"
 			user.Role = common.RoleCommonUser
@@ -90,6 +100,9 @@ func WeChatAuth(c *gin.Context) {
 			if err := user.Insert(0); err != nil {
 				common.ApiError(c, err)
 				return
+			}
+			if legalDocsPublished {
+				recordLegalConsentAudit(c, user.Id, "wechat")
 			}
 		} else {
 			common.ApiErrorT(c, "New user registration has been disabled by administrator")

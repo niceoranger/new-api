@@ -255,7 +255,12 @@ func ValidateDirectPayOption(key, value string) error {
 		if _, err := alipay.GetRootCertSN([]byte(value)); err != nil {
 			return common.NewMessage("The Alipay root certificate is invalid")
 		}
-	case AlipayNotifyURLOptionKey, AlipayReturnURLOptionKey:
+	case AlipayNotifyURLOptionKey:
+		if value != "" && !strings.HasPrefix(strings.ToLower(value), "https://") {
+			return common.NewMessage("The Alipay notify URL must use https://")
+		}
+		return validateDirectPayHTTPURL(value)
+	case AlipayReturnURLOptionKey:
 		return validateDirectPayHTTPURL(value)
 	case WechatPayNotifyURLOptionKey:
 		// WeChat Pay APIv3 only delivers notifications over HTTPS.

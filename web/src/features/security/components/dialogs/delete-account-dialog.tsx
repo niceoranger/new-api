@@ -97,7 +97,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
         onOpenChange={handleOpenChange}
         title={t('Delete Account')}
         desc={t(
-          'This action cannot be undone. This will permanently delete your account and remove all your data from our servers.'
+          'This action cannot be undone. Your account and profile data will be permanently deleted, while transaction, invoice, and audit records required by law will be retained.'
         )}
         confirmText={security.pending ? t('Deleting...') : t('Delete Account')}
         destructive

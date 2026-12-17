@@ -528,9 +528,10 @@ func GetDirectPayOrderStatus(c *gin.Context) {
 	}
 
 	common.ApiSuccess(c, gin.H{
-		"trade_no":      topUp.TradeNo,
-		"status":        status,
-		"remote_status": remoteStatus,
+		"trade_no":       topUp.TradeNo,
+		"status":         status,
+		"remote_status":  remoteStatus,
+		"payment_method": topUp.PaymentMethod,
 	})
 }
 
@@ -667,6 +668,19 @@ func directPayStoredStatus(topUp *model.TopUp) string {
 // applyGatewayRefundNotification applies a refund reported by any gateway and
 // notifies the order owner. cumulative marks a report that carries the total
 // refunded amount so far. It reports false when the gateway should retry.
+func alertRefundShortfall(source, tradeNo string, userId, deducted, shortfall int) {
+	if shortfall <= 0 {
+		return
+	}
+	common.SysError(common.LogText("Refund shortfall source=%s trade_no=%s user_id=%d deducted=%d shortfall=%d", source, tradeNo, userId, deducted, shortfall))
+	service.NotifyInvoiceAdmins(func(_ string) (string, string) {
+		return "Action required: refund exceeded available wallet balance", fmt.Sprintf(
+			"Refund (%s) on order %s for user %d deducted %s with an uncollected shortfall of %s. Review account balance and active holds.",
+			html.EscapeString(source), html.EscapeString(tradeNo), userId, logger.FormatQuota(deducted), logger.FormatQuota(shortfall),
+		)
+	})
+}
+
 func applyGatewayRefundNotification(ctx context.Context, provider, tradeNo, refundNo string, refundMoney decimal.Decimal, cumulative bool, reason string) bool {
 	if !refundMoney.IsPositive() {
 		return true
@@ -695,6 +709,7 @@ func applyGatewayRefundNotification(ctx context.Context, provider, tradeNo, refu
 	if result.Applied && result.UserId > 0 {
 		notifyTopUpRefunded(ctx, result.UserId, result.Deducted, result.Shortfall, reason)
 		alertUncoveredInvoicesAfterRefund(result.UserId, tradeNo, result.Currency)
+		alertRefundShortfall(provider, tradeNo, result.UserId, result.Deducted, result.Shortfall)
 	} else if result.AlreadyRefunded {
 		logger.LogInfo(ctx, common.LogText("Gateway duplicate refund notification ignored provider=%s trade_no=%s refund_no=%s", provider, tradeNo, refundNo))
 	}

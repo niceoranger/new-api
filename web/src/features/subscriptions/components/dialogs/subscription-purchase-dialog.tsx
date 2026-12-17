@@ -36,6 +36,7 @@ import type { DirectPayOrder } from '@/features/wallet/types'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { readCachedStatus } from '@/lib/status-query'
 
 import {
   paySubscriptionStripe,
@@ -485,6 +486,20 @@ export function SubscriptionPurchaseDialog(props: Props) {
                     {t('Pay')}
                   </Button>
                 </div>
+              )}
+              {Boolean(readCachedStatus()?.refund_policy_enabled) && (
+                <p className='text-muted-foreground text-xs'>
+                  {t('By proceeding, you agree to the')}{' '}
+                  <a
+                    href='/refund-policy'
+                    target='_blank'
+                    rel='noopener noreferrer'
+                    className='text-primary hover:underline'
+                  >
+                    {t('Refund Policy')}
+                  </a>
+                  .
+                </p>
               )}
             </div>
           )}

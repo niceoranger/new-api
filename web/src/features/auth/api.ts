@@ -39,6 +39,7 @@ import type {
   Login2FAResponse,
   TwoFAPayload,
   RegisterPayload,
+  LegalConsentFlags,
   ApiResponse,
 } from './types'
 
@@ -175,7 +176,8 @@ export async function createOAuthAuthorization(
   intent: 'login' | 'bind' | 'verify',
   operation?: VerificationOperation,
   signal?: AbortSignal,
-  proofToken?: string
+  proofToken?: string,
+  consent?: LegalConsentFlags
 ): Promise<{ state: string; authorizationUrl?: string }> {
   const aff = intent === 'login' ? getAffiliateCode() : ''
   const res = await api.post(
@@ -186,6 +188,12 @@ export async function createOAuthAuthorization(
       aff: aff || undefined,
       scope: operation?.scope,
       ...(operation?.context ? { context: operation.context } : {}),
+      ...(intent === 'login' && consent?.legalConsentAgreed
+        ? { legal_consent_agreed: true }
+        : {}),
+      ...(intent === 'login' && consent?.crossBorderConsentAgreed
+        ? { cross_border_consent_agreed: true }
+        : {}),
     },
     {
       skipAuthRefresh: intent === 'login',
@@ -217,15 +225,35 @@ export async function createOAuthFlow(
   provider: string,
   intent: 'login' | 'bind' | 'verify',
   operation?: VerificationOperation,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  consent?: LegalConsentFlags
 ): Promise<string> {
-  return (await createOAuthAuthorization(provider, intent, operation, signal))
-    .state
+  return (
+    await createOAuthAuthorization(
+      provider,
+      intent,
+      operation,
+      signal,
+      undefined,
+      consent
+    )
+  ).state
 }
 
 // WeChat login by authorization code
-export async function wechatLoginByCode(code: string): Promise<ApiResponse> {
-  const res = await api.get('/api/oauth/wechat', { params: { code } })
+export async function wechatLoginByCode(
+  code: string,
+  consent?: LegalConsentFlags
+): Promise<ApiResponse> {
+  const res = await api.get('/api/oauth/wechat', {
+    params: {
+      code,
+      ...(consent?.legalConsentAgreed ? { legal_consent_agreed: 'true' } : {}),
+      ...(consent?.crossBorderConsentAgreed
+        ? { cross_border_consent_agreed: 'true' }
+        : {}),
+    },
+  })
   return res.data
 }
 

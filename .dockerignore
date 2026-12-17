@@ -16,6 +16,9 @@
 logs
 data
 upload
+backups
+*.dump
+*.enc
 .zcode
 .omc
 .agents

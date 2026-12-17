@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/nodebilling"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -560,4 +561,61 @@ func TestReserveAllowsUnlimitedTokenAndRejectsNodeScopeLeak(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, "request IDs are scoped per node")
 	userQuota, _, _, _, _ = f.balances()
 	assert.Equal(t, int64(400), userQuota)
+}
+
+func TestControlEnforcesChannelScopeAndDeduplicatesErrorLogs(t *testing.T) {
+	f := newControlFixture(t)
+	scoped, err := NewHandler(
+		map[string][]byte{f.nodeID: f.secret},
+		map[string]NodeScope{f.nodeID: {UserIDs: []int{f.user.Id}, ChannelIDs: []int{f.channel.Id}}},
+	)
+	require.NoError(t, err)
+	scoped.now = func() time.Time { return f.now }
+	f.handler = scoped
+
+	prevErrorLog := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() { constant.ErrorLogEnabled = prevErrorLog })
+
+	// Settle with an out-of-scope channel (either top-level or inside Log) is rejected.
+	status, resp := f.send(settlePath, nodebilling.SettleRequest{RequestID: "req-scope-1", ActualQuota: 10, ChannelID: f.channel.Id + 99})
+	assert.Equal(t, http.StatusForbidden, status)
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, "channel_out_of_scope", resp.Error.Code)
+
+	status, resp = f.send(settlePath, nodebilling.SettleRequest{
+		RequestID: "req-scope-2", ActualQuota: 10,
+		Log: &nodebilling.ConsumeLog{ChannelId: f.channel.Id + 99, CreatedAt: f.now.Unix(), ModelName: "gpt-4o", Group: "default"},
+	})
+	assert.Equal(t, http.StatusForbidden, status)
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, "channel_out_of_scope", resp.Error.Code)
+
+	// ErrorLog rejects UserID == 0 and out-of-scope channels for scoped nodes.
+	status, resp = f.send(nodebilling.ErrorLogPath, nodebilling.ErrorLogRequest{
+		UserID: 0, ChannelID: f.channel.Id, ModelName: "gpt-4o", Content: "fail", RequestID: "err-0", CreatedAt: f.now.Unix(),
+	})
+	assert.Equal(t, http.StatusForbidden, status)
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, nodebilling.CodeAccountUnavailable, resp.Error.Code)
+
+	status, resp = f.send(nodebilling.ErrorLogPath, nodebilling.ErrorLogRequest{
+		UserID: f.user.Id, ChannelID: f.channel.Id + 99, ModelName: "gpt-4o", Content: "fail", RequestID: "err-ch", CreatedAt: f.now.Unix(),
+	})
+	assert.Equal(t, http.StatusForbidden, status)
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, "channel_out_of_scope", resp.Error.Code)
+
+	// Replaying an identical signed ErrorLog request returns 200 but writes only one log row.
+	errReq := nodebilling.ErrorLogRequest{
+		UserID: f.user.Id, TokenID: f.token.Id, ChannelID: f.channel.Id,
+		ModelName: "gpt-4o", Content: "upstream 500", RequestID: "err-dup", CreatedAt: f.now.Unix(),
+	}
+	status, _ = f.send(nodebilling.ErrorLogPath, errReq)
+	require.Equal(t, http.StatusOK, status)
+	status, _ = f.send(nodebilling.ErrorLogPath, errReq)
+	require.Equal(t, http.StatusOK, status)
+	var count int64
+	require.NoError(t, f.db.Model(&model.Log{}).Where("request_id = ?", "err-dup").Count(&count).Error)
+	assert.Equal(t, int64(1), count)
 }

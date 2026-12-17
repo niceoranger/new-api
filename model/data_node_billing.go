@@ -46,7 +46,7 @@ func (e *DataNodeQuotaInsufficient) Is(target error) bool {
 // DataNodeReservation is the control plane's authoritative hold for one
 // request executed by an overseas data node.
 type DataNodeReservation struct {
-	Id            int    `json:"id" gorm:"primaryKey"`
+	Id            int    `json:"id" gorm:"primaryKey;index:idx_data_node_status_created_id,priority:3"`
 	NodeID        string `json:"node_id" gorm:"type:varchar(64);not null;uniqueIndex:uniq_data_node_reserve_req,priority:1"`
 	RequestID     string `json:"request_id" gorm:"type:varchar(64);not null;uniqueIndex:uniq_data_node_reserve_req,priority:2"`
 	UserID        int    `json:"user_id" gorm:"not null;index;index:idx_data_node_user_status,priority:1;index:idx_data_node_user_created,priority:1"`
@@ -56,9 +56,9 @@ type DataNodeReservation struct {
 	PriceVersion  string `json:"price_version" gorm:"type:varchar(128);not null"`
 	ReservedQuota int64  `json:"reserved_quota" gorm:"type:bigint;not null"`
 	ActualQuota   *int64 `json:"actual_quota,omitempty" gorm:"type:bigint"`
-	Status        string `json:"status" gorm:"type:varchar(16);not null;index;index:idx_data_node_user_status,priority:2"`
+	Status        string `json:"status" gorm:"type:varchar(16);not null;index;index:idx_data_node_user_status,priority:2;index:idx_data_node_status_created_id,priority:1"`
 	ReleaseReason string `json:"release_reason,omitempty" gorm:"type:varchar(128);not null;default:''"`
-	CreatedAt     int64  `json:"created_at" gorm:"type:bigint;not null;index:idx_data_node_user_created,priority:2"`
+	CreatedAt     int64  `json:"created_at" gorm:"type:bigint;not null;index:idx_data_node_user_created,priority:2;index:idx_data_node_status_created_id,priority:2"`
 	UpdatedAt     int64  `json:"updated_at" gorm:"type:bigint;not null"`
 	SettledAt     int64  `json:"settled_at,omitempty" gorm:"type:bigint;not null;default:0"`
 	ReleasedAt    int64  `json:"released_at,omitempty" gorm:"type:bigint;not null;default:0"`
@@ -872,9 +872,17 @@ func RecordDataNodeConsumeLog(reservation *DataNodeReservation, log *nodebilling
 		return err
 	}
 	if inserted && common.DataExportEnabled {
+		var cacheMetrics struct {
+			CacheTokens      int64 `json:"cache_tokens"`
+			CacheWriteTokens int64 `json:"cache_write_tokens"`
+		}
+		if log.Other != "" {
+			_ = common.UnmarshalJsonStr(log.Other, &cacheMetrics)
+		}
 		LogQuotaData(QuotaDataLogParams{
 			UserID: reservation.UserID, Username: log.Username, ModelName: log.ModelName,
 			Quota: quota, CreatedAt: log.CreatedAt, TokenUsed: log.PromptTokens + log.CompletionTokens,
+			CacheReadTokens: cacheMetrics.CacheTokens, CacheCreationTokens: cacheMetrics.CacheWriteTokens,
 			UseGroup: log.Group, TokenID: reservation.TokenID, ChannelID: log.ChannelId, NodeName: reservation.NodeID,
 		})
 	}

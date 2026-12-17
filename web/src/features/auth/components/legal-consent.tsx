@@ -29,15 +29,20 @@ interface LegalConsentProps {
   status: SystemStatus | null
   checked: boolean
   onCheckedChange: (nextValue: boolean) => void
+  crossBorderChecked?: boolean
+  onCrossBorderCheckedChange?: (nextValue: boolean) => void
   className?: string
 }
 
-export function LegalConsent({
-  status,
-  checked,
-  onCheckedChange,
-  className,
-}: LegalConsentProps) {
+export function LegalConsent(props: LegalConsentProps) {
+  const {
+    status,
+    checked,
+    onCheckedChange,
+    crossBorderChecked = false,
+    onCrossBorderCheckedChange,
+    className,
+  } = props
   const { t } = useTranslation()
   const links: Array<{ label: string; href: string }> = []
   if (status?.user_agreement_enabled) {
@@ -58,48 +63,71 @@ export function LegalConsent({
     onCheckedChange(value === true)
   }
 
+  const handleCrossBorderChange = (value: boolean) => {
+    onCrossBorderCheckedChange?.(value === true)
+  }
+
+  const showCrossBorder = typeof onCrossBorderCheckedChange === 'function'
+
   return (
-    <div
-      className={cn(
-        'border-border/60 bg-muted/40 flex items-start gap-3 rounded-md border p-3',
-        className
-      )}
-    >
-      <Checkbox
-        id='legal-consent'
-        checked={checked}
-        onCheckedChange={handleChange}
-        className='mt-0.5'
-      />
-      <Label
-        htmlFor='legal-consent'
-        className='text-muted-foreground items-start gap-1 text-left text-xs leading-5 font-normal'
-      >
-        <span>
-          {t('I have read and agree to the')}{' '}
-          {links.map((item, index) => {
-            let separator = ''
-            if (index > 0) {
-              separator =
-                index === links.length - 1 ? ` ${t('and')} ` : ', '
-            }
-            return (
-              <Fragment key={item.href}>
-                {separator}
-                <a
-                  href={item.href}
-                  target='_blank'
-                  rel='noopener noreferrer'
-                  className='text-primary hover:underline'
-                >
-                  {t(item.label)}
-                </a>
-              </Fragment>
-            )
-          })}
-          .
-        </span>
-      </Label>
+    <div className={cn('space-y-2', className)}>
+      <div className='border-border/60 bg-muted/40 flex items-start gap-3 rounded-md border p-3'>
+        <Checkbox
+          id='legal-consent'
+          checked={checked}
+          onCheckedChange={handleChange}
+          className='mt-0.5'
+        />
+        <Label
+          htmlFor='legal-consent'
+          className='text-muted-foreground items-start gap-1 text-left text-xs leading-5 font-normal'
+        >
+          <span>
+            {t('I have read and agree to the')}{' '}
+            {links.map((item, index) => {
+              let separator = ''
+              if (index > 0) {
+                separator =
+                  index === links.length - 1 ? ` ${t('and')} ` : ', '
+              }
+              return (
+                <Fragment key={item.href}>
+                  {separator}
+                  <a
+                    href={item.href}
+                    target='_blank'
+                    rel='noopener noreferrer'
+                    className='text-primary hover:underline'
+                  >
+                    {t(item.label)}
+                  </a>
+                </Fragment>
+              )
+            })}
+            .
+          </span>
+        </Label>
+      </div>
+      {showCrossBorder ? (
+        <div className='border-border/60 bg-muted/40 flex items-start gap-3 rounded-md border p-3'>
+          <Checkbox
+            id='cross-border-consent'
+            checked={crossBorderChecked}
+            onCheckedChange={handleCrossBorderChange}
+            className='mt-0.5'
+          />
+          <Label
+            htmlFor='cross-border-consent'
+            className='text-muted-foreground items-start gap-1 text-left text-xs leading-5 font-normal'
+          >
+            <span>
+              {t(
+                'I separately consent to the necessary cross-border transfer of my API request content to overseas upstream AI model providers as described in the Privacy Policy.'
+              )}
+            </span>
+          </Label>
+        </div>
+      ) : null}
     </div>
   )
 }

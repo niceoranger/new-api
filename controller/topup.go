@@ -873,6 +873,7 @@ func AdminRefundTopUp(c *gin.Context) {
 	if user, err := model.GetUserById(userId, false); err == nil && user != nil {
 		notifyTopUpRefunded(c.Request.Context(), user.Id, deducted, shortfall, req.Reason)
 	}
+	alertRefundShortfall("admin", req.TradeNo, userId, deducted, shortfall)
 
 	common.ApiSuccess(c, gin.H{
 		"deducted_quota":  deducted,

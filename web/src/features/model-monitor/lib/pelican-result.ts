@@ -95,13 +95,26 @@ export function checkStatus(
 // generated, and whether it still equals the checksum recorded for the model.
 // The tones follow the upstream's own page, and a value it has not decided is
 // shown as undecided rather than as healthy or changed.
+const UPSTREAM_QUOTA_ERROR_RE =
+  /quota|insufficient|balance|credit|402|额度|余额/i
+
+export function upstreamFailureLabel(
+  error: string | undefined,
+  t: TFunction
+): string {
+  if (error && UPSTREAM_QUOTA_ERROR_RE.test(error)) {
+    return t('Insufficient quota, generation failed.')
+  }
+  return t('Generation failed.')
+}
+
 export function upstreamStatus(
   check: UpstreamCheck,
   t: TFunction
 ): CheckStatus {
   if (check.generation_status === 'failed') {
     return {
-      label: t('Insufficient quota, generation failed.'),
+      label: upstreamFailureLabel(check.error, t),
       variant: 'danger',
     }
   }

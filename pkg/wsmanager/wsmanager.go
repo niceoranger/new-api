@@ -34,9 +34,12 @@ type closeEvent struct {
 }
 
 var (
-	mu       sync.Mutex
-	nextID   uint64
-	registry = map[int]map[uint64]*entry{}
+	mu          sync.Mutex
+	nextID      uint64
+	registry    = map[int]map[uint64]*entry{}
+	draining    bool
+	activeCount int
+	drained     chan struct{}
 
 	originOnce sync.Once
 	originID   string
@@ -44,14 +47,14 @@ var (
 	subscriberOnce sync.Once
 )
 
-func Register(channelID int, kind string, close func(reason string)) func() {
-	if channelID <= 0 || close == nil {
+func Register(channelID int, kind string, onClose func(reason string)) func() {
+	if channelID <= 0 || onClose == nil {
 		return func() {}
 	}
 	var closeOnce sync.Once
 	safeClose := func(reason string) {
 		closeOnce.Do(func() {
-			close(reason)
+			onClose(reason)
 		})
 	}
 	id := atomic.AddUint64(&nextID, 1)
@@ -63,25 +66,34 @@ func Register(channelID int, kind string, close func(reason string)) func() {
 	}
 
 	mu.Lock()
+	if draining {
+		mu.Unlock()
+		safeClose("server shutting down")
+		return func() {}
+	}
 	if registry[channelID] == nil {
 		registry[channelID] = map[uint64]*entry{}
 	}
 	registry[channelID][id] = e
+	activeCount++
 	mu.Unlock()
 
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			mu.Lock()
-			defer mu.Unlock()
-			entries := registry[channelID]
-			if entries == nil {
-				return
+			if entries := registry[channelID]; entries != nil {
+				delete(entries, id)
+				if len(entries) == 0 {
+					delete(registry, channelID)
+				}
 			}
-			delete(entries, id)
-			if len(entries) == 0 {
-				delete(registry, channelID)
+			activeCount--
+			if draining && activeCount == 0 && drained != nil {
+				close(drained)
+				drained = nil
 			}
+			mu.Unlock()
 		})
 	}
 }
@@ -100,6 +112,45 @@ func CloseChannels(channelIDs []int, reason string) int {
 		common.SysLog(common.LogText("closed %d active websocket connection(s), channels=%v, kinds=%v, reason=%s", len(entries), entryChannelIDs(entries), entryKindCounts(entries), reason))
 	}
 	return len(entries)
+}
+
+// CloseAllAndWait enters draining mode, closes every active registered
+// WebSocket connection, and waits until all unregister callbacks complete
+// (after final billing settlement) or ctx expires.
+func CloseAllAndWait(ctx context.Context, reason string) (int, error) {
+	reason = normalizeReason(reason)
+	mu.Lock()
+	draining = true
+	var entries []*entry
+	for channelID, byID := range registry {
+		for _, e := range byID {
+			entries = append(entries, e)
+		}
+		delete(registry, channelID)
+	}
+	var waitCh chan struct{}
+	if activeCount > 0 {
+		if drained == nil {
+			drained = make(chan struct{})
+		}
+		waitCh = drained
+	}
+	mu.Unlock()
+	for _, e := range entries {
+		e.close(reason)
+	}
+	if len(entries) > 0 {
+		common.SysLog(common.LogText("closed %d active websocket connection(s), channels=%v, kinds=%v, reason=%s", len(entries), entryChannelIDs(entries), entryKindCounts(entries), reason))
+	}
+	if waitCh == nil {
+		return len(entries), nil
+	}
+	select {
+	case <-waitCh:
+		return len(entries), nil
+	case <-ctx.Done():
+		return len(entries), ctx.Err()
+	}
 }
 
 func CloseChannelsAndBroadcast(channelIDs []int, reason string) int {

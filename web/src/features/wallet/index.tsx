@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { SectionPageLayout } from '@/components/layout'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { formatQuota } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
@@ -302,6 +303,14 @@ export function Wallet(props: WalletProps) {
         <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
         <SectionPageLayout.Content>
           <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
+            <div className='bg-card flex items-center justify-between rounded-xl border px-4 py-3 sm:hidden'>
+              <span className='text-muted-foreground text-sm'>
+                {t('Balance')}
+              </span>
+              <span className='text-base font-semibold tabular-nums'>
+                {formatQuota(Number(user?.quota ?? 0))}
+              </span>
+            </div>
             <div
               className={
                 showSubscriptionPanel

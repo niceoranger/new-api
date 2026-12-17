@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -84,12 +85,7 @@ func main() {
 		return
 	}
 	if common.IsDataNode {
-		runDataNode()
-		return
-	}
-	controlServer, err := controlplane.StartFromEnv()
-	if err != nil {
-		common.FatalLog(common.LogText("failed to start data node control API: %s", err.Error()))
+		runDataNode(startTime)
 		return
 	}
 
@@ -110,10 +106,10 @@ func main() {
 		}
 	}()
 
-	stopConsumeLogs := model.StartConsumeLogOutbox()
+	stopConsumeLogs := sync.OnceFunc(model.StartConsumeLogOutbox())
 	defer stopConsumeLogs()
 
-	stopLocalBillingRecovery := model.StartLocalBillingRecovery()
+	stopLocalBillingRecovery := sync.OnceFunc(model.StartLocalBillingRecovery())
 	defer stopLocalBillingRecovery()
 
 	if common.RedisEnabled {
@@ -147,9 +143,15 @@ func main() {
 	// endpoint inference can read cached route settings on first request.
 	model.GetPricing()
 
-	// The first plugin sync finishes before the server accepts requests, so no
-	// request runs without the uploaded plugins.
+	// The first plugin sync finishes before the server and control plane accept
+	// requests, so initial snapshots include uploaded static-API-key plugins.
 	controller.SyncTaskPluginsOnce()
+
+	controlServer, err := controlplane.StartFromEnv()
+	if err != nil {
+		common.FatalLog(common.LogText("failed to start data node control API: %s", err.Error()))
+		return
+	}
 
 	// Every node reloads a topic within seconds of a write to it on any node.
 	// The periodic reloads below stay for writes that do not bump a topic.
@@ -317,21 +319,35 @@ func main() {
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	// Stop claiming jobs immediately, letting HTTP and active jobs drain together.
-	runnerDone := make(chan struct{})
-	go func() {
-		defer close(runnerDone)
+	// Stop claiming jobs, drain HTTP requests, and close hijacked WebSockets together
+	// so Realtime/Responses handlers finish their final settlement before exit.
+	var drainWG sync.WaitGroup
+	drainWG.Go(func() {
 		service.StopSystemTaskRunner(ctx)
-	}()
-	if err := srv.Shutdown(ctx); err != nil {
-		common.SysError(common.LogText("server forced to shutdown: %v", err))
-	}
+	})
+	drainWG.Go(func() {
+		if err := srv.Shutdown(ctx); err != nil {
+			common.SysError(common.LogText("server forced to shutdown: %v", err))
+		}
+	})
+	drainWG.Go(func() {
+		if _, err := wsmanager.CloseAllAndWait(ctx, "server shutting down"); err != nil {
+			common.SysError(common.LogText("active websockets forced to shutdown: %v", err))
+		}
+	})
+	drainWG.Wait()
 	if controlServer != nil {
-		if err := controlServer.Shutdown(ctx); err != nil {
+		// Give the internal control API its own bounded grace window so data
+		// nodes can finish in-flight settlements even if public SSE filled ctx.
+		ctrlCtx, ctrlCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if err := controlServer.Shutdown(ctrlCtx); err != nil {
 			common.SysError(common.LogText("data node control server forced to shutdown: %v", err))
 		}
+		ctrlCancel()
 	}
-	<-runnerDone
+	// Stop local billing recovery and consume log delivery before closing Redis/DB.
+	stopLocalBillingRecovery()
+	stopConsumeLogs()
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {
 		model.SaveQuotaDataCache()
@@ -426,7 +442,7 @@ func InitResources() error {
 			common.FatalLog(common.LogText("failed to initialize data node log database: %s", err.Error()))
 			return err
 		}
-		perfmetrics.Init()
+		common.StartSystemMonitor()
 		if err = i18n.Init(); err != nil {
 			common.SysError(common.LogText("failed to initialize i18n: %s", err.Error()))
 		} else {

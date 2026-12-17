@@ -51,6 +51,7 @@ func TestMain(m *testing.M) {
 
 	if err := db.AutoMigrate(
 		&model.BillingEvent{},
+		&model.LocalBillingHold{},
 		&model.ConsumeLogOutbox{},
 		&model.ConsumeLogReceipt{},
 		&model.Task{},

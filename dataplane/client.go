@@ -267,6 +267,31 @@ const (
 )
 
 func (s *Sender) FlushOnce(ctx context.Context) (FlushResult, error) {
+	return s.flushOnce(ctx, false)
+}
+
+// Drain repeatedly flushes due events (and initial-grace settlements) until no
+// more progress is made or ctx expires. Used during graceful shutdown so
+// multi-batch queues and dependent supplementary releases finish draining.
+func (s *Sender) Drain(ctx context.Context) (FlushResult, error) {
+	var total FlushResult
+	for ctx.Err() == nil {
+		res, err := s.flushOnce(ctx, true)
+		total.Processed += res.Processed
+		total.Acked += res.Acked
+		total.Retried += res.Retried
+		total.Dead += res.Dead
+		if err != nil {
+			return total, err
+		}
+		if res.Processed == 0 || (res.Acked == 0 && res.Dead == 0) {
+			return total, nil
+		}
+	}
+	return total, ctx.Err()
+}
+
+func (s *Sender) flushOnce(ctx context.Context, ignoreInitialGrace bool) (FlushResult, error) {
 	result := FlushResult{}
 	if s == nil || s.Client == nil || s.Store == nil {
 		return result, errors.New("sender requires client and store")
@@ -279,7 +304,7 @@ func (s *Sender) FlushOnce(ctx context.Context) (FlushResult, error) {
 	if batch <= 0 {
 		batch = defaultSenderBatch
 	}
-	events, err := s.Store.PendingEvents(nowFn().Unix(), batch)
+	events, err := s.Store.pendingEvents(nowFn().Unix(), batch, ignoreInitialGrace)
 	if err != nil {
 		return result, err
 	}

@@ -84,6 +84,51 @@ func decryptModelSecret(stored string) (string, error) {
 	return common.DecryptSecret(stored)
 }
 
+// migratePlaintextChannelKeys encrypts any existing plaintext channels.key rows
+// (such as task-plugin credentials saved before UpdateTaskPluginChannelLocked
+// called encryptModelSecret). Safe and idempotent across restarts.
+func migratePlaintextChannelKeys() error {
+	if !common.CryptoSecretConfigured || !DB.Migrator().HasTable(&Channel{}) {
+		return nil
+	}
+	type rawChannelKeyRow struct {
+		Id  int
+		Key string
+	}
+	const batchSize = 200
+	lastID := 0
+	for {
+		var rows []rawChannelKeyRow
+		if err := DB.Table("channels").
+			Select("id, "+commonKeyCol).
+			Where("id > ? AND "+commonKeyCol+" <> '' AND "+commonKeyCol+" NOT LIKE 'enc:v1:%'", lastID).
+			Order("id ASC").Limit(batchSize).Scan(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		for _, row := range rows {
+			lastID = row.Id
+			encrypted, err := encryptModelSecret(row.Key)
+			if err != nil {
+				return err
+			}
+			if encrypted == row.Key {
+				continue
+			}
+			if err := DB.Table("channels").
+				Where("id = ? AND "+commonKeyCol+" = ?", row.Id, row.Key).
+				UpdateColumn("key", encrypted).Error; err != nil {
+				return err
+			}
+		}
+		if len(rows) < batchSize {
+			return nil
+		}
+	}
+}
+
 func (channel *Channel) BeforeSave(_ *gorm.DB) error {
 	if channel.Key == "" || !common.CryptoSecretConfigured {
 		return nil

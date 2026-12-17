@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -322,12 +323,14 @@ func migrateDB() error {
 		common.SysError(common.LogText("failed to migrate options primary key: %s", err.Error()))
 	}
 
+	hadLocalBillingHolds := DB.Migrator().HasTable(&LocalBillingHold{})
 	err := DB.AutoMigrate(
 		&Channel{},
 		&Token{},
 		&User{},
 		&DataNodeReservation{},
 		&BillingEvent{},
+		&LocalBillingHold{},
 		&ConsumeLogOutbox{},
 		&UserSession{},
 		&AuthFlow{},
@@ -377,6 +380,12 @@ func migrateDB() error {
 		if err := DB.AutoMigrate(&DataNodeLogReceipt{}, &ConsumeLogReceipt{}); err != nil {
 			return err
 		}
+	}
+	if err := migrateOpenLocalBillingHolds(hadLocalBillingHolds); err != nil {
+		return err
+	}
+	if err := migratePlaintextChannelKeys(); err != nil {
+		return err
 	}
 	if err := migrateTopUpCurrency(); err != nil {
 		return err
@@ -722,6 +731,9 @@ func migrateSubscriptionPlanPriceAmount() {
 }
 
 func closeDB(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
 	sqlDB, err := db.DB()
 	if err != nil {
 		return err
@@ -731,13 +743,11 @@ func closeDB(db *gorm.DB) error {
 }
 
 func CloseDB() error {
+	var logErr error
 	if LOG_DB != DB {
-		err := closeDB(LOG_DB)
-		if err != nil {
-			return err
-		}
+		logErr = closeDB(LOG_DB)
 	}
-	return closeDB(DB)
+	return errors.Join(logErr, closeDB(DB))
 }
 
 // checkMySQLChineseSupport ensures the MySQL connection and current schema

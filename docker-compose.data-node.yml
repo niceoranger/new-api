@@ -53,6 +53,9 @@ services:
       - DATA_NODE_SECRET=${DATA_NODE_SECRET:?set DATA_NODE_SECRET in .env}
       - DATA_NODE_SNAPSHOT_INTERVAL_SECONDS=${DATA_NODE_SNAPSHOT_INTERVAL_SECONDS:-30}
       - DATA_NODE_RETENTION_DAYS=${DATA_NODE_RETENTION_DAYS:-30}
+      - LOG_RETENTION_DAYS=${LOG_RETENTION_DAYS:-185}
+      # Independent random secrets recommended (do NOT need to match the control plane;
+      # replica.db encrypts synced channel keys with this node's own CRYPTO_SECRET).
       - SESSION_SECRET=${SESSION_SECRET:?set SESSION_SECRET in .env}
       - CRYPTO_SECRET=${CRYPTO_SECRET:?set CRYPTO_SECRET in .env}
       - SHUTDOWN_TIMEOUT_SECONDS=${SHUTDOWN_TIMEOUT_SECONDS:-120}

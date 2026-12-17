@@ -19,10 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import z from 'zod'
 
-import { Pricing } from '@/features/pricing'
+import { AuthenticatedLayout, PublicLayout } from '@/components/layout'
+import { ModelDetails } from '@/features/pricing/components/model-details'
+import { resolveAuthentication } from '@/lib/auth-session'
 import { getModuleAccessForGuard } from '@/lib/nav-modules'
+import { useAuthStore } from '@/stores/auth-store'
 
-const pricingSearchSchema = z.object({
+const modelDetailsSearchSchema = z.object({
   search: z.string().optional(),
   sort: z.string().optional(),
   vendor: z.string().optional(),
@@ -35,15 +38,41 @@ const pricingSearchSchema = z.object({
   rechargePrice: z.boolean().optional(),
 })
 
-export const Route = createFileRoute('/_authenticated/pricing/')({
-  validateSearch: pricingSearchSchema,
-  beforeLoad: async ({ context }) => {
-    // The authenticated layout already requires a session, so this only
-    // closes the page when the admin turns the model catalog off.
+export const Route = createFileRoute('/pricing/$modelId/')({
+  validateSearch: modelDetailsSearchSchema,
+  beforeLoad: async ({ context, location }) => {
     const access = await getModuleAccessForGuard(context.queryClient, 'pricing')
     if (!access.enabled) {
       throw redirect({ to: '/' })
     }
+    if (access.requireAuth) {
+      await resolveAuthentication()
+      const { auth } = useAuthStore.getState()
+      if (!auth.user || !auth.accessToken) {
+        throw redirect({
+          to: '/sign-in',
+          search: { redirect: location.href },
+        })
+      }
+    }
   },
-  component: Pricing,
+  component: ModelDetailsPage,
 })
+
+function ModelDetailsPage() {
+  const signedIn = useAuthStore((s) =>
+    Boolean(s.auth.user && s.auth.accessToken)
+  )
+  if (signedIn) {
+    return (
+      <AuthenticatedLayout>
+        <ModelDetails />
+      </AuthenticatedLayout>
+    )
+  }
+  return (
+    <PublicLayout>
+      <ModelDetails />
+    </PublicLayout>
+  )
+}

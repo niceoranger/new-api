@@ -25,7 +25,11 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
 import type { UpstreamCheck } from '../api'
-import { checkTime, upstreamStatus } from '../lib/pelican-result'
+import {
+  checkTime,
+  upstreamFailureLabel,
+  upstreamStatus,
+} from '../lib/pelican-result'
 import { PelicanUpstreamImage } from './PelicanUpstreamImage'
 
 // One record of the upstream: its drawing, what was checked and how it went.
@@ -53,11 +57,8 @@ export function PelicanUpstreamTile(props: { check: UpstreamCheck }) {
           {...status}
         />
         {check.error && check.generation_status !== 'failed' && (
-          <p
-            className='text-destructive text-xs wrap-anywhere'
-            title={check.error}
-          >
-            {t('Insufficient quota, generation failed.')}
+          <p className='text-destructive text-xs wrap-anywhere'>
+            {upstreamFailureLabel(check.error, t)}
           </p>
         )}
         <p className='text-muted-foreground mt-auto flex w-full flex-wrap items-center justify-between gap-1 border-t pt-2 text-xs tabular-nums'>

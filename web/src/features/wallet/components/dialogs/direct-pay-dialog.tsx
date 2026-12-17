@@ -24,7 +24,14 @@ import {
   XCircle,
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  Component,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -50,6 +57,35 @@ interface DirectPayDialogProps {
   onPaid: () => void
 }
 
+const FALLBACK_POLL_MAX_MS = 30 * 60_000
+
+// Guard QRCodeSVG against oversized payloads that exceed QR byte capacity so
+// the checkout dialog degrades to the external payment link instead of crashing.
+class QrCodeErrorBoundary extends Component<
+  { resetKey: string; fallback: ReactNode; children: ReactNode },
+  { hasError: boolean; lastKey: string }
+> {
+  state = { hasError: false, lastKey: '' }
+
+  static getDerivedStateFromError() {
+    return { hasError: true }
+  }
+
+  static getDerivedStateFromProps(
+    props: { resetKey: string },
+    state: { hasError: boolean; lastKey: string }
+  ) {
+    if (props.resetKey !== state.lastKey) {
+      return { hasError: false, lastKey: props.resetKey }
+    }
+    return null
+  }
+
+  render() {
+    return this.state.hasError ? this.props.fallback : this.props.children
+  }
+}
+
 export function DirectPayDialog(props: DirectPayDialogProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -58,6 +94,8 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
   >('pending')
   const [checking, setChecking] = useState(false)
   const [confirmCancel, setConfirmCancel] = useState(false)
+  const [resolvedPaymentMethod, setResolvedPaymentMethod] = useState('')
+  const [pollingStopped, setPollingStopped] = useState(false)
 
   const onPaidRef = useRef(props.onPaid)
   onPaidRef.current = props.onPaid
@@ -75,7 +113,10 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
   const order = props.order
   const tradeNo = order?.trade_no ?? ''
   const open = !!order
-  const isAlipay = order?.payment_method === PAYMENT_TYPES.ALIPAY_DIRECT
+  const effectivePaymentMethod =
+    resolvedPaymentMethod || order?.payment_method || ''
+  const isAlipay = effectivePaymentMethod === PAYMENT_TYPES.ALIPAY_DIRECT
+  const isWxpay = effectivePaymentMethod === PAYMENT_TYPES.WXPAY_DIRECT
   const isSubscription = tradeNo.startsWith('SUBUSR')
   const isResuming = Boolean(order?.resuming)
   const safePayUrl = getSafeHttpUrl(order?.pay_url)
@@ -115,6 +156,9 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
         if (action !== 'poll') setChecking(true)
         const res = requireServerSuccess(await request)
         if (!mountedRef.current || inFlightRef.current !== request) return
+        if (res.data?.payment_method) {
+          setResolvedPaymentMethod(res.data.payment_method)
+        }
         const nextStatus = res.data?.status
         if (nextStatus === 'success') {
           if (!settledRef.current) {
@@ -161,11 +205,14 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
     inFlightRef.current = null
     setConfirmCancel(false)
     setChecking(false)
+    setResolvedPaymentMethod('')
+    setPollingStopped(false)
     setStatus('pending')
   }, [tradeNo])
 
   useEffect(() => {
     if (!tradeNo || status !== 'pending') return
+    const startedAt = Date.now()
     if (isResuming) {
       void checkOrder('poll')
     }
@@ -175,6 +222,11 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
       if (expiresAtMs > 0 && Date.now() > expiresAtMs + 120_000) {
         settledRef.current = true
         setStatus('expired')
+        return
+      }
+      if (expiresAtMs === 0 && Date.now() - startedAt > FALLBACK_POLL_MAX_MS) {
+        window.clearInterval(timer)
+        setPollingStopped(true)
         return
       }
       void checkOrder('poll')
@@ -255,40 +307,47 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
         </div>
       )
     }
+    const payUrlFallback = safePayUrl ? (
+      <div className='flex w-full flex-col items-center gap-3 py-2 text-center'>
+        <p className='text-muted-foreground text-sm'>
+          {t('payment.direct.mobileRedirectHint')}
+        </p>
+        <Button
+          type='button'
+          className='w-full sm:w-auto'
+          onClick={() => {
+            window.open(safePayUrl, '_blank', 'noopener')
+          }}
+        >
+          <ExternalLink className='mr-1.5 h-4 w-4' />
+          {t('payment.direct.openPayUrl')}
+        </Button>
+      </div>
+    ) : (
+      <p className='text-muted-foreground py-4 text-center text-sm'>
+        {t('payment.direct.missingPayTarget')}
+      </p>
+    )
     let payTargetContent: ReactNode = null
     if (qrValue) {
       // A long payload such as Alipay's 手机网站支付 link makes a dense code;
       // the larger size keeps every module wide enough for a phone camera.
       const qrSize = qrValue.length > 500 ? 288 : 216
       payTargetContent = (
-        <div className='rounded-xl border bg-white p-4 shadow-xs'>
-          <QRCodeSVG value={qrValue} size={qrSize} level='M' marginSize={2} />
-        </div>
+        <QrCodeErrorBoundary resetKey={qrValue} fallback={payUrlFallback}>
+          <div className='max-w-full overflow-hidden rounded-xl border bg-white p-4 shadow-xs'>
+            <QRCodeSVG
+              value={qrValue}
+              size={qrSize}
+              level='M'
+              marginSize={2}
+              className='h-auto max-w-full'
+            />
+          </div>
+        </QrCodeErrorBoundary>
       )
-    } else if (safePayUrl) {
-      payTargetContent = (
-        <div className='flex w-full flex-col items-center gap-3 py-2 text-center'>
-          <p className='text-muted-foreground text-sm'>
-            {t('payment.direct.mobileRedirectHint')}
-          </p>
-          <Button
-            type='button'
-            className='w-full sm:w-auto'
-            onClick={() => {
-              window.open(safePayUrl, '_blank', 'noopener')
-            }}
-          >
-            <ExternalLink className='mr-1.5 h-4 w-4' />
-            {t('payment.direct.openPayUrl')}
-          </Button>
-        </div>
-      )
-    } else if (!isResuming) {
-      payTargetContent = (
-        <p className='text-muted-foreground py-4 text-center text-sm'>
-          {t('payment.direct.missingPayTarget')}
-        </p>
-      )
+    } else if (safePayUrl || !isResuming) {
+      payTargetContent = payUrlFallback
     }
 
     return (
@@ -310,11 +369,24 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
         ) : null}
 
         <div className='text-muted-foreground flex items-center gap-2 text-xs'>
-          <Loader2 className='h-3.5 w-3.5 animate-spin' />
-          <span>{t('payment.direct.pollingHint')}</span>
+          {pollingStopped ? (
+            <span>{t('Automatic status checks paused. Click Check now to refresh.')}</span>
+          ) : (
+            <>
+              <Loader2 className='h-3.5 w-3.5 animate-spin' />
+              <span>{t('payment.direct.pollingHint')}</span>
+            </>
+          )}
         </div>
       </>
     )
+  }
+
+  let dialogTitle = t('Confirm Payment')
+  if (isAlipay) {
+    dialogTitle = t('payment.direct.alipayPayTitle')
+  } else if (isWxpay) {
+    dialogTitle = t('payment.direct.wxpayPayTitle')
   }
 
   return (
@@ -323,11 +395,7 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
       onOpenChange={(nextOpen) => {
         if (!nextOpen) props.onClose()
       }}
-      title={
-        isAlipay
-          ? t('payment.direct.alipayPayTitle')
-          : t('payment.direct.wxpayPayTitle')
-      }
+      title={dialogTitle}
       description={status === 'pending' ? dialogDescription : undefined}
       contentClassName='max-sm:w-[calc(100vw-1.5rem)] sm:max-w-md'
       titleClassName='text-lg font-semibold'
@@ -370,7 +438,7 @@ export function DirectPayDialog(props: DirectPayDialogProps) {
         <div className='flex flex-col items-center gap-4 py-2'>
           {formattedMoney ? (
             <div className='flex items-center gap-2 text-2xl font-bold tracking-tight'>
-              {getPaymentIcon(order.payment_method, 'h-6 w-6')}
+              {getPaymentIcon(effectivePaymentMethod, 'h-6 w-6')}
               <span>{formattedMoney}</span>
             </div>
           ) : null}

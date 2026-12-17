@@ -40,7 +40,7 @@ export function HeaderBalance() {
     <Link
       to='/wallet'
       aria-label={t('Balance')}
-      className='bg-primary/10 text-primary hover:bg-primary/15 hidden h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium tabular-nums transition-colors sm:inline-flex'
+      className='bg-primary/10 text-primary hover:bg-primary/15 inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium tabular-nums transition-colors sm:px-2.5 sm:text-sm'
     >
       <Wallet className='size-4' aria-hidden='true' />
       {formatQuota(Number(quota ?? 0))}

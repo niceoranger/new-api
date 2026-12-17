@@ -197,9 +197,10 @@ func GetSubscriptionDirectPayOrderStatus(c *gin.Context) {
 	}
 
 	common.ApiSuccess(c, gin.H{
-		"trade_no":      order.TradeNo,
-		"status":        status,
-		"remote_status": remoteStatus,
+		"trade_no":       order.TradeNo,
+		"status":         status,
+		"remote_status":  remoteStatus,
+		"payment_method": order.PaymentMethod,
 	})
 }
 

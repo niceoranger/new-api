@@ -55,9 +55,9 @@ type DataNodeExecution struct {
 	ReserveJSON   string `json:"-" gorm:"type:text;not null;default:''"`
 	ReservedQuota int64  `gorm:"type:bigint;not null"`
 	ActualQuota   *int64 `gorm:"type:bigint"`
-	State         string `gorm:"type:varchar(24);not null;index"`
+	State         string `gorm:"type:varchar(24);not null;index;index:idx_data_node_exec_state_updated,priority:1"`
 	CreatedAt     int64  `gorm:"type:bigint;not null"`
-	UpdatedAt     int64  `gorm:"type:bigint;not null"`
+	UpdatedAt     int64  `gorm:"type:bigint;not null;index:idx_data_node_exec_state_updated,priority:2"`
 }
 
 func (DataNodeExecution) TableName() string { return "data_node_executions" }
@@ -66,20 +66,21 @@ func (DataNodeExecution) TableName() string { return "data_node_executions" }
 // It is acknowledged only after the control plane confirms the same
 // (node_id, request_id) transition.
 type DataNodeOutboxEvent struct {
-	Id            int    `gorm:"primaryKey"`
-	RequestID     string `gorm:"type:varchar(64);not null;uniqueIndex:uniq_data_node_outbox_event,priority:1"`
-	Kind          string `gorm:"type:varchar(16);not null;uniqueIndex:uniq_data_node_outbox_event,priority:2"`
-	State         string `gorm:"type:varchar(16);not null;index"`
-	ActualQuota   int64  `gorm:"type:bigint;not null;default:0"`
-	ChannelID     int    `gorm:"not null;default:0"`
-	Reason        string `gorm:"type:varchar(128);not null;default:''"`
-	Attempts      int    `gorm:"not null;default:0"`
-	NextAttemptAt int64  `gorm:"type:bigint;not null;default:0;index"`
-	LastError     string `gorm:"type:varchar(255);not null;default:''"`
-	LogJSON       string `gorm:"type:text;not null;default:''"`
-	CreatedAt     int64  `gorm:"type:bigint;not null"`
-	UpdatedAt     int64  `gorm:"type:bigint;not null"`
-	AckedAt       int64  `gorm:"type:bigint;not null;default:0"`
+	Id                 int    `gorm:"primaryKey"`
+	RequestID          string `gorm:"type:varchar(64);not null;uniqueIndex:uniq_data_node_outbox_event,priority:1"`
+	Kind               string `gorm:"type:varchar(16);not null;uniqueIndex:uniq_data_node_outbox_event,priority:2"`
+	State              string `gorm:"type:varchar(16);not null;index;index:idx_data_node_outbox_state_acked,priority:1"`
+	DependsOnRequestID string `gorm:"type:varchar(64);not null;default:'';index"`
+	ActualQuota        int64  `gorm:"type:bigint;not null;default:0"`
+	ChannelID          int    `gorm:"not null;default:0"`
+	Reason             string `gorm:"type:varchar(128);not null;default:''"`
+	Attempts           int    `gorm:"not null;default:0"`
+	NextAttemptAt      int64  `gorm:"type:bigint;not null;default:0;index"`
+	LastError          string `gorm:"type:varchar(255);not null;default:''"`
+	LogJSON            string `gorm:"type:text;not null;default:''"`
+	CreatedAt          int64  `gorm:"type:bigint;not null"`
+	UpdatedAt          int64  `gorm:"type:bigint;not null"`
+	AckedAt            int64  `gorm:"type:bigint;not null;default:0;index:idx_data_node_outbox_state_acked,priority:2"`
 }
 
 func (DataNodeOutboxEvent) TableName() string { return "data_node_outbox_events" }
@@ -92,8 +93,10 @@ type storeIdentity struct {
 func (storeIdentity) TableName() string { return "data_node_store_identity" }
 
 type Store struct {
-	db       *gorm.DB
-	inFlight sync.Map // Request IDs owned by a synchronous reserve or a recovery pass.
+	db          *gorm.DB
+	inFlight    sync.Map // Request IDs owned by a synchronous reserve or a recovery pass.
+	boundMu     sync.RWMutex
+	boundNodeID string
 }
 
 // SQLite creates new journals with the main file's permissions. Restrict that
@@ -183,7 +186,16 @@ func (s *Store) BindNode(nodeID string) error {
 	if err := nodebilling.ValidateNodeID(nodeID); err != nil {
 		return err
 	}
-	return s.db.Transaction(func(tx *gorm.DB) error {
+	s.boundMu.RLock()
+	cached := s.boundNodeID
+	s.boundMu.RUnlock()
+	if cached != "" {
+		if cached != nodeID {
+			return ErrStoreNodeMismatch
+		}
+		return nil
+	}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
 		identity := storeIdentity{ID: 1, NodeID: nodeID}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&identity).Error; err != nil {
 			return err
@@ -197,6 +209,12 @@ func (s *Store) BindNode(nodeID string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		s.boundMu.Lock()
+		s.boundNodeID = nodeID
+		s.boundMu.Unlock()
+	}
+	return err
 }
 
 func closeGormDB(db *gorm.DB) error {
@@ -353,10 +371,16 @@ func (s *Store) EnqueueOutcome(requestIDs []string, actualQuota *int64, channelI
 				actual = &value
 			}
 			eventReason := reason
+			dependsOn := ""
 			if settle {
 				eventReason = ""
+			} else if actualQuota != nil && i > 0 {
+				// Never release supplementary holds before the primary settlement
+				// is acknowledged, otherwise the user can spend the unlocked
+				// balance before the full charge lands.
+				dependsOn = requestIDs[0]
 			}
-			if err := enqueueOutcome(tx, id, settle, actual, channelID, eventReason, i > 0, now); err != nil {
+			if err := enqueueOutcome(tx, id, settle, actual, channelID, eventReason, dependsOn, i > 0, now); err != nil {
 				return err
 			}
 		}
@@ -364,7 +388,7 @@ func (s *Store) EnqueueOutcome(requestIDs []string, actualQuota *int64, channelI
 	})
 }
 
-func enqueueOutcome(tx *gorm.DB, requestID string, settle bool, actual *int64, channelID int, reason string, allowRecoveredRelease bool, now int64) error {
+func enqueueOutcome(tx *gorm.DB, requestID string, settle bool, actual *int64, channelID int, reason, dependsOn string, allowRecoveredRelease bool, now int64) error {
 	var execution DataNodeExecution
 	if err := tx.Where("request_id = ?", requestID).Take(&execution).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -415,7 +439,8 @@ func enqueueOutcome(tx *gorm.DB, requestID string, settle bool, actual *int64, c
 		return err
 	}
 	event := DataNodeOutboxEvent{
-		RequestID: requestID, Kind: kind, State: OutboxPending, ChannelID: eventChannel, Reason: reason,
+		RequestID: requestID, Kind: kind, State: OutboxPending, DependsOnRequestID: dependsOn,
+		ChannelID: eventChannel, Reason: reason,
 		NextAttemptAt: now, CreatedAt: now, UpdatedAt: now,
 	}
 	if settle {
@@ -472,13 +497,25 @@ func (s *Store) AttachLog(requestID string, log *nodebilling.ConsumeLog, now int
 }
 
 // PendingEvents returns due events in insertion order. The same pending event
-// is retried after a crash or a control-plane failure.
+// is retried after a crash or a control-plane failure. Events depending on an
+// unacknowledged primary settlement are withheld until that primary is acked.
 func (s *Store) PendingEvents(now int64, limit int) ([]DataNodeOutboxEvent, error) {
+	return s.pendingEvents(now, limit, false)
+}
+
+func (s *Store) pendingEvents(now int64, limit int, ignoreInitialGrace bool) ([]DataNodeOutboxEvent, error) {
 	if limit <= 0 {
 		limit = 32
 	}
 	var events []DataNodeOutboxEvent
-	err := s.db.Where("state = ? AND next_attempt_at <= ?", OutboxPending, now).
+	query := s.db.Where("state = ?", OutboxPending)
+	if ignoreInitialGrace {
+		query = query.Where("(next_attempt_at <= ? OR (attempts = 0 AND next_attempt_at <= ?))", now, now+int64(SettleGraceSeconds))
+	} else {
+		query = query.Where("next_attempt_at <= ?", now)
+	}
+	err := query.
+		Where("depends_on_request_id = '' OR NOT EXISTS (SELECT 1 FROM data_node_outbox_events dep WHERE dep.request_id = data_node_outbox_events.depends_on_request_id AND dep.state <> ?)", OutboxAcked).
 		Order("id ASC").Limit(limit).Find(&events).Error
 	return events, err
 }
@@ -690,70 +727,75 @@ func (s *Store) PruneTerminal(olderThanUnix int64) (eventsDeleted int64, executi
 // ExportJSONL writes sanitized execution and outbox records (excluding
 // ReserveJSON and LogJSON) for offline reconciliation with the control plane.
 func (s *Store) ExportJSONL(w io.Writer) error {
-	nodeID, err := s.NodeID()
-	if err != nil {
-		return err
-	}
-	const pageSize = 500
-	lastReq := ""
-	for {
-		var executions []DataNodeExecution
-		if err := s.db.Omit("reserve_json").Where("request_id > ?", lastReq).Order("request_id ASC").Limit(pageSize).Find(&executions).Error; err != nil {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var identity storeIdentity
+		nodeID := ""
+		if err := tx.First(&identity, 1).Error; err == nil {
+			nodeID = identity.NodeID
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		if len(executions) == 0 {
-			break
-		}
-		for _, ex := range executions {
-			lastReq = ex.RequestID
-			line, err := common.Marshal(nodebilling.ReconcileRecord{
-				RecordType: "execution", NodeID: nodeID, RequestID: ex.RequestID,
-				State: ex.State, ReservedQuota: ex.ReservedQuota, ActualQuota: ex.ActualQuota,
-				CreatedAt: ex.CreatedAt, UpdatedAt: ex.UpdatedAt,
-			})
-			if err != nil {
+		const pageSize = 500
+		lastReq := ""
+		for {
+			var executions []DataNodeExecution
+			if err := tx.Omit("reserve_json").Where("request_id > ?", lastReq).Order("request_id ASC").Limit(pageSize).Find(&executions).Error; err != nil {
 				return err
 			}
-			if _, err := w.Write(append(line, '\n')); err != nil {
+			if len(executions) == 0 {
+				break
+			}
+			for _, ex := range executions {
+				lastReq = ex.RequestID
+				line, err := common.Marshal(nodebilling.ReconcileRecord{
+					RecordType: "execution", NodeID: nodeID, RequestID: ex.RequestID,
+					State: ex.State, ReservedQuota: ex.ReservedQuota, ActualQuota: ex.ActualQuota,
+					CreatedAt: ex.CreatedAt, UpdatedAt: ex.UpdatedAt,
+				})
+				if err != nil {
+					return err
+				}
+				if _, err := w.Write(append(line, '\n')); err != nil {
+					return err
+				}
+			}
+			if len(executions) < pageSize {
+				break
+			}
+		}
+		lastID := 0
+		for {
+			var events []DataNodeOutboxEvent
+			if err := tx.Omit("log_json").Where("id > ?", lastID).Order("id ASC").Limit(pageSize).Find(&events).Error; err != nil {
 				return err
 			}
-		}
-		if len(executions) < pageSize {
-			break
-		}
-	}
-	lastID := 0
-	for {
-		var events []DataNodeOutboxEvent
-		if err := s.db.Omit("log_json").Where("id > ?", lastID).Order("id ASC").Limit(pageSize).Find(&events).Error; err != nil {
-			return err
-		}
-		if len(events) == 0 {
-			break
-		}
-		for _, ev := range events {
-			lastID = ev.Id
-			var actual *int64
-			if ev.Kind == OutboxKindSettle {
-				v := ev.ActualQuota
-				actual = &v
+			if len(events) == 0 {
+				break
 			}
-			line, err := common.Marshal(nodebilling.ReconcileRecord{
-				RecordType: "outbox", NodeID: nodeID, RequestID: ev.RequestID,
-				State: ev.State, Kind: ev.Kind, ActualQuota: actual,
-				ChannelID: ev.ChannelID, Attempts: ev.Attempts, LastError: ev.LastError,
-				Reason: ev.Reason, CreatedAt: ev.CreatedAt, UpdatedAt: ev.UpdatedAt,
-			})
-			if err != nil {
-				return err
+			for _, ev := range events {
+				lastID = ev.Id
+				var actual *int64
+				if ev.Kind == OutboxKindSettle {
+					v := ev.ActualQuota
+					actual = &v
+				}
+				line, err := common.Marshal(nodebilling.ReconcileRecord{
+					RecordType: "outbox", NodeID: nodeID, RequestID: ev.RequestID,
+					State: ev.State, Kind: ev.Kind, ActualQuota: actual,
+					ChannelID: ev.ChannelID, Attempts: ev.Attempts, LastError: ev.LastError,
+					Reason: ev.Reason, CreatedAt: ev.CreatedAt, UpdatedAt: ev.UpdatedAt,
+				})
+				if err != nil {
+					return err
+				}
+				if _, err := w.Write(append(line, '\n')); err != nil {
+					return err
+				}
 			}
-			if _, err := w.Write(append(line, '\n')); err != nil {
-				return err
+			if len(events) < pageSize {
+				break
 			}
 		}
-		if len(events) < pageSize {
-			break
-		}
-	}
-	return nil
+		return nil
+	})
 }

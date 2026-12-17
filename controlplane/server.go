@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -37,6 +38,10 @@ type Handler struct {
 	maxOpenHolds         int
 	maxRequestsPerMinute int
 	now                  func() time.Time
+	errorLogLimiter      common.InMemoryRateLimiter
+	errorLogLimiterOnce  sync.Once
+	errorLogSeenMu       sync.Mutex
+	errorLogSeen         map[string]int64
 }
 
 func NewHandler(secrets map[string][]byte, scopes ...map[string]NodeScope) (*Handler, error) {
@@ -62,6 +67,12 @@ func NewHandler(secrets map[string][]byte, scopes ...map[string]NodeScope) (*Han
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			common.SysError(common.LogText("panic in data node control API path=%s: %v", r.URL.Path, rec))
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
+		}
+	}()
 	body, err := readBody(w, r)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
@@ -185,6 +196,12 @@ func (h *Handler) settle(w http.ResponseWriter, r *http.Request, nodeID string, 
 		writeError(w, http.StatusBadRequest, nodebilling.CodeInvalidRequest, err.Error())
 		return
 	}
+	scope := h.scopeFor(nodeID)
+	if !channelInScope(scope, req.ChannelID) || (req.Log != nil && !channelInScope(scope, req.Log.ChannelId)) {
+		common.SysError(common.LogText("data node settle rejected: channel outside scope node=%s request_id=%s channel_id=%d", nodeID, req.RequestID, req.ChannelID))
+		writeError(w, http.StatusForbidden, "channel_out_of_scope", "channel is outside node scope")
+		return
+	}
 	outcome, err := model.SettleDataNodeQuotaWithResult(nodeID, req)
 	if err != nil {
 		writeModelError(w, nodeID, req.RequestID, err)
@@ -284,8 +301,25 @@ func (h *Handler) errorLog(w http.ResponseWriter, r *http.Request, nodeID string
 		writeError(w, http.StatusBadRequest, nodebilling.CodeInvalidRequest, err.Error())
 		return
 	}
-	if req.UserID > 0 && !userInScope(h.scopeFor(nodeID), req.UserID) {
+	scope := h.scopeFor(nodeID)
+	if (req.UserID == 0 && scope != nil && !scope.AllUsers) || (req.UserID > 0 && !userInScope(scope, req.UserID)) {
 		writeError(w, http.StatusForbidden, nodebilling.CodeAccountUnavailable, "account is unavailable")
+		return
+	}
+	if !channelInScope(scope, req.ChannelID) {
+		writeError(w, http.StatusForbidden, "channel_out_of_scope", "channel is outside node scope")
+		return
+	}
+	// Deduplicate replayed signed error-log requests within the signature window
+	// and cap per-node ingestion rate so a captured request cannot flood LOG_DB.
+	sigKey := nodeID + ":" + r.Header.Get(nodebilling.HeaderTimestamp) + ":" + r.Header.Get(nodebilling.HeaderSignature)
+	if h.seenErrorLog(sigKey) {
+		writeJSON(w, http.StatusOK, nodebilling.Response{})
+		return
+	}
+	h.errorLogLimiterOnce.Do(func() { h.errorLogLimiter.Init(2 * time.Minute) })
+	if !h.errorLogLimiter.Request("dn_errlog:"+nodeID, 600, 60) {
+		writeError(w, http.StatusTooManyRequests, nodebilling.CodeRateLimited, "error log rate limit exceeded")
 		return
 	}
 	if constant.ErrorLogEnabled {
@@ -416,6 +450,32 @@ type Server struct {
 	httpServer *http.Server
 	listener   net.Listener
 	cancel     context.CancelFunc
+	sweepWG    sync.WaitGroup
+}
+
+func (h *Handler) seenErrorLog(key string) bool {
+	now := h.now().Unix()
+	const ttlSeconds = 360
+	h.errorLogSeenMu.Lock()
+	defer h.errorLogSeenMu.Unlock()
+	if h.errorLogSeen == nil {
+		h.errorLogSeen = make(map[string]int64, 128)
+	}
+	if exp, ok := h.errorLogSeen[key]; ok && exp > now {
+		return true
+	}
+	if len(h.errorLogSeen) >= 10000 {
+		for k, exp := range h.errorLogSeen {
+			if exp <= now {
+				delete(h.errorLogSeen, k)
+			}
+		}
+		if len(h.errorLogSeen) >= 10000 {
+			clear(h.errorLogSeen)
+		}
+	}
+	h.errorLogSeen[key] = now + ttlSeconds
+	return false
 }
 
 const (
@@ -550,7 +610,9 @@ func StartFromEnv() (*Server, error) {
 	}
 	sweepCtx, cancel := context.WithCancel(context.Background())
 	server.cancel = cancel
-	go runReservationSweeper(sweepCtx, reservationTTL)
+	if common.IsMasterNode {
+		server.sweepWG.Go(func() { runReservationSweeper(sweepCtx, reservationTTL) })
+	}
 	go func() {
 		if err := server.httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			common.SysError(common.LogText("data node control server stopped unexpectedly: %v", err))
@@ -574,5 +636,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.cancel != nil {
 		s.cancel()
 	}
-	return s.httpServer.Shutdown(ctx)
+	err := s.httpServer.Shutdown(ctx)
+	s.sweepWG.Wait()
+	return err
 }

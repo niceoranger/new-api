@@ -71,11 +71,11 @@ func (c DirectCharge) attempt() (SubscriptionSettleResult, error) {
 
 func (c DirectCharge) post(tx *gorm.DB, event *BillingEvent, token *Token, settlement *SubscriptionSettleResult) error {
 	var user User
-	if err := lockForUpdate(tx).Select("id", "quota", "username").First(&user, c.UserID).Error; err != nil {
+	if err := lockForUpdate(tx).Unscoped().Select("id", "quota", "username").First(&user, c.UserID).Error; err != nil {
 		return err
 	}
 	if c.TokenID > 0 {
-		if err := lockForUpdate(tx).Where("user_id = ?", c.UserID).First(token, c.TokenID).Error; err != nil {
+		if err := lockForUpdate(tx).Unscoped().Where("user_id = ?", c.UserID).First(token, c.TokenID).Error; err != nil {
 			return err
 		}
 	}
@@ -99,7 +99,7 @@ func (c DirectCharge) post(tx *gorm.DB, event *BillingEvent, token *Token, settl
 	}
 	event.UserBalanceAfter = balance
 	if c.SubscriptionID == 0 && delta != 0 {
-		if err := tx.Model(&user).UpdateColumn("quota", balance).Error; err != nil {
+		if err := tx.Unscoped().Model(&user).UpdateColumn("quota", balance).Error; err != nil {
 			return err
 		}
 	}

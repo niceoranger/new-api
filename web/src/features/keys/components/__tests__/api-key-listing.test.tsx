@@ -484,22 +484,23 @@ it.each([
   }
 )
 
-it('uses the legacy local cache when server status is unavailable', async () => {
+it('does not fall back to localStorage status when exporting credentials', async () => {
   const user = userEvent.setup()
   localStorage.setItem(
     'status',
     JSON.stringify({ server_address: 'https://legacy.example.com/proxy/' })
   )
-  await renderKeysPage(1, {}, null)
+  const { post } = await renderKeysPage(1, {}, null)
   const copy = vi.spyOn(navigator.clipboard, 'writeText')
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   await user.click(
     screen.getByRole('menuitem', { name: 'Copy Connection Info' })
   )
-  await waitFor(() => expect(copy).toHaveBeenCalledOnce())
-  expect(JSON.parse(await navigator.clipboard.readText())).toMatchObject({
-    url: 'https://legacy.example.com/proxy/',
-  })
+  expect(
+    await screen.findByText('URL must be a valid http(s) address')
+  ).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+  expect(copy).not.toHaveBeenCalled()
 })
 
 it('rejects a malformed public API URL before requesting a key for export', async () => {

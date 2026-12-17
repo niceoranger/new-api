@@ -425,7 +425,7 @@ func applyTokenQuotaDelta(id int, key string, delta int) error {
 }
 
 func increaseTokenQuotaTx(tx *gorm.DB, id int, quota int) error {
-	result := tx.Model(&Token{}).Where("id = ?", id).Updates(
+	result := tx.Unscoped().Model(&Token{}).Where("id = ?", id).Updates(
 		map[string]any{
 			"remain_quota":  gorm.Expr("remain_quota + ?", quota),
 			"used_quota":    gorm.Expr("used_quota - ?", quota),

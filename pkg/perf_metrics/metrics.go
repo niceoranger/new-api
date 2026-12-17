@@ -30,13 +30,16 @@ const recentSuccessSampleLimit = 24
 const recentSuccessHistoryHours = 7 * 24
 
 func Init() {
+	if common.IsDataNode {
+		return
+	}
 	go flushLoop()
 }
 
 // RecordRelayResult samples one finished relay exactly once, at the request
 // boundary, regardless of how many channel attempts it took.
 func RecordRelayResult(ctx context.Context, info *relaycommon.RelayInfo, apiErr *types.NewAPIError) {
-	if info == nil {
+	if common.IsDataNode || info == nil {
 		return
 	}
 	outcome := ClassifyRelayOutcome(ctx, info, apiErr)

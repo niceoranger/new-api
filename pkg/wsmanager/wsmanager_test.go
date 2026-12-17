@@ -20,6 +20,9 @@ func resetRegistryForTest() {
 	defer mu.Unlock()
 	registry = map[int]map[uint64]*entry{}
 	nextID = 0
+	draining = false
+	activeCount = 0
+	drained = nil
 }
 
 func TestCloseChannelClosesRegisteredConnectionsOnce(t *testing.T) {
@@ -185,4 +188,48 @@ func TestRedisChannelCloseEventsStayWithinDatabase(t *testing.T) {
 	// Redis processes the preceding publications before this successful one,
 	// so the retained registration proves isolation without sleeps or polling.
 	assert.Equal(t, 1, CloseChannel(10, "test cleanup"))
+}
+
+func TestCloseAllAndWaitWaitsForUnregisterAndClosesLateRegister(t *testing.T) {
+	resetRegistryForTest()
+	t.Cleanup(resetRegistryForTest)
+
+	closedReason := make(chan string, 1)
+	unregister := Register(10, KindRealtime, func(reason string) { closedReason <- reason })
+
+	drainDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		count, err := CloseAllAndWait(ctx, "server shutting down")
+		assert.Equal(t, 1, count)
+		drainDone <- err
+	}()
+
+	select {
+	case reason := <-closedReason:
+		assert.Equal(t, "server shutting down", reason)
+	case <-time.After(time.Second):
+		t.Fatal("expected active connection close callback")
+	}
+
+	// Late registration during drain closes immediately without blocking drain.
+	var lateReason string
+	lateUnregister := Register(10, KindResponses, func(reason string) { lateReason = reason })
+	assert.Equal(t, "server shutting down", lateReason)
+	lateUnregister()
+
+	select {
+	case err := <-drainDone:
+		t.Fatalf("CloseAllAndWait returned before unregister: %v", err)
+	default:
+	}
+
+	unregister()
+	select {
+	case err := <-drainDone:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("CloseAllAndWait did not finish after unregister")
+	}
 }

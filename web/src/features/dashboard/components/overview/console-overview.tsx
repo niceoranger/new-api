@@ -80,6 +80,7 @@ interface ChannelHealthRow {
   response_time: number
   requests: number
   successes: number
+  success_rate?: number | null
 }
 
 async function fetchChannelHealth(): Promise<ChannelHealthRow[]> {
@@ -196,10 +197,27 @@ export function ConsoleOverview() {
     const latencies = active
       .map((row) => row.response_time)
       .filter((value) => value > 0)
+    let successRate: number | null = null
+    if (requests > 0) {
+      successRate = (successes / requests) * 100
+    } else {
+      // Non-admin responses redact raw request/success counts and return only
+      // per-channel success_rate percentages.
+      const rates = rows
+        .map((row) => row.success_rate)
+        .filter(
+          (value): value is number =>
+            typeof value === 'number' && Number.isFinite(value) && value >= 0
+        )
+      if (rates.length > 0) {
+        successRate =
+          rates.reduce((sum, value) => sum + value, 0) / rates.length
+      }
+    }
     return {
       total: rows.length,
       active: active.length,
-      successRate: requests > 0 ? (successes / requests) * 100 : null,
+      successRate,
       avgLatency:
         latencies.length > 0
           ? latencies.reduce((sum, value) => sum + value, 0) / latencies.length
