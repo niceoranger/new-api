@@ -418,17 +418,25 @@ func TestConsoleFeaturesChannelAndModelHealth(t *testing.T) {
 	require.True(t, chanResp.Success)
 	require.Len(t, chanResp.Data, 2)
 	assert.Equal(t, common.ChannelStatusEnabled, chanResp.Data[0].Status)
+	assert.Equal(t, 1, chanResp.Data[0].ModelCount)
+	assert.Equal(t, float64(3000), chanResp.Data[0].AvgLatencyMs)
 	require.NotNil(t, chanResp.Data[0].SuccessRate)
 	assert.Equal(t, float64(100), *chanResp.Data[0].SuccessRate)
 	assert.Zero(t, chanResp.Data[0].Requests, "non-admin callers must not receive raw site-wide request counts")
 	assert.Zero(t, chanResp.Data[0].Successes)
+	require.NotEmpty(t, chanResp.Data[0].Series)
+	for _, bucket := range chanResp.Data[0].Series {
+		assert.Zero(t, bucket.Requests, "non-admin bucket series must redact request counts")
+		assert.Zero(t, bucket.Successes, "non-admin bucket series must redact success counts")
+	}
 	assert.Equal(t, common.ChannelStatusAutoDisabled, chanResp.Data[1].Status)
+	assert.Equal(t, 1, chanResp.Data[1].ModelCount)
 	require.NotNil(t, chanResp.Data[1].SuccessRate)
 	assert.Equal(t, float64(0), *chanResp.Data[1].SuccessRate)
 	assert.Zero(t, chanResp.Data[1].Requests)
 	assert.Zero(t, chanResp.Data[1].Successes)
 
-	// Admin callers still receive raw volume counts alongside success_rate.
+	// Admin callers hitting the same cached window still receive raw volume counts alongside series buckets.
 	wAdminChan := doJSONRequest(t, GetChannelStatus, http.MethodGet, "/api/channels/status", admin, nil, nil)
 	var adminChanResp struct {
 		Success bool                  `json:"success"`
@@ -439,8 +447,42 @@ func TestConsoleFeaturesChannelAndModelHealth(t *testing.T) {
 	require.Len(t, adminChanResp.Data, 2)
 	assert.Equal(t, int64(2), adminChanResp.Data[0].Requests)
 	assert.Equal(t, int64(2), adminChanResp.Data[0].Successes)
+	var adminBucketReqs int64
+	for _, bucket := range adminChanResp.Data[0].Series {
+		adminBucketReqs += bucket.Requests
+	}
+	assert.Equal(t, int64(2), adminBucketReqs)
 	assert.Equal(t, int64(2), adminChanResp.Data[1].Requests)
 	assert.Equal(t, int64(0), adminChanResp.Data[1].Successes)
+
+	// Unsupported hours parameter is rejected.
+	wBadHours := doJSONRequest(t, GetChannelStatus, http.MethodGet, "/api/channels/status?hours=999", user, nil, nil)
+	assert.Equal(t, http.StatusBadRequest, wBadHours.Code)
+
+	// Window parameter isolates older traffic into separate cache entries.
+	require.NoError(t, model.LOG_DB.Create(&model.Log{
+		UserId: admin.Id, CreatedAt: now - 10*3600, Type: model.LogTypeError, ModelName: "gpt-4o", ChannelId: chEnabled.Id,
+	}).Error)
+	model.ResetHealthCaches()
+	wSix := doJSONRequest(t, GetChannelStatus, http.MethodGet, "/api/channels/status?hours=6", admin, nil, nil)
+	var sixResp struct {
+		Success bool                  `json:"success"`
+		Data    []model.ChannelHealth `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wSix.Body.Bytes(), &sixResp))
+	require.True(t, sixResp.Success)
+	require.Len(t, sixResp.Data, 2)
+	assert.Equal(t, int64(2), sixResp.Data[0].Requests)
+	wDay := doJSONRequest(t, GetChannelStatus, http.MethodGet, "/api/channels/status?hours=24", admin, nil, nil)
+	var dayResp struct {
+		Success bool                  `json:"success"`
+		Data    []model.ChannelHealth `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wDay.Body.Bytes(), &dayResp))
+	require.True(t, dayResp.Success)
+	require.Len(t, dayResp.Data, 2)
+	assert.Equal(t, int64(3), dayResp.Data[0].Requests)
+	assert.GreaterOrEqual(t, len(dayResp.Data[0].Series), 2)
 
 	wModel := doJSONRequest(t, GetModelStatus, http.MethodGet, "/api/channels/model-status", user, nil, nil)
 	var modelResp struct {

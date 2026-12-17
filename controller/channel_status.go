@@ -56,7 +56,22 @@ func GetChannelStatus(c *gin.Context) {
 		}
 	}
 
-	health, err := model.GetChannelHealthForGroup(group, 24*time.Hour)
+	window := 24 * time.Hour
+	switch strings.TrimSpace(c.Query("hours")) {
+	case "", "24":
+		window = 24 * time.Hour
+	case "6":
+		window = 6 * time.Hour
+	case "72":
+		window = 72 * time.Hour
+	case "168":
+		window = 168 * time.Hour
+	default:
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+
+	health, err := model.GetChannelHealthForGroup(group, window)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -67,6 +82,10 @@ func GetChannelStatus(c *gin.Context) {
 		for i := range health {
 			health[i].Requests = 0
 			health[i].Successes = 0
+			for j := range health[i].Series {
+				health[i].Series[j].Requests = 0
+				health[i].Series[j].Successes = 0
+			}
 		}
 	}
 

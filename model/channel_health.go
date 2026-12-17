@@ -67,8 +67,8 @@ func ResetHealthCaches() {
 // sweepHealthCachesLocked drops expired entries so a per-user cache cannot grow
 // without bound on a long-running process. Callers must hold the write lock.
 func sweepHealthCachesLocked(now time.Time) {
-	const maxModelHealthCacheEntries = 4096
-	if now.Sub(healthCacheLastSweep) < time.Minute && len(modelHealthCache) < maxModelHealthCacheEntries {
+	const maxHealthCacheEntries = 4096
+	if now.Sub(healthCacheLastSweep) < time.Minute && len(modelHealthCache) < maxHealthCacheEntries && len(channelHealthCache) < maxHealthCacheEntries {
 		return
 	}
 	healthCacheLastSweep = now
@@ -82,9 +82,36 @@ func sweepHealthCachesLocked(now time.Time) {
 			delete(modelHealthCache, key)
 		}
 	}
-	if len(modelHealthCache) > maxModelHealthCacheEntries {
+	if len(channelHealthCache) > maxHealthCacheEntries {
+		clear(channelHealthCache)
+	}
+	if len(modelHealthCache) > maxHealthCacheEntries {
 		clear(modelHealthCache)
 	}
+}
+
+func cloneChannelHealth(items []ChannelHealth) []ChannelHealth {
+	cloned := slices.Clone(items)
+	for i := range cloned {
+		if cloned[i].SuccessRate != nil {
+			rate := *cloned[i].SuccessRate
+			cloned[i].SuccessRate = &rate
+		}
+		if cloned[i].Series != nil {
+			cloned[i].Series = slices.Clone(cloned[i].Series)
+		}
+	}
+	return cloned
+}
+
+// ChannelHealthBucket captures one non-empty time slice inside a channel's
+// rolling health window. Requests and Successes are redacted for non-admins.
+type ChannelHealthBucket struct {
+	Ts           int64   `json:"ts"`
+	SuccessRate  float64 `json:"success_rate"`
+	AvgLatencyMs float64 `json:"avg_latency_ms,omitempty"`
+	Requests     int64   `json:"requests,omitempty"`
+	Successes    int64   `json:"successes,omitempty"`
 }
 
 // ChannelHealth is the sanitized, user-facing view of a channel: no key, base
@@ -95,11 +122,14 @@ type ChannelHealth struct {
 	Status       int      `json:"status"`
 	ResponseTime int      `json:"response_time"`
 	TestTime     int64    `json:"test_time"`
+	AvgLatencyMs float64  `json:"avg_latency_ms,omitempty"`
+	ModelCount   int      `json:"model_count,omitempty"`
 	SuccessRate  *float64 `json:"success_rate,omitempty"`
 	// Requests and Successes cover the health window, not all time.
 	// Controllers redact raw volume for non-admin callers.
-	Requests  int64 `json:"requests,omitempty"`
-	Successes int64 `json:"successes,omitempty"`
+	Requests  int64                 `json:"requests,omitempty"`
+	Successes int64                 `json:"successes,omitempty"`
+	Series    []ChannelHealthBucket `json:"series,omitempty"`
 }
 
 // GetChannelHealthForGroup returns all channels configured for a group (including
@@ -110,41 +140,55 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 		return nil, errors.New("group is required")
 	}
 
+	windowSec := max(int64(0), int64(window/time.Second))
+	cacheKey := fmt.Sprintf("%s:%d", group, windowSec)
+
 	now := time.Now()
 	healthCacheMu.RLock()
-	if entry, ok := channelHealthCache[group]; ok && now.Before(entry.expiresAt) {
-		items := slices.Clone(entry.items)
+	if entry, ok := channelHealthCache[cacheKey]; ok && now.Before(entry.expiresAt) {
+		items := cloneChannelHealth(entry.items)
 		healthCacheMu.RUnlock()
 		return items, nil
 	}
 	healthCacheMu.RUnlock()
 
-	raw, err, _ := channelHealthFlight.Do(group, func() (any, error) {
+	raw, err, _ := channelHealthFlight.Do(cacheKey, func() (any, error) {
 		now := time.Now()
 		healthCacheMu.RLock()
-		if entry, ok := channelHealthCache[group]; ok && now.Before(entry.expiresAt) {
-			items := slices.Clone(entry.items)
+		if entry, ok := channelHealthCache[cacheKey]; ok && now.Before(entry.expiresAt) {
+			items := cloneChannelHealth(entry.items)
 			healthCacheMu.RUnlock()
 			return items, nil
 		}
 		healthCacheMu.RUnlock()
 
-		var channelIds []int
+		type channelAbilitySummary struct {
+			ChannelId  int
+			ModelCount int
+		}
+		var abilityRows []channelAbilitySummary
 		if err := DB.Model(&Ability{}).
+			Select("channel_id, COUNT(DISTINCT model) AS model_count").
 			Where(commonGroupCol+" = ?", group).
-			Distinct("channel_id").
-			Pluck("channel_id", &channelIds).Error; err != nil {
+			Group("channel_id").
+			Scan(&abilityRows).Error; err != nil {
 			return nil, err
 		}
-		if len(channelIds) == 0 {
+		if len(abilityRows) == 0 {
 			healthCacheMu.Lock()
-			channelHealthCache[group] = cachedChannelHealth{
+			channelHealthCache[cacheKey] = cachedChannelHealth{
 				expiresAt: now.Add(channelHealthCacheTTL),
 				items:     []ChannelHealth{},
 			}
 			sweepHealthCachesLocked(now)
 			healthCacheMu.Unlock()
 			return []ChannelHealth{}, nil
+		}
+		channelIds := make([]int, 0, len(abilityRows))
+		modelCounts := make(map[int]int, len(abilityRows))
+		for _, row := range abilityRows {
+			channelIds = append(channelIds, row.ChannelId)
+			modelCounts[row.ChannelId] = row.ModelCount
 		}
 
 		// Exclude manually disabled (maintenance/decommissioned) channels from
@@ -159,7 +203,7 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 		}
 		if len(channels) == 0 {
 			healthCacheMu.Lock()
-			channelHealthCache[group] = cachedChannelHealth{
+			channelHealthCache[cacheKey] = cachedChannelHealth{
 				expiresAt: now.Add(channelHealthCacheTTL),
 				items:     []ChannelHealth{},
 			}
@@ -172,52 +216,115 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 			visibleIds = append(visibleIds, ch.Id)
 		}
 
-		since := now.Add(-window).Unix()
-		type aggregate struct {
-			ChannelId int
-			Requests  int64
-			Successes int64
+		bucketSeconds := int64(3600)
+		switch {
+		case window > 0 && window <= 6*time.Hour:
+			bucketSeconds = 900
+		case window <= 24*time.Hour:
+			bucketSeconds = 3600
+		case window <= 72*time.Hour:
+			bucketSeconds = 10800
+		default:
+			bucketSeconds = 21600
 		}
-		var aggregates []aggregate
+
+		nowTs := now.Unix()
+		since := nowTs
+		if windowSec > 0 {
+			// Align the oldest edge to a bucket boundary so the earliest cell
+			// is never truncated, matching perf_metrics queryWindow semantics.
+			slots := max(int64(1), windowSec/bucketSeconds)
+			since = max(int64(0), nowTs-nowTs%bucketSeconds-(slots-1)*bucketSeconds)
+		}
+
+		bucketExpr := fmt.Sprintf("created_at - (created_at %% %d)", bucketSeconds)
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			bucketExpr = fmt.Sprintf("intDiv(created_at, %d) * %d", bucketSeconds, bucketSeconds)
+		}
+
+		type bucketAggregate struct {
+			ChannelId    int
+			BucketTs     int64
+			Requests     int64
+			Successes    int64
+			LatencySum   int64
+			LatencyCount int64
+		}
+		var aggregates []bucketAggregate
+		selectClause := "channel_id, " + bucketExpr + " AS bucket_ts, COUNT(*) AS requests, SUM(CASE WHEN type = ? THEN 1 ELSE 0 END) AS successes, SUM(CASE WHEN type = ? AND use_time > 0 THEN use_time ELSE 0 END) AS latency_sum, SUM(CASE WHEN type = ? AND use_time > 0 THEN 1 ELSE 0 END) AS latency_count"
 		if err := LOG_DB.Model(&Log{}).
-			Select("channel_id, COUNT(*) AS requests, SUM(CASE WHEN type = ? THEN 1 ELSE 0 END) AS successes", LogTypeConsume).
+			Select(selectClause, LogTypeConsume, LogTypeConsume, LogTypeConsume).
 			Where("channel_id IN ?", visibleIds).
 			Where("created_at >= ?", since).
 			Where("type IN ?", []int{LogTypeConsume, LogTypeError}).
-			Group("channel_id").
+			Group("channel_id, " + bucketExpr).
+			Order("channel_id asc, " + bucketExpr + " asc").
 			Scan(&aggregates).Error; err != nil {
 			return nil, err
 		}
 
-		byChannel := make(map[int]aggregate, len(aggregates))
-		for _, row := range aggregates {
-			byChannel[row.ChannelId] = row
+		type channelTotals struct {
+			requests     int64
+			successes    int64
+			latencySum   int64
+			latencyCount int64
+			series       []ChannelHealthBucket
 		}
-
-		health := make([]ChannelHealth, 0, len(channels))
-		for _, channel := range channels {
-			row := byChannel[channel.Id]
-			var successRate *float64
-			if row.Requests > 0 {
-				rate := (float64(row.Successes) / float64(row.Requests)) * 100
-				successRate = &rate
+		byChannel := make(map[int]*channelTotals, len(channels))
+		for _, row := range aggregates {
+			if row.Requests <= 0 {
+				continue
 			}
-			health = append(health, ChannelHealth{
-				Id:           channel.Id,
-				Name:         fmt.Sprintf("Channel #%d", channel.Id),
-				Status:       channel.Status,
-				ResponseTime: channel.ResponseTime,
-				TestTime:     channel.TestTime,
-				SuccessRate:  successRate,
+			totals := byChannel[row.ChannelId]
+			if totals == nil {
+				totals = &channelTotals{}
+				byChannel[row.ChannelId] = totals
+			}
+			totals.requests += row.Requests
+			totals.successes += row.Successes
+			totals.latencySum += row.LatencySum
+			totals.latencyCount += row.LatencyCount
+			bucketRate := math.Round((float64(row.Successes)/float64(row.Requests))*10000) / 100
+			var bucketLatencyMs float64
+			if row.LatencyCount > 0 {
+				bucketLatencyMs = math.Round((float64(row.LatencySum)*1000/float64(row.LatencyCount))*100) / 100
+			}
+			totals.series = append(totals.series, ChannelHealthBucket{
+				Ts:           row.BucketTs,
+				SuccessRate:  bucketRate,
+				AvgLatencyMs: bucketLatencyMs,
 				Requests:     row.Requests,
 				Successes:    row.Successes,
 			})
 		}
 
+		health := make([]ChannelHealth, 0, len(channels))
+		for _, channel := range channels {
+			item := ChannelHealth{
+				Id:           channel.Id,
+				Name:         fmt.Sprintf("Channel #%d", channel.Id),
+				Status:       channel.Status,
+				ResponseTime: channel.ResponseTime,
+				TestTime:     channel.TestTime,
+				ModelCount:   modelCounts[channel.Id],
+			}
+			if totals := byChannel[channel.Id]; totals != nil && totals.requests > 0 {
+				rate := (float64(totals.successes) / float64(totals.requests)) * 100
+				item.SuccessRate = &rate
+				item.Requests = totals.requests
+				item.Successes = totals.successes
+				item.Series = totals.series
+				if totals.latencyCount > 0 {
+					item.AvgLatencyMs = math.Round((float64(totals.latencySum)*1000/float64(totals.latencyCount))*100) / 100
+				}
+			}
+			health = append(health, item)
+		}
+
 		healthCacheMu.Lock()
-		channelHealthCache[group] = cachedChannelHealth{
+		channelHealthCache[cacheKey] = cachedChannelHealth{
 			expiresAt: now.Add(channelHealthCacheTTL),
-			items:     slices.Clone(health),
+			items:     cloneChannelHealth(health),
 		}
 		sweepHealthCachesLocked(now)
 		healthCacheMu.Unlock()
@@ -226,7 +333,7 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 	if err != nil {
 		return nil, err
 	}
-	return slices.Clone(raw.([]ChannelHealth)), nil
+	return cloneChannelHealth(raw.([]ChannelHealth)), nil
 }
 
 // ModelHealth is the per-model health derived from the user's own traffic.
