@@ -5871,6 +5871,7 @@
     "Quick Setup from Preset": "Thiết lập nhanh từ cấu hình sẵn",
     "Quota": "Hạn ngạch",
     "Quota ({{currency}})": "Hạn mức ({{currency}})",
+    "Quota {{percent}}%": "Hạn mức {{percent}}%",
     "Quota adjusted successfully": "Điều chỉnh hạn mức thành công",
     "Quota adjustment details": "Chi tiết điều chỉnh hạn mức",
     "Quota after adjustment": "Hạn mức sau điều chỉnh",

@@ -132,12 +132,15 @@ export function buildPoolAccounts(params: {
   return accounts
 }
 
-/** How full a quota window is, in whole percent clamped to 0..100. */
-export function windowUsedPercent(window: ChannelBalanceWindow): number {
+/** How much of a quota window is left, in whole percent clamped to 0..100. */
+export function windowRemainingPercent(window: ChannelBalanceWindow): number {
   if (!(window.limit > 0)) return 0
   return Math.max(
     0,
-    Math.min(100, Math.round((window.used / window.limit) * 100))
+    Math.min(
+      100,
+      Math.round(((window.limit - window.used) / window.limit) * 100)
+    )
   )
 }
 

@@ -22,7 +22,7 @@ import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
 import { resolveLocalizedText } from '@/lib/localized-text'
 
-import { formatPoolTime, windowUsedPercent } from '../lib/pool-accounts'
+import { formatPoolTime, windowRemainingPercent } from '../lib/pool-accounts'
 import type { PoolAccount } from '../types'
 
 type PoolAccountQuotaProps = {
@@ -44,7 +44,7 @@ export function PoolAccountQuota(props: PoolAccountQuotaProps) {
       {account.windows.map((window) => {
         const name =
           resolveLocalizedText(window.name, locale ?? 'en') || t('Window')
-        const percent = windowUsedPercent(window)
+        const percent = windowRemainingPercent(window)
         const resetAt = formatPoolTime(window.resetAt, locale)
         return (
           <div
@@ -54,7 +54,7 @@ export function PoolAccountQuota(props: PoolAccountQuotaProps) {
             <div className='flex items-center justify-between gap-2 text-xs'>
               <span className='truncate'>{name}</span>
               <span className='text-muted-foreground shrink-0 tabular-nums'>
-                {t('{{percent}}% used', { percent })}
+                {t('Quota {{percent}}%', { percent })}
               </span>
             </div>
             <Progress value={percent} aria-label={name} />

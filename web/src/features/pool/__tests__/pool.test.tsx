@@ -331,13 +331,13 @@ test('shows pool channels with each account status and quota window', async () =
   const rowB = findAccountRow('dev-b@example.com')
   expect(within(rowA).getByText('Enabled')).toBeVisible()
   expect(within(rowA).getByText('5-hour window')).toBeVisible()
-  expect(within(rowA).getByText('36% used')).toBeVisible()
+  expect(within(rowA).getByText('Quota 65%')).toBeVisible()
   expect(within(rowA).getByText(/Resets at/)).toBeVisible()
   expect(within(rowB).getByText('Needs login')).toBeVisible()
   expect(
     within(rowB).getByText('ChatGPT account quota is used up')
   ).toBeVisible()
-  expect(within(rowB).getByText('100% used')).toBeVisible()
+  expect(within(rowB).getByText('Quota 0%')).toBeVisible()
 })
 
 test('shows the quota failure reason under the last reading and under Not synced', async () => {
@@ -373,7 +373,7 @@ test('shows the quota failure reason under the last reading and under Not synced
   await screen.findByText('dev-a@example.com')
 
   const rowA = findAccountRow('dev-a@example.com')
-  expect(within(rowA).getByText('20% used')).toBeVisible()
+  expect(within(rowA).getByText('Quota 80%')).toBeVisible()
   expect(
     within(rowA).getByText('ChatGPT usage request failed with status 403')
   ).toBeVisible()

@@ -5871,6 +5871,7 @@
     "Quick Setup from Preset": "从预设快速设置",
     "Quota": "额度",
     "Quota ({{currency}})": "额度 ({{currency}})",
+    "Quota {{percent}}%": "额度 {{percent}}%",
     "Quota adjusted successfully": "调整额度成功",
     "Quota adjustment details": "额度调整详情",
     "Quota after adjustment": "调整后额度",

@@ -5871,6 +5871,7 @@
     "Quick Setup from Preset": "Быстрая настройка из предустановки",
     "Quota": "Квота",
     "Quota ({{currency}})": "Квота ({{currency}})",
+    "Quota {{percent}}%": "Квота {{percent}}%",
     "Quota adjusted successfully": "Квота успешно изменена",
     "Quota adjustment details": "Подробности изменения квоты",
     "Quota after adjustment": "Квота после изменения",

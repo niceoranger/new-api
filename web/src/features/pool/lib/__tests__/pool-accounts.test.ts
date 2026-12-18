@@ -24,7 +24,7 @@ import { channelSchema } from '@/features/channels/types'
 import {
   buildPoolAccounts,
   isPoolChannel,
-  windowUsedPercent,
+  windowRemainingPercent,
 } from '../pool-accounts'
 
 function poolChannel(overrides: Record<string, unknown> = {}) {
@@ -197,9 +197,15 @@ test('a credential that needs a login is marked disabled without a key status', 
   })
 })
 
-test('window usage percent is rounded and clamped', () => {
-  expect(windowUsedPercent({ name: 'window', used: 35.5, limit: 100 })).toBe(36)
-  expect(windowUsedPercent({ name: 'window', used: 120, limit: 100 })).toBe(100)
-  expect(windowUsedPercent({ name: 'window', used: -1, limit: 100 })).toBe(0)
-  expect(windowUsedPercent({ name: 'window', used: 5, limit: 0 })).toBe(0)
+test('window remaining percent is rounded and clamped', () => {
+  expect(
+    windowRemainingPercent({ name: 'window', used: 35.5, limit: 100 })
+  ).toBe(65)
+  expect(
+    windowRemainingPercent({ name: 'window', used: 120, limit: 100 })
+  ).toBe(0)
+  expect(windowRemainingPercent({ name: 'window', used: -1, limit: 100 })).toBe(
+    100
+  )
+  expect(windowRemainingPercent({ name: 'window', used: 5, limit: 0 })).toBe(0)
 })

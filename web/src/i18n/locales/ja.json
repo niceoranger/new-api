@@ -5871,6 +5871,7 @@
     "Quick Setup from Preset": "プリセットからクイックセットアップ",
     "Quota": "クォータ",
     "Quota ({{currency}})": "クォータ ({{currency}})",
+    "Quota {{percent}}%": "クォータ {{percent}}%",
     "Quota adjusted successfully": "クォータの調整に成功しました",
     "Quota adjustment details": "クォータ調整の詳細",
     "Quota after adjustment": "調整後のクォータ",
