@@ -206,9 +206,11 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 
 	if tieredResult != nil {
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
-			quota, clamp := common.QuotaFromDecimalChecked(decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup).
-				Mul(decimal.NewFromFloat(snap.GroupRatio)).
-				Add(summary.ToolCallSurchargeQuota))
+			modelQuota := decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup).Mul(decimal.NewFromFloat(snap.GroupRatio))
+			if snap.ChannelRatio > 0 && snap.ChannelRatio < 1 {
+				modelQuota = modelQuota.Mul(decimal.NewFromFloat(snap.ChannelRatio))
+			}
+			quota, clamp := common.QuotaFromDecimalChecked(modelQuota.Add(summary.ToolCallSurchargeQuota))
 			noteQuotaClamp(relayInfo, clamp)
 			return quota
 		}

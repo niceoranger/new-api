@@ -291,6 +291,7 @@ export type BillingSettings = {
   'general_setting.custom_currency_exchange_rate': number
   DisplayInCurrencyEnabled: boolean
   DisplayTokenStatEnabled: boolean
+  ChannelModelRatio: string
   ModelPrice: string
   ModelRatio: string
   CacheRatio: string

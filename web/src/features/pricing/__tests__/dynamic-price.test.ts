@@ -26,6 +26,7 @@ import { parseTiersFromExpr } from '../lib/billing-expr'
 import { getBillingModeLabelKey } from '../lib/billing-mode'
 import {
   getCardExamplePrice,
+  getDynamicDisplayRatios,
   getDynamicPriceUnitLabelKey,
   getDynamicPricingSummary,
   getDynamicPricingTiers,
@@ -116,6 +117,30 @@ test.each([
 )
 
 describe('expression price summaries', () => {
+  test.each([
+    { standard: 0.1, discounted: 2, expected: '$0.4' },
+    { standard: 0, discounted: 2, expected: '$0' },
+    { standard: 1, discounted: 0, expected: '$0' },
+  ])(
+    'does not advertise a discount when the best group costs $expected',
+    ({ standard, discounted, expected }) => {
+      const model = pricingModel({
+        billing_mode: 'tiered_expr',
+        billing_expr: 'tier("base", p * 4)',
+        enable_groups: ['standard', 'discounted'],
+        group_ratio: { standard, discounted },
+        channel_ratios: { discounted: [0.15, 1] },
+      })
+      const entry = getDynamicPricingSummary(model, {
+        tokenUnit: 'M',
+        ...getDynamicDisplayRatios(model),
+      })?.primaryEntries[0]
+      expect(entry?.formatted).toBe(expected)
+      expect(entry?.originalFormatted).toBeUndefined()
+      expect(entry?.isStartingPrice).toBeFalsy()
+    }
+  )
+
   test('keeps request prices unchanged by token units and separates mixed billing units', () => {
     const model = pricingModel({
       billing_mode: 'tiered_expr',

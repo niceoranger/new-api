@@ -206,6 +206,7 @@ func InitOptionMap() {
 	common.OptionMap["ModelPrice"] = ratio_setting.ModelPrice2JSONString()
 	common.OptionMap["CacheRatio"] = ratio_setting.CacheRatio2JSONString()
 	common.OptionMap["CreateCacheRatio"] = ratio_setting.CreateCacheRatio2JSONString()
+	common.OptionMap[ratio_setting.ChannelModelRatioOption] = ratio_setting.ChannelModelRatioJSON()
 	common.OptionMap["GroupRatio"] = ratio_setting.GroupRatio2JSONString()
 	common.OptionMap["GroupGroupRatio"] = ratio_setting.GroupGroupRatio2JSONString()
 	common.OptionMap["UserUsableGroups"] = setting.UserUsableGroups2JSONString()
@@ -334,6 +335,10 @@ func validateOptionValue(key string, value string) error {
 	if key == "ResendKeyConfigured" {
 		return common.NewMessage("Resend key configuration status is read-only")
 	}
+	if key == ratio_setting.ChannelModelRatioOption {
+		_, err := ratio_setting.ParseChannelModelRatios(value)
+		return err
+	}
 	if key == operation_setting.ToolPriceOptionKey {
 		return operation_setting.ValidateToolPricesJSON(value)
 	}
@@ -362,6 +367,10 @@ func UpdateOption(key string, value string) error {
 	}
 	if IsModelPricingOption(key) {
 		return UpdateModelPricingOptions(map[string]string{key: value})
+	}
+	if key == ratio_setting.ChannelModelRatioOption {
+		// Never publish a discount when its database write failed.
+		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if err := validateOptionValue(key, value); err != nil {
 		return err
@@ -476,6 +485,16 @@ func updateOptionMap(key string, value string) error {
 // applyOptionValue updates runtime settings under common.OptionMapRWMutex.
 // The caller publishes either an individual option or a complete snapshot.
 func applyOptionValue(key, value string) (err error) {
+	if key == ratio_setting.ChannelModelRatioOption {
+		if err := ratio_setting.LoadChannelModelRatios(value); err != nil {
+			return err
+		}
+		if common.OptionMap[key] != value {
+			InvalidatePricingCache()
+		}
+		common.OptionMap[key] = value
+		return nil
+	}
 	common.OptionMap[key] = value
 	// 检查是否是模型配置 - 使用更规范的方式处理
 	if handleConfigUpdate(key, value) {

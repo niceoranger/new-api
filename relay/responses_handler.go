@@ -80,6 +80,12 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 
 	usageDto := usage.(*dto.Usage)
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact {
+		// A same-model compact response already has the selected route's
+		// frozen expression. Do not re-read live prices after the request.
+		if snap := info.TieredBillingSnapshot; snap != nil && snap.ModelName == info.GetBillingModelName() {
+			service.PostTextConsumeQuota(c, info, usageDto, nil)
+			return nil
+		}
 		originModelName := info.OriginModelName
 		originPriceData := info.PriceData
 

@@ -24,7 +24,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import {
-  getDynamicDisplayGroupRatio,
+  getDynamicDisplayRatios,
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
@@ -32,7 +32,7 @@ import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, stripTrailingZeros } from '../lib/price'
 import type { PricingModel } from '../types'
-import type { ModelPriceCellOptions } from './model-price-cell'
+import { PriceValue, type ModelPriceCellOptions } from './model-price-cell'
 
 export function CachedPriceCell(props: {
   model: PricingModel
@@ -60,7 +60,7 @@ export function CachedPriceCell(props: {
         showRechargePrice,
         priceRate,
         usdExchangeRate,
-        groupRatioMultiplier: getDynamicDisplayGroupRatio(model, selectedGroup),
+        ...getDynamicDisplayRatios(model, selectedGroup),
       }),
     // Currency is read indirectly by the price formatter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -108,7 +108,14 @@ export function CachedPriceCell(props: {
               </span>
             )}
             <span className='font-mono text-sm tabular-nums'>
-              {stripTrailingZeros(entry.formatted)}
+              <PriceValue
+                value={stripTrailingZeros(entry.formatted)}
+                original={
+                  entry.originalFormatted &&
+                  stripTrailingZeros(entry.originalFormatted)
+                }
+                isStartingPrice={entry.isStartingPrice}
+              />
             </span>
           </div>
         ))}

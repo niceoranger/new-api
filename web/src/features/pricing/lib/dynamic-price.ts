@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 
-import { TOKEN_UNIT_DIVISORS } from '../constants'
+import { FILTER_ALL, TOKEN_UNIT_DIVISORS } from '../constants'
 import type {
   BillingUsageSchema,
   BillingUsageUnit,
@@ -41,7 +41,7 @@ import {
   getTierCachePricingMode,
   type CachePricingMode,
 } from './cache-pricing'
-import { getDisplayGroupRatio } from './model-helpers'
+import { getConfiguredGroupRatio, getDisplayGroupRatio } from './model-helpers'
 import { withPluginPricing } from './plugin-pricing'
 import {
   evaluateTaskVisualConfig,
@@ -59,6 +59,8 @@ export type DynamicPriceOptions = {
   priceRate?: number
   usdExchangeRate?: number
   groupRatioMultiplier?: number
+  channelRatio?: number
+  isStartingPrice?: boolean
   usageSchema?: BillingUsageSchema
   now?: Date
 }
@@ -74,6 +76,8 @@ export type DynamicPriceEntry = {
   labelKind: DynamicPriceLabelKind
   value: number
   formatted: string
+  originalFormatted?: string
+  isStartingPrice?: boolean
   formattedRange?: string
   minValue?: number
   maxValue?: number
@@ -188,11 +192,64 @@ export function getTaskPricingUnit(
   return primaryField?.[1].unit ?? null
 }
 
-export function getDynamicDisplayGroupRatio(
+export function getChannelRatios(model: PricingModel, group: string): number[] {
+  const ratios = model.channel_ratios?.[group]
+  if (
+    !Array.isArray(ratios) ||
+    !ratios.length ||
+    model.billing_mode !== 'tiered_expr' ||
+    model.billing_plugin_variants?.length ||
+    hasTaskUsageSchema(model)
+  ) {
+    return [1]
+  }
+  return ratios
+}
+
+export function getDynamicDisplayRatios(
   model: PricingModel,
   selectedGroup?: string
-): number {
-  return getDisplayGroupRatio(model, selectedGroup)
+): Pick<
+  DynamicPriceOptions,
+  'groupRatioMultiplier' | 'channelRatio' | 'isStartingPrice'
+> {
+  const groups = model.enable_groups
+  if (!model.channel_ratios || !groups?.length) {
+    return { groupRatioMultiplier: getDisplayGroupRatio(model, selectedGroup) }
+  }
+
+  const candidates =
+    selectedGroup &&
+    selectedGroup !== FILTER_ALL &&
+    groups.includes(selectedGroup)
+      ? [selectedGroup]
+      : groups
+  // Keep the original and discounted price on the same route. The API sorts
+  // each group's distinct channel multipliers from lowest to highest.
+  let best = {
+    groupRatioMultiplier: Infinity,
+    channelRatio: 1,
+    isStartingPrice: false,
+  }
+  for (const group of candidates) {
+    const groupRatioMultiplier = getConfiguredGroupRatio(
+      model.group_ratio ?? {},
+      group
+    )
+    const ratios = getChannelRatios(model, group)
+    const channelRatio = ratios[0]
+    if (
+      groupRatioMultiplier * channelRatio <
+      best.groupRatioMultiplier * best.channelRatio
+    ) {
+      best = {
+        groupRatioMultiplier,
+        channelRatio,
+        isStartingPrice: ratios.length > 1,
+      }
+    }
+  }
+  return best
 }
 
 function applyRechargeRate(
@@ -286,6 +343,27 @@ export function hasDynamicRequestRules(model: PricingModel): boolean {
   return compiled.status === 'ready' && compiled.requestRules.length > 0
 }
 
+function formatExpressionPrice(
+  value: number,
+  options: DynamicPriceOptions,
+  format: typeof formatDynamicUnitPrice
+): Pick<
+  DynamicPriceEntry,
+  'formatted' | 'originalFormatted' | 'isStartingPrice'
+> {
+  const originalFormatted = format(value, options)
+  const ratio = options.channelRatio ?? 1
+  if (ratio === 1 || !value) return { formatted: originalFormatted }
+
+  const formatted = format(value * ratio, options)
+  if (formatted === originalFormatted) return { formatted }
+  return {
+    formatted,
+    originalFormatted,
+    isStartingPrice: options.isStartingPrice,
+  }
+}
+
 export function getDynamicPriceEntries(
   tier: DynamicPricingTier | null,
   options: DynamicPriceOptions
@@ -304,7 +382,11 @@ export function getDynamicPriceEntries(
         shortLabel: tier.imageCount ? 'Per image' : 'Per-call',
         labelKind: 'i18n',
         value: tier.fixedPrice,
-        formatted: formatTaskUsageUnitPrice(tier.fixedPrice, options),
+        ...formatExpressionPrice(
+          tier.fixedPrice,
+          options,
+          formatTaskUsageUnitPrice
+        ),
         unit: tier.imageCount ? 'image' : 'request',
       },
     ]
@@ -373,7 +455,7 @@ export function getDynamicPriceEntries(
         shortLabel,
         labelKind: 'i18n' as const,
         value,
-        formatted: formatDynamicUnitPrice(value, options),
+        ...formatExpressionPrice(value, options, formatDynamicUnitPrice),
         unit: 'token' as const,
         variable,
       },

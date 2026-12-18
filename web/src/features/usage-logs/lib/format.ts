@@ -30,6 +30,7 @@ import {
 } from '@/features/pricing/lib/cache-pricing'
 import { translateServerText } from '@/lib/server-error-message'
 
+import { LOG_TYPE_ENUM } from '../constants'
 import type { UsageLog } from '../data/schema'
 import type { LogOtherData } from '../types'
 import { buildQuotaAuditOperation } from './quota-audit-operation'
@@ -101,6 +102,27 @@ export function isViolationFeeLog(other: LogOtherData | null): boolean {
 
 function isPositiveFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+// The settled quota already includes this multiplier on the model price only.
+export function formatChannelMultiplier(
+  log: UsageLog,
+  other: LogOtherData | null,
+  formatRatio: (ratio: number) => string
+): string | null {
+  const ratio = other?.channel_ratio
+  if (
+    !isPositiveFiniteNumber(ratio) ||
+    ratio >= 1 ||
+    log.type !== LOG_TYPE_ENUM.CONSUME ||
+    other?.billing_mode !== 'tiered_expr' ||
+    isViolationFeeLog(other)
+  ) {
+    return null
+  }
+  // Preserve discounts that would round to 0x or 1x at the usual precision.
+  const formatted = formatRatio(ratio)
+  return `${Number(formatted) === ratio ? formatted : ratio}x`
 }
 
 function hasLegacySearchSurcharge(

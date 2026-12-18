@@ -27,6 +27,7 @@ var dataNodeOptionKeys = []string{
 	"ModelRatio", "ModelPrice", "CompletionRatio", "CacheRatio", "CreateCacheRatio",
 	"ImageRatio", "AudioRatio", "AudioCompletionRatio",
 	"billing_setting.billing_mode", "billing_setting.billing_expr", operation_setting.ToolPriceOptionKey,
+	ratio_setting.ChannelModelRatioOption,
 	"QuotaPerUnit", "SelfUseModeEnabled", "quota_setting.enable_free_model_pre_consume", "quota_setting.pre_consume_multiplier",
 	"GroupRatio", "GroupGroupRatio", "UserUsableGroups", "group_ratio_setting.group_special_usable_group",
 	"AutoGroups", "MaxTokenAutoGroups",
@@ -58,6 +59,7 @@ func DataNodeOptions() map[string]string {
 			options[key] = value
 		}
 	}
+	options[ratio_setting.ChannelModelRatioOption] = ratio_setting.ChannelModelRatioJSON()
 	// Legacy and namespaced group options write to the same runtime maps.
 	// Their original strings can disagree, so send just the effective values.
 	options["GroupRatio"] = ratio_setting.GroupRatio2JSONString()
@@ -183,6 +185,9 @@ func validateDataNodeOption(key, value string) error {
 		}
 	case "quota_setting.pre_consume_multiplier":
 		return operation_setting.ValidateQuotaOption(key, value)
+	case ratio_setting.ChannelModelRatioOption:
+		_, err := ratio_setting.ParseChannelModelRatios(value)
+		return err
 	case operation_setting.ToolPriceOptionKey:
 		return operation_setting.ValidateToolPricesJSON(value)
 	case "SelfUseModeEnabled", "ModelRequestRateLimitEnabled", "quota_setting.enable_free_model_pre_consume",

@@ -31,7 +31,7 @@ import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import {
   getCardExamplePrice,
-  getDynamicDisplayGroupRatio,
+  getDynamicDisplayRatios,
   getDynamicPriceUnitLabelKey,
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
@@ -44,6 +44,7 @@ import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, PriceType, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelPerfBadge, type ModelPerfBadgeData } from './model-perf-badge'
+import { PriceValue } from './model-price-cell'
 
 export interface ModelCardProps {
   model: PricingModel
@@ -82,10 +83,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       showRechargePrice,
       priceRate,
       usdExchangeRate,
-      groupRatioMultiplier: getDynamicDisplayGroupRatio(
-        model,
-        props.selectedGroup
-      ),
+      ...getDynamicDisplayRatios(model, props.selectedGroup),
     }),
     [
       model,
@@ -170,7 +168,13 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                     </span>
                   )}
                   <span className='flex flex-wrap items-baseline gap-x-1 font-mono text-sm font-semibold tabular-nums'>
-                    <span>{entry.formattedRange ?? entry.formatted}</span>
+                    <span>
+                      <PriceValue
+                        value={entry.formattedRange ?? entry.formatted}
+                        original={entry.originalFormatted}
+                        isStartingPrice={entry.isStartingPrice}
+                      />
+                    </span>
                     <span className='text-muted-foreground text-xs font-normal whitespace-nowrap'>
                       {' '}
                       / {unitLabel}

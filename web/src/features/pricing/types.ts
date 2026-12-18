@@ -81,6 +81,8 @@ export type PricingModel = {
   supported_endpoint_types?: string[]
   key?: string
   group_ratio?: Record<string, number>
+  /** Distinct channel multipliers, ascending. Groups without a discount are omitted. */
+  channel_ratios?: Record<string, number[]>
   /** Billing mode (e.g. "tiered_expr") used to flag dynamic pricing */
   billing_mode?: string
   /** Raw expression describing dynamic / tiered billing */

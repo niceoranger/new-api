@@ -56,6 +56,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import { LOG_TYPE_ALL_VALUE } from '../../constants'
 import type { UsageLog } from '../../data/schema'
 import {
+  formatChannelMultiplier,
   formatModelName,
   decodeBillingExprB64,
   getTieredBillingSummary,
@@ -844,6 +845,11 @@ export function useCommonLogsColumns(
             i18n.language,
             usageSchema
           )
+          const channelMultiplier = formatChannelMultiplier(
+            log,
+            other,
+            formatRatioCompact
+          )
           const primary = segments[0]
           const hasMore = segments.length > 1
           let primaryTextClass = 'text-foreground'
@@ -883,11 +889,19 @@ export function useCommonLogsColumns(
             <>
               <button
                 type='button'
-                className='group flex max-w-[200px] items-center gap-1 text-left text-xs'
+                className={cn(
+                  'group flex max-w-[200px] text-left text-xs',
+                  channelMultiplier ? 'flex-col gap-0.5' : 'items-center gap-1'
+                )}
                 onClick={() => setDialogOpen(true)}
                 title={t('Click to view full details')}
               >
                 {detailPreview}
+                {channelMultiplier && (
+                  <span className='text-muted-foreground wrap-anywhere whitespace-normal tabular-nums'>
+                    {t('Channel multiplier')} {channelMultiplier}
+                  </span>
+                )}
               </button>
               <DetailsDialog
                 log={log}

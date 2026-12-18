@@ -1642,6 +1642,13 @@ func TestComposeTieredTextQuotaKeepsToolCallSurcharges(t *testing.T) {
 
 	require.Equal(t, int64(13000), summary.ToolCallSurchargeQuota.Round(0).IntPart())
 	require.Equal(t, 14000, quota)
+
+	relayInfo.TieredBillingSnapshot.ChannelRatio = 0.15
+	summary = calculateTextQuotaSummary(ctx, relayInfo, usage)
+	discounted := composeTieredTextQuota(relayInfo, summary, 150, &billingexpr.TieredResult{
+		ActualQuotaBeforeGroup: 1000, ActualQuotaAfterGroup: 150,
+	})
+	assert.Equal(t, 13150, discounted, "only the model price gets the channel discount")
 }
 
 func TestComposeTieredTextQuotaFallbackKeepsToolCallSurcharges(t *testing.T) {

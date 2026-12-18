@@ -206,6 +206,112 @@ test.each([
   expect(preview.textContent).toBe(expected)
 })
 
+test('shows the channel multiplier on its own line even when cache prices are collapsed', () => {
+  const preview = renderPreview({
+    billing_mode: 'tiered_expr',
+    matched_tier: 'standard',
+    expr_b64: btoa('tier("standard", p * 2 + c * 10 + cr * 0.2)'),
+    cache_tokens: 100,
+    channel_ratio: 0.75,
+  })
+  expect(preview).toHaveTextContent('standard · $2 / $10/M+1')
+  expect(within(preview).getByText('Channel multiplier 0.75x')).toBeVisible()
+  expect(preview).toHaveClass('flex-col')
+})
+
+test.each(['zhCN', 'zhTW', 'en', 'fr', 'ja', 'ru', 'vi', 'invalid_locale'])(
+  'keeps small channel discounts legible when switching from %s',
+  async (language) => {
+    i18n.addResource('zhCN', 'translation', 'Channel multiplier', '渠道倍率')
+    await i18n.changeLanguage(language)
+    const preview = renderPreview({
+      billing_mode: 'tiered_expr',
+      channel_ratio: 0.00001,
+    })
+    expect(preview).toHaveTextContent('0.00001x')
+    await act(() => i18n.changeLanguage('zhCN'))
+    expect(screen.getByText('渠道倍率 0.00001x')).toBeVisible()
+  }
+)
+
+test('keeps the channel discount separate from the user ratio, tool fee and settled total', async () => {
+  const preview = renderPreview(
+    {
+      billing_mode: 'tiered_expr',
+      matched_tier: 'base',
+      expr_b64: btoa('tier("base", fixed(0.025))'),
+      billing_unit: 'request',
+      fixed_price: 0.025,
+      group_ratio: 0.75,
+      user_group_ratio: 0.5,
+      channel_ratio: 0.4,
+      web_search: true,
+      web_search_call_count: 1,
+      web_search_price: 10,
+    },
+    false
+  )
+  expect(preview).toHaveTextContent('base · Per-call $0.025/request')
+  fireEvent.click(preview)
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText('Channel multiplier')).toBeVisible()
+  expect(
+    dialog.getByText('0.4000x (Excludes tool-call surcharges)')
+  ).toBeVisible()
+  expect(
+    dialog.getByText('User Exclusive Ratio').nextElementSibling
+  ).toHaveTextContent('0.5000x')
+  expect(dialog.queryByText('Group Ratio')).not.toBeInTheDocument()
+  expect(dialog.getByText('Web Search').nextElementSibling).toHaveTextContent(
+    '1x ($10)'
+  )
+  expect(dialog.getByText('Total Cost').nextElementSibling).toHaveTextContent(
+    /^\$0\.01$/
+  )
+})
+
+test('shows a precise channel discount even when tier prices are unavailable', async () => {
+  const preview = renderPreview({
+    billing_mode: 'tiered_expr',
+    channel_ratio: 0.99999,
+    group_ratio: 0.8,
+    user_group_ratio: -1,
+    tool_surcharges: [{ name: 'lookup', count: 1, price: 5 }],
+  })
+  expect(preview).toHaveTextContent('Channel multiplier 0.99999x')
+  fireEvent.click(preview)
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(
+    dialog.getByText('Channel multiplier').nextElementSibling
+  ).toHaveTextContent('0.99999x (Excludes tool-call surcharges)')
+  expect(dialog.getByText('Group Ratio').nextElementSibling).toHaveTextContent(
+    '0.8000x'
+  )
+})
+
+test.each([
+  { name: 'legacy tiered', other: { billing_mode: 'tiered_expr' } },
+  {
+    name: 'identity',
+    other: { billing_mode: 'tiered_expr', channel_ratio: 1 },
+  },
+  { name: 'zero', other: { billing_mode: 'tiered_expr', channel_ratio: 0 } },
+  {
+    name: 'above one',
+    other: { billing_mode: 'tiered_expr', channel_ratio: 1.2 },
+  },
+  { name: 'non-tiered', other: { model_price: 0.25, channel_ratio: 0.5 } },
+])(
+  '$name pricing omits the channel multiplier in the preview and details',
+  async ({ other }) => {
+    const preview = renderPreview(other)
+    expect(preview).not.toHaveTextContent('Channel multiplier')
+    fireEvent.click(preview)
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.queryByText('Channel multiplier')).not.toBeInTheDocument()
+  }
+)
+
 test.each([
   {
     tier: 'standard',

@@ -80,8 +80,10 @@ import {
   getParamOverrideActionLabel,
   parseAuditLine,
   decodeBillingExprB64,
+  formatChannelMultiplier,
   getTieredBillingSummary,
   hasAnyCacheTokens,
+  hasToolSurcharge,
   isViolationFeeLog,
   getFirstResponseTimeColor,
   getResponseTimeColor,
@@ -240,6 +242,16 @@ function BillingBreakdown(props: {
         value: `${fmtPrice(baseInputUSD * other.completion_ratio)}/M`,
       })
     }
+  }
+
+  const channelMultiplier = formatChannelMultiplier(log, other, formatRatio)
+  if (channelMultiplier) {
+    rows.push({
+      label: t('Channel multiplier'),
+      value: hasToolSurcharge(other)
+        ? `${channelMultiplier} (${t('Excludes tool-call surcharges')})`
+        : channelMultiplier,
+    })
   }
 
   const userGR = other.user_group_ratio
