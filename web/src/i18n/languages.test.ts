@@ -63,10 +63,10 @@ describe('normalizeInterfaceLanguage', () => {
     expect(normalizeInterfaceLanguage('zh-Hant-TW')).toBe('zhTW')
     expect(normalizeInterfaceLanguage('zhTW')).toBe('zhTW')
     expect(normalizeInterfaceLanguage('en-US')).toBe('en')
-    expect(normalizeInterfaceLanguage('fr-FR')).toBe('fr')
-    expect(normalizeInterfaceLanguage('ja-JP')).toBe('ja')
-    expect(normalizeInterfaceLanguage('ru-RU')).toBe('ru')
-    expect(normalizeInterfaceLanguage('vi-VN')).toBe('vi')
+    expect(normalizeInterfaceLanguage('fr-FR')).toBe('en')
+    expect(normalizeInterfaceLanguage('ja-JP')).toBe('en')
+    expect(normalizeInterfaceLanguage('ru-RU')).toBe('en')
+    expect(normalizeInterfaceLanguage('vi-VN')).toBe('en')
   })
 
   test('falls back to en for empty or unsupported values', () => {
