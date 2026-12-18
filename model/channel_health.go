@@ -195,7 +195,7 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 		// user-facing status views so internal channel maintenance is not leaked.
 		var channels []Channel
 		if err := DB.
-			Select("id", "status", "response_time", "test_time").
+			Select("id", "name", "status", "response_time", "test_time").
 			Where("id IN ? AND status <> ?", channelIds, common.ChannelStatusManuallyDisabled).
 			Order("id asc").
 			Find(&channels).Error; err != nil {
@@ -302,7 +302,7 @@ func GetChannelHealthForGroup(group string, window time.Duration) ([]ChannelHeal
 		for _, channel := range channels {
 			item := ChannelHealth{
 				Id:           channel.Id,
-				Name:         fmt.Sprintf("Channel #%d", channel.Id),
+				Name:         channel.Name,
 				Status:       channel.Status,
 				ResponseTime: channel.ResponseTime,
 				TestTime:     channel.TestTime,

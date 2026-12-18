@@ -475,6 +475,7 @@ func TestGetChannelHealthForGroupDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, dayItems, 1)
 			assert.Equal(t, active.Id, dayItems[0].Id)
+			assert.Equal(t, "active", dayItems[0].Name)
 			assert.Equal(t, 2, dayItems[0].ModelCount)
 			assert.Equal(t, int64(3), dayItems[0].Requests)
 			assert.Equal(t, int64(2), dayItems[0].Successes)

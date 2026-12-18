@@ -417,6 +417,8 @@ func TestConsoleFeaturesChannelAndModelHealth(t *testing.T) {
 	require.NoError(t, common.Unmarshal(wChan.Body.Bytes(), &chanResp))
 	require.True(t, chanResp.Success)
 	require.Len(t, chanResp.Data, 2)
+	assert.Equal(t, chEnabled.Name, chanResp.Data[0].Name)
+	assert.Equal(t, chDisabled.Name, chanResp.Data[1].Name)
 	assert.Equal(t, common.ChannelStatusEnabled, chanResp.Data[0].Status)
 	assert.Equal(t, 1, chanResp.Data[0].ModelCount)
 	assert.Equal(t, float64(3000), chanResp.Data[0].AvgLatencyMs)
