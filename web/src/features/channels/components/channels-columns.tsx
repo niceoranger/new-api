@@ -90,6 +90,7 @@ import {
   type TagRow,
 } from '../lib'
 import {
+  countChannelQuotaAccounts,
   formatChannelBalanceSummary,
   getChannelBalanceUsedPercent,
 } from '../lib/channel-balance'
@@ -530,6 +531,59 @@ export function BalanceCell({ channel }: { channel: Channel }) {
       setIsUpdating(false)
     }
   }
+  if (
+    layout === 'card' &&
+    channel.type === CHANNEL_TYPE_TASK_PLUGIN &&
+    !isTagRow
+  ) {
+    const counts = countChannelQuotaAccounts(detail)
+    if (!counts) {
+      return (
+        <span className='text-muted-foreground text-sm'>{t('Not synced')}</span>
+      )
+    }
+    const badges = (
+      <div className='-ml-1.5 flex flex-wrap items-center gap-x-3 gap-y-1'>
+        <StatusBadge
+          label={t('Tight {{count}}', { count: counts.tight })}
+          variant={counts.tight > 0 ? 'warning' : 'neutral'}
+          size='sm'
+          copyable={false}
+          showDot={false}
+        />
+        <StatusBadge
+          label={t('Sufficient {{count}}', { count: counts.sufficient })}
+          variant={counts.sufficient > 0 ? 'success' : 'neutral'}
+          size='sm'
+          copyable={false}
+          showDot={false}
+        />
+      </div>
+    )
+    if (!balanceQueryable) return badges
+    return (
+      <TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <div
+                className='cursor-pointer'
+                onClick={() => {
+                  void handleClickUpdate()
+                }}
+              >
+                {badges}
+              </div>
+            }
+          />
+          <TooltipContent>
+            <p>{t('Click to update balance')}</p>
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    )
+  }
+
   let remainingBadgeLabel = sensitiveVisible ? remainingDisplay : SENSITIVE_MASK
   if (sensitiveVisible && isUpdating) {
     remainingBadgeLabel = t('Updating...')
