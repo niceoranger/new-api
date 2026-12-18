@@ -307,6 +307,22 @@ describe('unit of top-up amounts', () => {
     }
   })
 
+  it('shows the top-up price as the fixed 1 without an input to change it', () => {
+    const restore = showConsoleIn('USD')
+    try {
+      renderGeneralTab()
+
+      const price = screen.getByLabelText('Price (local currency / USD)')
+      expect(price).toBeDisabled()
+      expect(price).toHaveValue(1)
+      expect(
+        screen.getByText('Fixed at 1: ¥1 bills the same as $1 on this site')
+      ).toBeInTheDocument()
+    } finally {
+      restore()
+    }
+  })
+
   it('names the minimum, the presets and the discounts in CNY on a console that shows money in CNY', async () => {
     const restore = showConsoleIn('CNY')
     try {

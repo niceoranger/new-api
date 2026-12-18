@@ -85,6 +85,18 @@ import {
   type CurrencyDisplayType,
 } from '@/stores/system-config-store'
 
+/**
+ * Currency a model's list price is written in: USD, or CNY for the models of
+ * Chinese vendors. The site bills ¥1 the same as $1, so a CNY price is shown
+ * as written and only differs by its symbol.
+ */
+export type PriceCurrency = 'USD' | 'CNY'
+
+/** Read a model's price currency; anything but an explicit CNY is USD. */
+export function parsePriceCurrency(value: unknown): PriceCurrency {
+  return value === 'CNY' ? 'CNY' : 'USD'
+}
+
 export interface CurrencyFormatOptions {
   /** Fraction digits to use when |value| >= 1 */
   digitsLarge?: number
@@ -103,11 +115,16 @@ export interface CurrencyFormatOptions {
   showSymbol?: boolean
   /** Locale used for number formatting (defaults to the runtime locale) */
   locale?: Intl.LocalesArgument | undefined
+  /**
+   * Currency the priced model's list price is written in. A CNY price is
+   * shown with ¥; see `formatBillingCurrencyFromUSD`.
+   */
+  priceCurrency?: PriceCurrency
 }
 
 type ResolvedCurrencyFormatOptions = Omit<
   Required<CurrencyFormatOptions>,
-  'locale'
+  'locale' | 'priceCurrency'
 > & {
   locale: Intl.LocalesArgument | undefined
 }
@@ -467,6 +484,14 @@ export function formatCurrencyFromUSD(
  * DO NOT use for:
  * - User balance/quota → use formatCurrencyFromUSD()
  * - Payment amounts already in local currency → use formatLocalCurrencyAmount()
+ *
+ * A model's list price is passed with `priceCurrency`. Chinese vendors
+ * publish prices in CNY and the site bills ¥1 the same as $1, so a CNY price
+ * is shown as written, with ¥ instead of the display symbol:
+ *
+ * @example
+ * // DeepSeek flash is priced in CNY at ¥2 per 1M input tokens
+ * formatBillingCurrencyFromUSD(2, { priceCurrency: 'CNY' }) → "¥2"
  */
 export function formatBillingCurrencyFromUSD(
   amountUSD: number | null | undefined,
@@ -475,7 +500,16 @@ export function formatBillingCurrencyFromUSD(
   if (amountUSD == null || Number.isNaN(amountUSD)) return '-'
 
   const { config } = getCurrencyDisplay()
-  const meta = getBillingDisplayMeta(config)
+  let meta = getBillingDisplayMeta(config)
+  // A CNY list price is shown as written, so it only changes the symbol.
+  if (options?.priceCurrency === 'CNY' && meta.kind === 'currency') {
+    meta = {
+      kind: 'currency',
+      symbol: '¥',
+      currencyCode: 'CNY',
+      exchangeRate: meta.exchangeRate,
+    }
+  }
   const merged = mergeOptions(options)
   const value =
     meta.kind === 'currency' || meta.kind === 'custom'
@@ -559,6 +593,24 @@ export function getCurrencyLabel(): string {
     default:
       return 'USD'
   }
+}
+
+/**
+ * Label of the currency a model's list price is shown in.
+ *
+ * A CNY-priced model is always shown in CNY. Any other model follows the
+ * display currency, and stays in USD where the console shows tokens.
+ *
+ * @example
+ * getModelPriceCurrencyLabel('CNY') → "CNY"
+ * getModelPriceCurrencyLabel('USD') → "USD"
+ */
+export function getModelPriceCurrencyLabel(
+  priceCurrency?: PriceCurrency
+): string {
+  if (priceCurrency === 'CNY') return 'CNY'
+  const label = getCurrencyLabel()
+  return label === 'Tokens' ? 'USD' : label
 }
 
 /**

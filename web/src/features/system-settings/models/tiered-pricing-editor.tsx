@@ -51,6 +51,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import {
   formatPricingAmount,
+  getModelPriceCurrency,
   USD_PRICING_CURRENCY,
   type PricingCurrency,
 } from '@/features/model-pricing/currency'
@@ -100,6 +101,7 @@ import {
   buildEstimatorTokens,
   generateExprFromVisualConfig,
 } from '@/features/pricing/lib/tier-expr'
+import type { PriceCurrency } from '@/lib/currency'
 import { cn } from '@/lib/utils'
 
 import {
@@ -310,9 +312,10 @@ const PRESET_GROUPS: PresetGroup[] = [
 type RawExprEditorProps = {
   exprString: string
   onChange: (value: string) => void
+  currency: PricingCurrency
 }
 
-function RawExprEditor({ exprString, onChange }: RawExprEditorProps) {
+function RawExprEditor({ exprString, onChange, currency }: RawExprEditorProps) {
   const { t } = useTranslation()
   return (
     <div className='space-y-3'>
@@ -333,7 +336,8 @@ function RawExprEditor({ exprString, onChange }: RawExprEditorProps) {
           </div>
           <div>
             {t(
-              'Use tier(name, fixed(amount)) for a USD price per request. Group and request multipliers still apply.'
+              'Use tier(name, fixed(amount)) for a {{currency}} price per request. Group and request multipliers still apply.',
+              { currency: currency.label }
             )}
           </div>
         </AlertDescription>
@@ -1047,18 +1051,28 @@ Please generate a billing expression based on the model information and pricing 
 
 type LlmPromptHelperProps = {
   modelName?: string
+  currency: PricingCurrency
 }
 
-function LlmPromptHelper({ modelName }: LlmPromptHelperProps) {
+function LlmPromptHelper({ modelName, currency }: LlmPromptHelperProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
 
+  // The expression is written in the model's price currency, like its list price.
+  const template = useMemo(
+    () =>
+      LLM_PROMPT_TEMPLATE.replaceAll('USD', currency.label).replaceAll(
+        '$',
+        currency.symbol
+      ),
+    [currency]
+  )
   const prompt = useMemo(() => {
     if (modelName) {
-      return `${LLM_PROMPT_TEMPLATE}\n\nCurrent model: ${modelName}`
+      return `${template}\n\nCurrent model: ${modelName}`
     }
-    return LLM_PROMPT_TEMPLATE
-  }, [modelName])
+    return template
+  }, [modelName, template])
 
   const handleCopy = useCallback(async () => {
     try {
@@ -1116,6 +1130,8 @@ function LlmPromptHelper({ modelName }: LlmPromptHelperProps) {
 
 export type TieredPricingEditorProps = {
   currency?: PricingCurrency
+  /** Currency the model's list price is written in; missing means USD. */
+  priceCurrency?: PriceCurrency
   modelName?: string
   billingExpr: string
   requestRuleExpr: string
@@ -1133,6 +1149,7 @@ function parseTierEditorDocument(source: string): VisualBillingDocument | null {
 
 export const TieredPricingEditor = memo(function TieredPricingEditor({
   currency = USD_PRICING_CURRENCY,
+  priceCurrency,
   modelName,
   billingExpr: currentExpr,
   requestRuleExpr: currentRequestRuleExpr,
@@ -1140,6 +1157,8 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
   onRequestRuleExprChange,
 }: TieredPricingEditorProps) {
   const { t } = useTranslation()
+  // The raw expression is written in the model's own price currency.
+  const expressionCurrency = getModelPriceCurrency(priceCurrency)
   const [visualDocument, setVisualDocument] =
     useState<VisualBillingDocument | null>(() =>
       parseTierEditorDocument(currentExpr)
@@ -1285,14 +1304,18 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
         </Field>
         {editorMode === 'raw' && (
           <div className='sm:pb-0.5'>
-            <LlmPromptHelper modelName={modelName} />
+            <LlmPromptHelper
+              modelName={modelName}
+              currency={expressionCurrency}
+            />
           </div>
         )}
       </div>
 
       <p className='text-muted-foreground text-xs'>
         {t(
-          'Raw expressions and presets use USD. Currency selection only converts visual price inputs and monetary previews.'
+          'Raw expressions and presets use {{currency}}. Currency selection only converts visual price inputs and monetary previews.',
+          { currency: expressionCurrency.label }
         )}
       </p>
       <PresetSection applyPreset={applyPreset} />
@@ -1309,7 +1332,11 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
           />
         )}
         {editorMode === 'raw' && (
-          <RawExprEditor exprString={rawExpr} onChange={handleRawChange} />
+          <RawExprEditor
+            exprString={rawExpr}
+            onChange={handleRawChange}
+            currency={expressionCurrency}
+          />
         )}
         {invalidDraft && (
           <p role='alert' className='text-destructive text-sm'>

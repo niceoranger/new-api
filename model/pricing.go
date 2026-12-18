@@ -55,6 +55,8 @@ type Pricing struct {
 	// pay the model-level price: chat requests to a plugin relaying the model,
 	// or requests to ordinary channels.
 	OrdinaryPricing bool `json:"ordinary_pricing,omitempty"`
+	// PriceCurrency is the currency the model's list price is written in.
+	PriceCurrency string `json:"price_currency"`
 }
 
 type PricingVendor struct {
@@ -408,6 +410,7 @@ func updatePricing() {
 	for model, groups := range modelGroupsMap {
 		pricing := Pricing{
 			ModelName:              model,
+			PriceCurrency:          ModelPricingCurrency(model),
 			EnableGroup:            groups.Items(),
 			SupportedEndpointTypes: modelSupportEndpointTypes[model],
 		}

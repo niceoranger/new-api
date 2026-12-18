@@ -884,3 +884,19 @@ describe('shared plugin price summaries', () => {
     })
   })
 })
+
+test('shows a CNY-priced model in CNY as written', () => {
+  const model = pricingModel({
+    model_name: 'deepseek-flash',
+    price_currency: 'CNY',
+    billing_mode: 'tiered_expr',
+    billing_expr: 'tier("peak", p * 2 + cr * 0.04 + c * 8)',
+  })
+  const summary = getDynamicPricingSummary(model, { tokenUnit: 'M' })
+  const formatted = Object.fromEntries(
+    summary?.entries.map((entry) => [entry.field, entry.formatted]) ?? []
+  )
+  assert.equal(formatted.inputPrice, '¥2')
+  assert.equal(formatted.cacheReadPrice, '¥0.04')
+  assert.equal(formatted.outputPrice, '¥8')
+})

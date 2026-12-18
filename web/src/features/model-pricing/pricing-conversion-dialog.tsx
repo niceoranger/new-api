@@ -32,8 +32,13 @@ import {
   createInitialLaneState,
   pricingAdjustmentRows,
 } from '@/features/system-settings/models/model-pricing-core'
+import type { PriceCurrency } from '@/lib/currency'
 
-import { formatPricingAmount, type PricingCurrency } from './currency'
+import {
+  formatPricingAmount,
+  getModelPriceCurrency,
+  type PricingCurrency,
+} from './currency'
 import {
   pricingRow,
   type CacheWriteMode,
@@ -53,10 +58,15 @@ export type PricingConversionPreview = {
 export function PricingConversionDialog(props: {
   preview: PricingConversionPreview
   currency: PricingCurrency
+  priceCurrency?: PriceCurrency
   onCancel: () => void
   onConfirm: () => void
 }) {
   const { t } = useTranslation()
+  // The generated expression keeps the model's own price currency.
+  const expressionCurrencyLabel = getModelPriceCurrency(
+    props.priceCurrency
+  ).label
   const before = pricingRow(props.preview.modelName, props.preview.effective)
   const lanes = createInitialLaneState(before)
   const beforeRows = buildPreviewRows(
@@ -185,7 +195,7 @@ export function PricingConversionDialog(props: {
           <div className='space-y-2 border-t pt-3'>
             <div className='flex items-center justify-between gap-2'>
               <h4 className='text-sm font-medium'>
-                {t('Billing expression')} (USD)
+                {t('Billing expression')} ({expressionCurrencyLabel})
               </h4>
               <CopyButton value={props.preview.expression} />
             </div>

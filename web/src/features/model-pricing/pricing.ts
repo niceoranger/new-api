@@ -73,7 +73,7 @@ export function modelPricingDisplay(
     Partial<
       Pick<
         ModelPricingEntry,
-        'configured' | 'cache_write_mode' | 'plugin_variants'
+        'configured' | 'cache_write_mode' | 'plugin_variants' | 'price_currency'
       >
     >
 ): PricingModel {
@@ -81,6 +81,7 @@ export function modelPricingDisplay(
   return {
     id: 0,
     model_name: entry.model_name,
+    price_currency: entry.price_currency,
     enable_groups: [],
     quota_type:
       values.ModelPrice !== undefined &&

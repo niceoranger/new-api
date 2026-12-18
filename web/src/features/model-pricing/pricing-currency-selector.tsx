@@ -30,21 +30,32 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import type { PriceCurrency } from '@/lib/currency'
 import { usePricingPreferencesStore } from '@/stores/pricing-preferences-store'
 
 import { isValidPricingCurrency, type PricingCurrency } from './currency'
 
 export function PricingCurrencySelector(props: {
   siteCurrency: PricingCurrency | null
+  /** A CNY-priced model is always edited in CNY, so the choice is fixed to it. */
+  priceCurrency?: PriceCurrency
 }) {
   const { t } = useTranslation()
   const id = useId()
   const preference = usePricingPreferencesStore((state) => state.currency)
   const setCurrency = usePricingPreferencesStore((state) => state.setCurrency)
   const available = isValidPricingCurrency(props.siteCurrency)
-  const value = available && preference === 'site' ? 'site' : 'USD'
-  const items = [{ value: 'USD', label: t('US dollar (USD)') }]
-  if (props.siteCurrency) {
+  const pricedInCny = props.priceCurrency === 'CNY'
+  let value: string = 'USD'
+  if (pricedInCny) {
+    value = 'CNY'
+  } else if (available && preference === 'site') {
+    value = 'site'
+  }
+  const items = pricedInCny
+    ? [{ value: 'CNY', label: t('Chinese yuan (CNY)') }]
+    : [{ value: 'USD', label: t('US dollar (USD)') }]
+  if (!pricedInCny && props.siteCurrency) {
     items.push({
       value: 'site',
       label: t('Site currency ({{currency}})', {
@@ -73,7 +84,7 @@ export function PricingCurrencySelector(props: {
         >
           <p className='text-sm'>
             {t(
-              'The system always bills in USD. Site currency makes entering and converting prices easier; amounts are converted to USD using the site exchange rate. Switching currencies does not change the actual price. Raw billing expressions always use USD.'
+              'This site bills ¥1 the same as $1. Models of Chinese vendors are priced in CNY and every other model in USD, and a price is the amount charged. Site currency only changes the symbol prices are entered and read with. Raw billing expressions use the model’s own price currency.'
             )}
           </p>
           {available && props.siteCurrency && (
@@ -89,6 +100,7 @@ export function PricingCurrencySelector(props: {
       <Select
         items={items}
         value={value}
+        disabled={pricedInCny}
         onValueChange={(next) => {
           if (next === 'USD' || (next === 'site' && available)) {
             setCurrency(next)

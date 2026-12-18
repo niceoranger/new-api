@@ -11,11 +11,7 @@ import (
 )
 
 // from songquanpeng/one-api
-const (
-	USD2RMB = 7.3 // 暂定 1 USD = 7.3 RMB
-	USD     = 500 // $0.002 = 1 -> $1 = 500
-	RMB     = USD / USD2RMB
-)
+const USD = 500 // $0.002 = 1 -> $1 = 500
 
 // modelRatio
 // https://platform.openai.com/docs/models/model-endpoint-compatibility
@@ -23,7 +19,8 @@ const (
 // https://openai.com/pricing
 // TODO: when a new api is enabled, check the pricing here
 // 1 === $0.002 / 1K tokens
-// 1 === ￥0.014 / 1k tokens
+// Chinese vendors' models carry their CNY list price instead. The site bills
+// ¥1 the same as $1, so for them 1 === ¥0.002 / 1K tokens.
 
 var defaultModelRatio = map[string]float64{
 	//"midjourney":                50,
@@ -158,22 +155,22 @@ var defaultModelRatio = map[string]float64{
 	"claude-3-opus-20240229":                   7.5, // $15 / 1M tokens
 	"claude-opus-4-20250514":                   7.5,
 	"claude-opus-4-1-20250805":                 7.5,
-	"ERNIE-4.0-8K":                             0.120 * RMB,
-	"ERNIE-3.5-8K":                             0.012 * RMB,
-	"ERNIE-3.5-8K-0205":                        0.024 * RMB,
-	"ERNIE-3.5-8K-1222":                        0.012 * RMB,
-	"ERNIE-Bot-8K":                             0.024 * RMB,
-	"ERNIE-3.5-4K-0205":                        0.012 * RMB,
-	"ERNIE-Speed-8K":                           0.004 * RMB,
-	"ERNIE-Speed-128K":                         0.004 * RMB,
-	"ERNIE-Lite-8K-0922":                       0.008 * RMB,
-	"ERNIE-Lite-8K-0308":                       0.003 * RMB,
-	"ERNIE-Tiny-8K":                            0.001 * RMB,
-	"BLOOMZ-7B":                                0.004 * RMB,
-	"Embedding-V1":                             0.002 * RMB,
-	"bge-large-zh":                             0.002 * RMB,
-	"bge-large-en":                             0.002 * RMB,
-	"tao-8k":                                   0.002 * RMB,
+	"ERNIE-4.0-8K":                             60,  // ¥0.12 / 1k tokens
+	"ERNIE-3.5-8K":                             6,   // ¥0.012 / 1k tokens
+	"ERNIE-3.5-8K-0205":                        12,  // ¥0.024 / 1k tokens
+	"ERNIE-3.5-8K-1222":                        6,   // ¥0.012 / 1k tokens
+	"ERNIE-Bot-8K":                             12,  // ¥0.024 / 1k tokens
+	"ERNIE-3.5-4K-0205":                        6,   // ¥0.012 / 1k tokens
+	"ERNIE-Speed-8K":                           2,   // ¥0.004 / 1k tokens
+	"ERNIE-Speed-128K":                         2,   // ¥0.004 / 1k tokens
+	"ERNIE-Lite-8K-0922":                       4,   // ¥0.008 / 1k tokens
+	"ERNIE-Lite-8K-0308":                       1.5, // ¥0.003 / 1k tokens
+	"ERNIE-Tiny-8K":                            0.5, // ¥0.001 / 1k tokens
+	"BLOOMZ-7B":                                2,   // ¥0.004 / 1k tokens
+	"Embedding-V1":                             1,   // ¥0.002 / 1k tokens
+	"bge-large-zh":                             1,   // ¥0.002 / 1k tokens
+	"bge-large-en":                             1,   // ¥0.002 / 1k tokens
+	"tao-8k":                                   1,   // ¥0.002 / 1k tokens
 	"PaLM-2":                                   1,
 	"gemini-1.5-pro-latest":                    1.25, // $3.5 / 1M tokens
 	"gemini-1.5-flash-latest":                  0.075,
@@ -193,44 +190,44 @@ var defaultModelRatio = map[string]float64{
 	"gemini-robotics-er-1.5-preview":           0.15,
 	"gemini-embedding-001":                     0.075,
 	"text-embedding-004":                       0.001,
-	"chatglm_turbo":                            0.3572,     // ￥0.005 / 1k tokens
-	"chatglm_pro":                              0.7143,     // ￥0.01 / 1k tokens
-	"chatglm_std":                              0.3572,     // ￥0.005 / 1k tokens
-	"chatglm_lite":                             0.1429,     // ￥0.002 / 1k tokens
-	"glm-4":                                    7.143,      // ￥0.1 / 1k tokens
-	"glm-4v":                                   0.05 * RMB, // ￥0.05 / 1k tokens
-	"glm-4-alltools":                           0.1 * RMB,  // ￥0.1 / 1k tokens
-	"glm-3-turbo":                              0.3572,
-	"glm-4-plus":                               0.05 * RMB,
-	"glm-4-0520":                               0.1 * RMB,
-	"glm-4-air":                                0.001 * RMB,
-	"glm-4-airx":                               0.01 * RMB,
-	"glm-4-long":                               0.001 * RMB,
+	"chatglm_turbo":                            2.5, // ¥0.005 / 1k tokens
+	"chatglm_pro":                              5,   // ¥0.01 / 1k tokens
+	"chatglm_std":                              2.5, // ¥0.005 / 1k tokens
+	"chatglm_lite":                             1,   // ¥0.002 / 1k tokens
+	"glm-4":                                    50,  // ¥0.1 / 1k tokens
+	"glm-4v":                                   25,  // ¥0.05 / 1k tokens
+	"glm-4-alltools":                           50,  // ¥0.1 / 1k tokens
+	"glm-3-turbo":                              2.5, // ¥0.005 / 1k tokens
+	"glm-4-plus":                               25,  // ¥0.05 / 1k tokens
+	"glm-4-0520":                               50,  // ¥0.1 / 1k tokens
+	"glm-4-air":                                0.5, // ¥0.001 / 1k tokens
+	"glm-4-airx":                               5,   // ¥0.01 / 1k tokens
+	"glm-4-long":                               0.5, // ¥0.001 / 1k tokens
 	"glm-4-flash":                              0,
-	"glm-4v-plus":                              0.01 * RMB,
-	"qwen-turbo":                               0.8572, // ￥0.012 / 1k tokens
-	"qwen-plus":                                10,     // ￥0.14 / 1k tokens
-	"text-embedding-v1":                        0.05,   // ￥0.0007 / 1k tokens
-	"SparkDesk-v1.1":                           1.2858, // ￥0.018 / 1k tokens
-	"SparkDesk-v2.1":                           1.2858, // ￥0.018 / 1k tokens
-	"SparkDesk-v3.1":                           1.2858, // ￥0.018 / 1k tokens
-	"SparkDesk-v3.5":                           1.2858, // ￥0.018 / 1k tokens
-	"SparkDesk-v4.0":                           1.2858,
-	"hunyuan":                                  7.143, // ¥0.1 / 1k tokens  // https://cloud.tencent.com/document/product/1729/97731#e0e6be58-60c8-469f-bdeb-6c264ce3b4d0
+	"glm-4v-plus":                              5,    // ¥0.01 / 1k tokens
+	"qwen-turbo":                               6,    // ¥0.012 / 1k tokens
+	"qwen-plus":                                70,   // ¥0.14 / 1k tokens
+	"text-embedding-v1":                        0.35, // ¥0.0007 / 1k tokens
+	"SparkDesk-v1.1":                           9,    // ¥0.018 / 1k tokens
+	"SparkDesk-v2.1":                           9,    // ¥0.018 / 1k tokens
+	"SparkDesk-v3.1":                           9,    // ¥0.018 / 1k tokens
+	"SparkDesk-v3.5":                           9,    // ¥0.018 / 1k tokens
+	"SparkDesk-v4.0":                           9,    // ¥0.018 / 1k tokens
+	"hunyuan":                                  50,   // ¥0.1 / 1k tokens  // https://cloud.tencent.com/document/product/1729/97731#e0e6be58-60c8-469f-bdeb-6c264ce3b4d0
 	// https://platform.lingyiwanwu.com/docs#-计费单元
-	// 已经按照 7.2 来换算美元价格
-	"yi-34b-chat-0205":       0.18,
-	"yi-34b-chat-200k":       0.864,
-	"yi-vl-plus":             0.432,
-	"yi-large":               20.0 / 1000 * RMB,
-	"yi-medium":              2.5 / 1000 * RMB,
-	"yi-vision":              6.0 / 1000 * RMB,
-	"yi-medium-200k":         12.0 / 1000 * RMB,
-	"yi-spark":               1.0 / 1000 * RMB,
-	"yi-large-rag":           25.0 / 1000 * RMB,
-	"yi-large-turbo":         12.0 / 1000 * RMB,
-	"yi-large-preview":       20.0 / 1000 * RMB,
-	"yi-large-rag-preview":   25.0 / 1000 * RMB,
+	// CNY list price per 1M tokens.
+	"yi-34b-chat-0205":       1.25,
+	"yi-34b-chat-200k":       6.25,
+	"yi-vl-plus":             3,
+	"yi-large":               10,
+	"yi-medium":              1.25,
+	"yi-vision":              3,
+	"yi-medium-200k":         6,
+	"yi-spark":               0.5,
+	"yi-large-rag":           12.5,
+	"yi-large-turbo":         6,
+	"yi-large-preview":       10,
+	"yi-large-rag-preview":   12.5,
 	"command":                0.5,
 	"command-nightly":        0.5,
 	"command-light":          0.5,
@@ -239,9 +236,9 @@ var defaultModelRatio = map[string]float64{
 	"command-r-plus":         1.5,
 	"command-r-08-2024":      0.075,
 	"command-r-plus-08-2024": 1.25,
-	"deepseek-chat":          0.27 / 2,
-	"deepseek-coder":         0.27 / 2,
-	"deepseek-reasoner":      0.55 / 2, // 0.55 / 1k tokens
+	"deepseek-chat":          1,
+	"deepseek-coder":         1,
+	"deepseek-reasoner":      2,
 	// Perplexity online 模型对搜索额外收费，有需要应自行调整，此处不计入搜索费用
 	"llama-3-sonar-small-32k-chat":   0.2 / 1000 * USD,
 	"llama-3-sonar-small-32k-online": 0.2 / 1000 * USD,

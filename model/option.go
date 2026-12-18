@@ -299,6 +299,9 @@ func validateOptionValue(key string, value string) error {
 	if key == legacyAccessTokenRetireAtKey {
 		return errLegacyRetireAtReadOnly
 	}
+	if key == "Price" || key == "USDExchangeRate" {
+		return common.NewMessage("Exchange rate is fixed at 1 CNY = 1 USD")
+	}
 	if err := operation_setting.ValidateQuotaOption(key, value); err != nil {
 		return err
 	}
@@ -479,6 +482,12 @@ func updateOptionMap(key string, value string) error {
 		delete(common.OptionMap, key)
 		return nil
 	}
+	if key == "Price" || key == "USDExchangeRate" {
+		// The site bills ¥1 the same as $1. A value stored by an older version
+		// is ignored, so the fixed rate holds without rewriting the database.
+		common.OptionMap[key] = "1"
+		return nil
+	}
 	return applyOptionValue(key, value)
 }
 
@@ -642,10 +651,6 @@ func applyOptionValue(key, value string) (err error) {
 		operation_setting.EpayId = value
 	case "EpayKey":
 		operation_setting.EpayKey = value
-	case "Price":
-		operation_setting.Price, _ = strconv.ParseFloat(value, 64)
-	case "USDExchangeRate":
-		operation_setting.USDExchangeRate, _ = strconv.ParseFloat(value, 64)
 	case "MinTopUp":
 		operation_setting.MinTopUp, _ = strconv.Atoi(value)
 	case "StripeApiSecret":

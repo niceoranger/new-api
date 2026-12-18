@@ -153,10 +153,10 @@ func TestImageModelBuiltinPricesAndOverrides(t *testing.T) {
 	}
 }
 
-// DeepSeek prices are peak/off-peak expressions in USD per 1M tokens; peak is
+// DeepSeek prices are peak/off-peak expressions in CNY per 1M tokens; peak is
 // twice off-peak. The same usage settles to the same quota from a Chat,
 // Responses or Anthropic response, and the Search/Fetch routing names cost
-// $0.75 per 1,000 requests with no token price. Which tier runs depends on the clock; both are pinned here.
+// ¥5 per 1,000 requests with no token price. Which tier runs depends on the clock; both are pinned here.
 func TestDeepSeekBuiltinBilling(t *testing.T) {
 	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
 	saved := *settings
@@ -184,12 +184,12 @@ func TestDeepSeekBuiltinBilling(t *testing.T) {
 		return result
 	}
 	for model, want := range map[string]map[string]int{
-		// flash: 1000*0.15 + 2000*0.003 + 500*0.6 = $0.000456 off-peak.
-		"deepseek-flash":               {"off_peak": 228, "peak": 456},
-		"deepseek-v4-flash":            {"off_peak": 228, "peak": 456},
-		"deepseek-v4-flash-vision-exp": {"off_peak": 228, "peak": 456},
-		// pro: 1000*0.66 + 2000*0.022 + 500*1.98 = $0.001694 off-peak.
-		"deepseek-v4-pro": {"off_peak": 847, "peak": 1694},
+		// flash: 1000*1 + 2000*0.02 + 500*4 = ¥0.00304 off-peak.
+		"deepseek-flash":               {"off_peak": 1520, "peak": 3040},
+		"deepseek-v4-flash":            {"off_peak": 1520, "peak": 3040},
+		"deepseek-v4-flash-vision-exp": {"off_peak": 1520, "peak": 3040},
+		// pro: 1000*4.5 + 2000*0.15 + 500*13.5 = ¥0.01155 off-peak.
+		"deepseek-v4-pro": {"off_peak": 5775, "peak": 11550},
 	} {
 		t.Run(model, func(t *testing.T) {
 			assert.Equal(t, billing_setting.BillingModeTieredExpr, billing_setting.GetBillingMode(model))
@@ -207,6 +207,6 @@ func TestDeepSeekBuiltinBilling(t *testing.T) {
 		require.True(t, ok, model)
 		result := quota(expression, &dto.Usage{})
 		assert.Equal(t, billingexpr.BillingUnitRequest, result.BillingUnit, model)
-		assert.Equal(t, 375, result.ActualQuotaAfterGroup, model)
+		assert.Equal(t, 2500, result.ActualQuotaAfterGroup, model)
 	}
 }

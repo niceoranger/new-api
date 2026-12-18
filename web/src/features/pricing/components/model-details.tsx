@@ -1211,6 +1211,7 @@ function ProviderGroupPricingSection(
       showRechargePrice,
       priceRate: props.priceRate,
       usdExchangeRate: props.usdExchangeRate,
+      priceCurrency: props.model.price_currency,
       usageSchema: props.model.billing_usage_schema,
     }
     const priceFields = getDynamicPriceFields(dynamicTiers, priceOptions)
@@ -1388,6 +1389,7 @@ function ProviderGroupPricingSection(
                               showRechargePrice,
                               priceRate: props.priceRate,
                               usdExchangeRate: props.usdExchangeRate,
+                              priceCurrency: props.model.price_currency,
                               groupRatioMultiplier: ratio,
                             })}`,
                         },
@@ -1600,6 +1602,7 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
               <DynamicPricingBreakdown
                 modelName={baseModel.model_name}
                 billingExpr={baseModel.billing_expr}
+                priceCurrency={baseModel.price_currency}
                 usageSchema={baseModel.billing_usage_schema}
                 taskPriceOptions={{
                   showRechargePrice,

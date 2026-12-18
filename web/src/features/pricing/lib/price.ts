@@ -168,6 +168,7 @@ export function formatPrice(
   const price = priceInUSD / TOKEN_UNIT_DIVISORS[tokenUnit]
   return formatBillingCurrencyFromUSD(price, {
     showSymbol: showCurrencySymbol,
+    priceCurrency: model.price_currency,
     digitsLarge: 4,
     digitsSmall: 6,
     abbreviate: false,
@@ -203,6 +204,7 @@ export function formatGroupPrice(
 
   const price = priceInUSD / TOKEN_UNIT_DIVISORS[tokenUnit]
   return formatBillingCurrencyFromUSD(price, {
+    priceCurrency: model.price_currency,
     digitsLarge: 4,
     digitsSmall: 6,
     abbreviate: false,
@@ -235,6 +237,7 @@ export function formatFixedPrice(
   )
 
   return formatBillingCurrencyFromUSD(priceInUSD, {
+    priceCurrency: model.price_currency,
     digitsLarge: 4,
     digitsSmall: 4,
     abbreviate: false,
@@ -269,6 +272,7 @@ export function formatRequestPrice(
 
   return formatBillingCurrencyFromUSD(priceInUSD, {
     showSymbol: showCurrencySymbol,
+    priceCurrency: model.price_currency,
     digitsLarge: 4,
     digitsSmall: 4,
     abbreviate: false,

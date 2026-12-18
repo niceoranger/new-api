@@ -153,6 +153,31 @@ describe('model cards', () => {
     expect(screen.getByText('$0.01')).toBeVisible()
     expect(screen.queryByText('/ 1M')).not.toBeInTheDocument()
   })
+  it('shows a CNY-priced model in CNY while other models keep the console currency', () => {
+    const model = pricingModel({
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("peak", p * 2 + c * 8)',
+      enable_groups: ['default'],
+      group_ratio: { default: 1 },
+    })
+    const { rerender } = render(
+      <ModelCard model={model} onClick={vi.fn()} tokenUnit='M' />
+    )
+    expect(screen.getByText('$2')).toBeVisible()
+    expect(screen.getByText('$8')).toBeVisible()
+
+    rerender(
+      <ModelCard
+        model={{ ...model, price_currency: 'CNY' }}
+        onClick={vi.fn()}
+        tokenUnit='M'
+      />
+    )
+    expect(screen.getByText('¥2')).toBeVisible()
+    expect(screen.getByText('¥8')).toBeVisible()
+    expect(screen.queryByText('$2')).not.toBeInTheDocument()
+    expect(screen.queryByText('$8')).not.toBeInTheDocument()
+  })
   it('updates the current time tier at a minute boundary and after returning to the page', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-09-07T08:59:59+08:00'))

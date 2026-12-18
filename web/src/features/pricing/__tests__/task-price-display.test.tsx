@@ -706,6 +706,21 @@ it('shows a single reference price but no 1x route when every channel is discoun
   }
 })
 
+it('shows a CNY-priced model in CNY as written in the per-group table', () => {
+  renderModelDetails({
+    ...model,
+    price_currency: 'CNY',
+    billing_usage_schema: undefined,
+    billing_expr: 'tier("base", p * 10 + c * 30)',
+  })
+  const prices = within(screen.getByRole('table', { name: 'default' }))
+  // The default group doubles the list price.
+  expect(prices.getByText('¥20')).toBeVisible()
+  expect(prices.getByText('¥60')).toBeVisible()
+  expect(screen.queryByText('$20')).not.toBeInTheDocument()
+  expect(screen.queryByText('$60')).not.toBeInTheDocument()
+})
+
 it('shows the chat token price beside a plugin that cannot use it when ordinary requests still pay it', async () => {
   renderModelDetails({
     ...model,

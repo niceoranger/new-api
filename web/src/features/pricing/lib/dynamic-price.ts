@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatBillingCurrencyFromUSD } from '@/lib/currency'
+import {
+  formatBillingCurrencyFromUSD,
+  type PriceCurrency,
+} from '@/lib/currency'
 
 import { FILTER_ALL, TOKEN_UNIT_DIVISORS } from '../constants'
 import type {
@@ -58,6 +61,8 @@ export type DynamicPriceOptions = {
   showRechargePrice?: boolean
   priceRate?: number
   usdExchangeRate?: number
+  /** Currency the priced model's list price is written in. */
+  priceCurrency?: PriceCurrency
   groupRatioMultiplier?: number
   channelRatio?: number
   isStartingPrice?: boolean
@@ -281,6 +286,7 @@ export function formatDynamicUnitPrice(
 
   return formatBillingCurrencyFromUSD(displayPrice, {
     showSymbol: options.showCurrencySymbol ?? true,
+    priceCurrency: options.priceCurrency,
     digitsLarge: 4,
     digitsSmall: 6,
     abbreviate: false,
@@ -304,6 +310,7 @@ export function formatTaskUsageUnitPrice(
 
   return formatBillingCurrencyFromUSD(displayPrice, {
     showSymbol: options.showCurrencySymbol ?? true,
+    priceCurrency: options.priceCurrency,
     digitsLarge: 4,
     digitsSmall: 6,
     abbreviate: false,
@@ -472,12 +479,14 @@ export function getDynamicPricingSummary(
   model: PricingModel,
   options: DynamicPriceOptions
 ): DynamicPricingSummary | null {
+  // A model's list price is shown in the currency it is written in.
+  const modelOptions = { ...options, priceCurrency: model.price_currency }
   const variants = model.billing_plugin_variants
   if (variants?.length) {
     const summaries = variants.flatMap((variant) => {
       const summary = getDynamicPricingSummary(
         withPluginPricing(model, variant),
-        options
+        modelOptions
       )
       return summary ? [summary] : []
     })
@@ -494,7 +503,7 @@ export function getDynamicPricingSummary(
         shortLabel: 'Per-call',
         labelKind: 'i18n',
         value: model.model_price,
-        formatted: formatTaskUsageUnitPrice(model.model_price, options),
+        formatted: formatTaskUsageUnitPrice(model.model_price, modelOptions),
         unit: 'request',
       })
     }
@@ -530,11 +539,11 @@ export function getDynamicPricingSummary(
       value: min,
       minValue: min,
       maxValue: max,
-      formatted: formatTaskUsageUnitPrice(min, options),
+      formatted: formatTaskUsageUnitPrice(min, modelOptions),
       formattedRange:
         min === max
           ? undefined
-          : `${formatTaskUsageUnitPrice(min, options)} – ${formatTaskUsageUnitPrice(max, options)}`,
+          : `${formatTaskUsageUnitPrice(min, modelOptions)} – ${formatTaskUsageUnitPrice(max, modelOptions)}`,
     }))
     const primaryKeys = new Set(
       summaries.flatMap((summary) =>
@@ -593,7 +602,7 @@ export function getDynamicPricingSummary(
     ? (summaryTiers.at(-1) ?? null)
     : (summaryTiers[0] ?? null)
   const priceOptions = {
-    ...options,
+    ...modelOptions,
     modelName: model.model_name,
     cachePricingMode: getTierCachePricingMode(
       summaryTiers.filter(
@@ -646,7 +655,7 @@ export function getDynamicPricingSummary(
         formattedRange:
           range.min === range.max
             ? undefined
-            : `${formatTaskUsageUnitPrice(range.min, options)} – ${formatTaskUsageUnitPrice(range.max, options)}`,
+            : `${formatTaskUsageUnitPrice(range.min, modelOptions)} – ${formatTaskUsageUnitPrice(range.max, modelOptions)}`,
       }
     })
   }
@@ -715,6 +724,9 @@ export function getCardExamplePrice(
   return {
     label: firstExample.label,
     total: result.total,
-    formatted: formatTaskUsageUnitPrice(result.total, options),
+    formatted: formatTaskUsageUnitPrice(result.total, {
+      ...options,
+      priceCurrency: model.price_currency,
+    }),
   }
 }

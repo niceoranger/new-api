@@ -193,6 +193,25 @@ test.each([
     expected: 'Standard · $2 / $4/M',
   },
   {
+    name: 'standard model priced in CNY',
+    other: {
+      model_ratio: 1,
+      completion_ratio: 2,
+      price_currency: 'CNY' as const,
+    },
+    expected: 'Standard · ¥2 / ¥4/M',
+  },
+  {
+    name: 'parsed token expression of a model priced in CNY',
+    other: {
+      billing_mode: 'tiered_expr',
+      matched_tier: 'standard',
+      price_currency: 'CNY' as const,
+      expr_b64: btoa('tier("standard", p * 2 + c * 10)'),
+    },
+    expected: 'standard · ¥2 / ¥10/M',
+  },
+  {
     name: 'zero price fallback',
     other: { model_price: 0, group_ratio: 1 },
     expected: 'Group Ratio 1x',

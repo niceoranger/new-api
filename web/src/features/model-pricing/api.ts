@@ -30,6 +30,7 @@ import type {
   BillingUsageExample,
 } from '@/features/pricing/types'
 import { api } from '@/lib/api'
+import type { PriceCurrency } from '@/lib/currency'
 import { ROLE } from '@/lib/roles'
 import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
@@ -67,6 +68,8 @@ export type ModelPricingPluginVariant = {
 export type ModelPricingEntry = ModelPricingDescription & {
   plugin_variants?: ModelPricingPluginVariant[]
   model_name: string
+  /** Currency the model's list price is written in; missing means USD. */
+  price_currency?: PriceCurrency
   version: string
   configured: PricingValues
   usage_schema?: BillingUsageSchema

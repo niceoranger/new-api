@@ -171,6 +171,23 @@ const ModelRatioVisualEditorComponent = forwardRef<
     editData?.name ? [editData.name] : [],
     Boolean(editData?.name)
   )
+  // The currency each listed model's price is written in, for the summary column.
+  const savedPricing = useModelPricing()
+  const priceCurrencyByName = useMemo(() => {
+    const byName = new Map(
+      savedPricing.data?.entries.map((entry) => [
+        entry.model_name,
+        entry.price_currency,
+      ])
+    )
+    // A model priced for the first time is not in the saved snapshot yet.
+    for (const entry of pricingConfig.data?.entries ?? []) {
+      if (!byName.has(entry.model_name)) {
+        byName.set(entry.model_name, entry.price_currency)
+      }
+    }
+    return byName
+  }, [savedPricing.data, pricingConfig.data])
   const pricingIssuesQuery = useModelPricingIssues()
   const [sorting, setSorting] = useState<SortingState>([])
   const [columnFiltersOverride, setColumnFiltersOverride] =
@@ -334,7 +351,12 @@ const ModelRatioVisualEditorComponent = forwardRef<
     return (
       [...modelNames]
         .map((name) =>
-          buildModelRow(name, savedByName.get(name), draftByName.get(name))
+          buildModelRow(
+            name,
+            savedByName.get(name),
+            draftByName.get(name),
+            priceCurrencyByName.get(name)
+          )
         )
         // A pending deletion stays listed with its undo action until saved.
         .filter(
@@ -347,6 +369,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
   }, [
     candidateModelNames,
     filterMode,
+    priceCurrencyByName,
     pricingIssues,
     savedOptions,
     draftOptions,
@@ -921,6 +944,11 @@ const ModelRatioVisualEditorComponent = forwardRef<
                   (entry) => entry.model_name === editData?.name
                 )?.usage_schema
               }
+              priceCurrency={
+                pricingConfig.data?.entries.find(
+                  (entry) => entry.model_name === editData?.name
+                )?.price_currency
+              }
               onSave={onSave}
               isSaving={isSaving}
               className='h-full min-h-0'
@@ -972,6 +1000,11 @@ const ModelRatioVisualEditorComponent = forwardRef<
             pricingConfig.data?.entries.find(
               (entry) => entry.model_name === editData?.name
             )?.usage_schema
+          }
+          priceCurrency={
+            pricingConfig.data?.entries.find(
+              (entry) => entry.model_name === editData?.name
+            )?.price_currency
           }
           onSave={onSave}
           isSaving={isSaving}

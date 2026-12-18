@@ -67,9 +67,9 @@ import {
   type ModelPricingPluginVariant,
 } from '@/features/model-pricing/api'
 import {
+  getModelPriceCurrency,
+  getModelPricingCurrency,
   getSitePricingCurrency,
-  isValidPricingCurrency,
-  USD_PRICING_CURRENCY,
 } from '@/features/model-pricing/currency'
 import { pricingFromDraft, pricingRow } from '@/features/model-pricing/pricing'
 import { PricingAmountInput } from '@/features/model-pricing/pricing-amount-input'
@@ -87,6 +87,7 @@ import {
 } from '@/features/pricing/lib/task-expr'
 import type { BillingUsageSchema } from '@/features/pricing/types'
 import { useDebounce } from '@/hooks/use-debounce'
+import type { PriceCurrency } from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
 import { cn } from '@/lib/utils'
 import { usePricingPreferencesStore } from '@/stores/pricing-preferences-store'
@@ -124,6 +125,8 @@ type ModelPricingSheetProps = {
   isSaving?: boolean
   usageSchema?: BillingUsageSchema
   pluginVariants?: ModelPricingPluginVariant[]
+  /** Currency the edited model's list price is written in; missing means USD. */
+  priceCurrency?: PriceCurrency
   onDirtyChange?: (dirty: boolean) => void
   scrollHeader?: ReactNode
 }
@@ -154,6 +157,7 @@ export const ModelPricingSheet = forwardRef<
     isSaving,
     usageSchema,
     pluginVariants,
+    priceCurrency,
     onDirtyChange,
     scrollHeader,
   },
@@ -178,6 +182,7 @@ export const ModelPricingSheet = forwardRef<
           editData={editData}
           usageSchema={usageSchema}
           pluginVariants={pluginVariants}
+          priceCurrency={priceCurrency}
           onDirtyChange={onDirtyChange}
           scrollHeader={scrollHeader}
           onSave={onSave}
@@ -200,6 +205,7 @@ export const ModelPricingEditorPanel = forwardRef<
     isSaving,
     usageSchema,
     pluginVariants,
+    priceCurrency,
     onDirtyChange,
     embedded = false,
     scrollHeader,
@@ -215,10 +221,11 @@ export const ModelPricingEditorPanel = forwardRef<
     () => getSitePricingCurrency(currencyConfig),
     [currencyConfig]
   )
-  const currency =
-    preference === 'site' && isValidPricingCurrency(siteCurrency)
-      ? siteCurrency
-      : USD_PRICING_CURRENCY
+  const currency = getModelPricingCurrency(
+    priceCurrency,
+    preference,
+    siteCurrency
+  )
   const [pricingMode, setPricingMode] = useState<PricingMode>('tiered_expr')
   const [promptPrice, setPromptPrice] = useState('')
   const [lanePrices, setLanePrices] = useState<Record<LaneKey, string>>({
@@ -580,7 +587,8 @@ export const ModelPricingEditorPanel = forwardRef<
       t,
       currency,
       effectivePreview?.cacheWriteMode,
-      effectivePreview?.billingDetails
+      effectivePreview?.billingDetails,
+      getModelPriceCurrency(priceCurrency)
     )
   }, [
     resolvedBillingExpr,
@@ -588,6 +596,7 @@ export const ModelPricingEditorPanel = forwardRef<
     lanePrices,
     pricingMode,
     promptPrice,
+    priceCurrency,
     requestRuleExpr,
     t,
     watchedValues,
@@ -846,6 +855,7 @@ export const ModelPricingEditorPanel = forwardRef<
     usesTaskPricing && taskUsageSchema ? (
       <TaskUsagePricingEditor
         currency={currency}
+        priceCurrency={priceCurrency}
         key={`${editorReloadToken}:${watchedValues.name}`}
         billingExpr={resolvedBillingExpr}
         requestRuleExpr={requestRuleExpr}
@@ -857,6 +867,7 @@ export const ModelPricingEditorPanel = forwardRef<
     ) : (
       <TieredPricingEditor
         currency={currency}
+        priceCurrency={priceCurrency}
         key={editorReloadToken}
         modelName={watchedValues.name}
         billingExpr={billingExpr}
@@ -944,7 +955,10 @@ export const ModelPricingEditorPanel = forwardRef<
                   />
                 )}
 
-                <PricingCurrencySelector siteCurrency={siteCurrency} />
+                <PricingCurrencySelector
+                  siteCurrency={siteCurrency}
+                  priceCurrency={priceCurrency}
+                />
 
                 <TaskPluginPricingEditor
                   key={`${editorReloadToken}:${watchedValues.name}`}
@@ -960,6 +974,7 @@ export const ModelPricingEditorPanel = forwardRef<
                   }
                   perCallPrice={pricingMode === 'per-request'}
                   currency={currency}
+                  priceCurrency={priceCurrency}
                   ordinaryPricing={!usesTaskPricing}
                   onConfigureOrdinaryPricing={configureOrdinaryPricing}
                 >
@@ -1252,6 +1267,7 @@ export const ModelPricingEditorPanel = forwardRef<
         <PricingConversionDialog
           preview={conversionPreview}
           currency={currency}
+          priceCurrency={priceCurrency}
           onCancel={() => {
             conversionGeneration.current += 1
             setConversionPreview(null)
