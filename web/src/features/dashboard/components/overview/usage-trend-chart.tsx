@@ -226,12 +226,18 @@ export function UsageTrendChart(props: UsageTrendChartProps) {
               <span className='text-muted-foreground text-xs'>
                 {t(item.labelKey)}
               </span>
-              <span className='text-base font-medium tabular-nums sm:text-lg'>
-                {metricValues[item.value]}
-              </span>
-              <span className='text-muted-foreground w-full truncate text-[11px]'>
-                {metricHints[item.value]}
-              </span>
+              {props.loading ? (
+                <Skeleton className='h-10 w-full' />
+              ) : (
+                <>
+                  <span className='max-w-full text-base font-medium wrap-anywhere tabular-nums sm:text-lg'>
+                    {metricValues[item.value]}
+                  </span>
+                  <span className='text-muted-foreground w-full text-[11px] wrap-anywhere'>
+                    {metricHints[item.value]}
+                  </span>
+                </>
+              )}
             </TabsTrigger>
           ))}
         </TabsList>
