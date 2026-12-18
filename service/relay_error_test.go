@@ -1,11 +1,13 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +25,107 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestResponsesFailoverRouteConfiguration(t *testing.T) {
+	before := common.ResponsesFailoverRoutes
+	t.Cleanup(func() { common.ResponsesFailoverRoutes = before })
+	for _, raw := range []string{`{"0":[3]}`, `{"1":[1]}`, `{"1":[2,2]}`, `{"1":[2,3,4]}`, `{"1":[]}`, `{"1":[0]}`, `null`, `bad`} {
+		t.Setenv("RESPONSES_FAILOVER_ROUTES", raw)
+		require.Error(t, common.InitResponsesFailoverRoutes(), raw)
+	}
+	t.Setenv("RESPONSES_FAILOVER_ROUTES", "")
+	require.NoError(t, common.InitResponsesFailoverRoutes())
+	assert.Empty(t, common.ResponsesFailoverRoutes)
+}
+
+func TestResponsesHTTPRejectionPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, retryAfter, expected string
+		status                           int
+	}{
+		{"quota type only", `{"error":{"type":"usage_limit_reached","message":"quota","resets_in_seconds":600}}`, "", "usage_limit_reached", 429},
+		{"rate code", `{"error":{"code":"rate_limit_exceeded","message":"burst"}}`, "120", "rate_limit_exceeded", 429},
+		{"date header", `{"error":{"message":"busy"}}`, time.Now().Add(time.Hour).UTC().Format(http.TimeFormat), "upstream_unavailable", 503},
+		{"untrusted message", `{"error":{"message":"usage_limit_reached"}}`, "-1", "", 429},
+		{"client rejection", `{"error":{"type":"usage_limit_reached","message":"bad input"}}`, "", "", 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"test"}`))
+			defer common.CleanupBodyStorage(c)
+			InitResponsesRouting(c, "test")
+			r := ResponsesRoute(c)
+			require.NotNil(t, r)
+			resp := &http.Response{StatusCode: tc.status, Header: http.Header{"Retry-After": {tc.retryAfter}}, Body: io.NopCloser(strings.NewReader(tc.body))}
+			err := ResponsesHTTPError(c, resp)
+			require.NotNil(t, err)
+			assert.Equal(t, tc.expected, r.failure.kind)
+			if tc.expected != "" {
+				assert.True(t, r.failure.retryAt.After(time.Now()))
+			} else {
+				assert.True(t, r.failure.retryAt.IsZero())
+			}
+			if tc.expected == "usage_limit_reached" {
+				assert.Equal(t, tc.expected, err.ToOpenAIError().Code)
+			}
+		})
+	}
+}
+
+func TestResponsesCooldownRetainsRejectionPolicy(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, `{"429":"400"}`)
+	r := &ResponsesRouting{backups: []int{8}, failure: responsesFailure{kind: "usage_limit_reached", status: 429}}
+	err := types.NewErrorWithStatusCode(errors.New("quota"), "usage_limit_reached", 429)
+	assert.Nil(t, r.BackupForCooldown(c, err))
+	assert.Equal(t, 400, err.StatusCode)
+	assert.Equal(t, []int{8}, r.backups)
+	// Without a managed deployment a regular channel retains its configured policy.
+	err = types.WithOpenAIError(types.OpenAIError{Type: "rate_limit_exceeded", Message: "limit"}, 429)
+	initial := DecideRelayRetry(c, err, 1)
+	decision, next := r.DecideFailure(c, &kitdto.OpenAIResponsesRequest{}, err, initial)
+	assert.Nil(t, next)
+	assert.Equal(t, "retry", decision.Action)
+}
+
+func TestResponsesFailoverGuards(t *testing.T) {
+	for _, tc := range []string{"written", "cancelled", "strict", "pinned", "ingress state", "turn state"} {
+		t.Run(tc, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"prompt_cache_key":"cache"}`))
+			defer common.CleanupBodyStorage(c)
+			req := &kitdto.OpenAIResponsesRequest{}
+			switch tc {
+			case "written":
+				c.Writer.WriteString("data: first event\n\n")
+			case "cancelled":
+				ctx, cancel := context.WithCancel(c.Request.Context())
+				cancel()
+				c.Request = c.Request.WithContext(ctx)
+			case "strict":
+				c.Set(ginKeyChannelAffinitySkipRetry, true)
+			case "pinned":
+				GetChannelConstraints(c).AddPin(dto.ChannelPin{ChannelId: 9, RetryMode: dto.PinRetrySameChannel})
+			case "ingress state":
+				req.PreviousResponseID = "stored"
+			case "turn state":
+				c.Request.Header.Set("X-Codex-Turn-State", "state")
+			}
+			InitResponsesRouting(c, "test")
+			r := ResponsesRoute(c)
+			r.selected = responseResource{channel: 900019}
+			defer responseHealth.cooling.Delete(r.selected)
+			r.backups = []int{8}
+			r.failure = responsesFailure{status: 429, kind: "usage_limit_reached"}
+			err := types.WithOpenAIError(types.OpenAIError{Type: "usage_limit_reached", Message: "quota"}, 429)
+			decision, backup := r.DecideFailure(c, req, err, DecideRelayRetry(c, err, 2))
+			assert.Nil(t, backup)
+			assert.Equal(t, "stop", decision.Action)
+			assert.Equal(t, []int{8}, r.backups)
+		})
+	}
+}
 
 func TestShouldRetryRelayErrorHonorsChannelPinOnChannelError(t *testing.T) {
 	err := types.NewError(errors.New("channel failed"), types.ErrorCodeChannelNoAvailableKey)

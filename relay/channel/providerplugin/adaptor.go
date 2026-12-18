@@ -267,6 +267,9 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 		sum := sha256.Sum256(body)
 		a.bodySHA256 = hex.EncodeToString(sum[:])
 	}
+	if route := service.ResponsesRoute(c); route != nil {
+		route.ObserveOutbound(body)
+	}
 	response, err := a.send(c, info, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

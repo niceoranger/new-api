@@ -995,6 +995,134 @@ func TestResponsesStreamOutcomesPreserveAccounting(t *testing.T) {
 	}
 }
 
+func TestResponsesHTTPIndependentFailover(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, tc := range []struct {
+		name, extra         string
+		first, second, want int
+		attempts            []string
+	}{
+		{"quota rejection", "", 429, 200, 200, []string{"primary", "backup"}},
+		{"both backups rejected", "", 429, 503, 503, []string{"primary", "backup", "last"}},
+		{"wrong group", "", 429, 200, 429, []string{"primary"}},
+		{"previous response", `,"previous_response_id":"prior"`, 429, 200, 429, []string{"primary"}},
+		{"state added by channel", "", 429, 200, 429, []string{"primary"}},
+		{"mapped rejection", "", 429, 200, 400, []string{"primary"}},
+		{"conversation", `,"conversation":{"id":"conv_5"}`, 429, 200, 429, []string{"primary"}},
+		{"permissions", "", 403, 200, 403, []string{"primary"}},
+		{"invalid request", "", 400, 200, 400, []string{"primary"}},
+		{"started stream", `,"stream":true`, 200, 200, 200, []string{"primary"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(*websocket.Conn, *http.Request) {})
+			original, retries := common.ResponsesFailoverRoutes, common.RetryTimes
+			t.Cleanup(func() { common.ResponsesFailoverRoutes, common.RetryTimes = original, retries })
+			common.RetryTimes = 0
+			primary := fixture.channel
+			// SQLite reuses channel IDs between fixtures, while process-local health survives.
+			id := fixture.user.Id * 3
+			require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ?", primary.Id).Updates(map[string]any{"channel_id": id, "priority": 10}).Error)
+			require.NoError(t, model.DB.Model(primary).Updates(map[string]any{"id": id, "key": "primary", "channel_info": model.ChannelInfo{}, "open_ai_organization": "primary-only"}).Error)
+			primary.Id = id
+			switch tc.name {
+			case "state added by channel":
+				require.NoError(t, model.DB.Model(primary).Update("param_override", `{"previous_response_id":"prior"}`).Error)
+			case "mapped rejection":
+				require.NoError(t, model.DB.Model(primary).Update("status_code_mapping", `{"429":"400"}`).Error)
+			}
+			var ids []int
+			for i, name := range []string{"backup", "last"} {
+				group := "default"
+				if tc.name == "wrong group" {
+					group = "other"
+				}
+				ch := &model.Channel{Id: id + i + 1, Name: name, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Key: name, BaseURL: primary.BaseURL, Group: group, Models: primary.Models, ModelMapping: primary.ModelMapping}
+				require.NoError(t, model.DB.Create(ch).Error)
+				require.NoError(t, model.DB.Create(&model.Ability{ChannelId: ch.Id, Model: ch.Models, Group: group, Enabled: true}).Error)
+				t.Cleanup(func() {
+					require.NoError(t, model.DB.Where("channel_id = ?", ch.Id).Delete(&model.Ability{}).Error)
+					require.NoError(t, model.DB.Delete(ch).Error)
+				})
+				ids = append(ids, ch.Id)
+			}
+			t.Setenv("RESPONSES_FAILOVER_ROUTES", fmt.Sprintf(`{"%d":[%d,%d]}`, id, ids[0], ids[1]))
+			require.NoError(t, common.InitResponsesFailoverRoutes())
+			var mu sync.Mutex
+			var attempts []string
+			fixture.httpUpstream = func(w http.ResponseWriter, r *http.Request) {
+				name := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				mu.Lock()
+				attempts = append(attempts, name)
+				mu.Unlock()
+				var sent dto.OpenAIResponsesRequest
+				assert.NoError(t, common.DecodeJson(r.Body, &sent))
+				assert.Equal(t, "gpt-4o", sent.Model)
+				assert.JSONEq(t, `"hello"`, string(sent.Input))
+				if tc.name == "state added by channel" {
+					assert.Equal(t, "prior", sent.PreviousResponseID)
+				}
+				status := tc.first
+				if name != "primary" {
+					assert.Empty(t, r.Header.Get("OpenAI-Organization"))
+					status = tc.second
+				}
+				if tc.name == "started stream" {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if status != 200 {
+					w.Header().Set("Retry-After", "120")
+					w.WriteHeader(status)
+					_, _ = fmt.Fprint(w, `{"error":{"type":"usage_limit_reached","message":"upstream refused"}}`)
+					return
+				}
+				_, _ = fmt.Fprint(w, `{"id":"ok","status":"completed","usage":{"input_tokens":10,"output_tokens":1,"total_tokens":11}}`)
+			}
+			request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hello"`+tc.extra+`}`))
+			require.NoError(t, err)
+			request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+			request.Header.Set("Content-Type", "application/json")
+			res, err := http.DefaultClient.Do(request)
+			require.NoError(t, err)
+			body, err := io.ReadAll(res.Body)
+			require.NoError(t, err)
+			require.NoError(t, res.Body.Close())
+			require.Equal(t, tc.want, res.StatusCode, string(body))
+			select {
+			case <-fixture.httpDone:
+			case <-time.After(3 * time.Second):
+				t.Fatal("relay did not finish")
+			}
+			if tc.name == "mapped rejection" || tc.name == "state added by channel" {
+				// A fresh request during cooldown must keep the original channel's
+				// mapping and may not bypass its state-injecting override.
+				request.Body, err = request.GetBody()
+				require.NoError(t, err)
+				again, err := http.DefaultClient.Do(request)
+				require.NoError(t, err)
+				require.NoError(t, again.Body.Close())
+				assert.Equal(t, tc.want, again.StatusCode)
+			}
+			fixture.closeAndWait(t)
+			mu.Lock()
+			assert.Equal(t, tc.attempts, attempts)
+			mu.Unlock()
+			if tc.want == 200 {
+				assert.Empty(t, res.Header.Get("Retry-After"))
+				assertResponsesWSAccounting(t, fixture, []int{1000})
+			} else {
+				if tc.want == 429 {
+					assert.Contains(t, string(body), `"code":"usage_limit_reached"`)
+					assert.NotEmpty(t, res.Header.Get("Retry-After"))
+				}
+				assertResponsesWSAccounting(t, fixture, nil)
+			}
+		})
+	}
+}
+
 func TestResponsesHTTPHealthCountsFinalResult(t *testing.T) {
 	for _, tc := range []struct {
 		name, code            string

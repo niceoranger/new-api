@@ -318,6 +318,12 @@ func (channel *Channel) GetKeys() []string {
 }
 
 func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
+	return channel.GetNextEligibleKey(nil)
+}
+
+// GetNextEligibleKey lets the relay narrow the enabled indexes before either
+// random or polling selection. The filter runs under the polling lock, without I/O.
+func (channel *Channel) GetNextEligibleKey(filter func([]int) []int) (string, int, *types.NewAPIError) {
 	// If not in multi-key mode, return the original key string directly.
 	if !channel.ChannelInfo.IsMultiKey {
 		return channel.Key, 0, nil
@@ -353,14 +359,17 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 			enabledIdx = append(enabledIdx, i)
 		}
 	}
+	if common.IsDataNode && len(enabledIdx) > 1 {
+		enabledIdx = filterDataNodeHealthyKeyIndices(channel.Id, enabledIdx)
+	}
+	if filter != nil && len(enabledIdx) > 0 {
+		enabledIdx = filter(enabledIdx)
+	}
 	// If no specific status list or none enabled, return an explicit error so caller can
 	// properly handle a channel with no available keys (e.g. mark channel disabled).
 	// Returning the first key here caused requests to keep using an already-disabled key.
 	if len(enabledIdx) == 0 {
 		return "", 0, types.NewError(errors.New("no enabled keys"), types.ErrorCodeChannelNoAvailableKey)
-	}
-	if common.IsDataNode && len(enabledIdx) > 1 {
-		enabledIdx = filterDataNodeHealthyKeyIndices(channel.Id, enabledIdx)
 	}
 
 	switch channel.ChannelInfo.MultiKeyMode {

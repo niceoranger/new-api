@@ -34,6 +34,8 @@ type PolicyEvent struct {
 	ElapsedMS   int64          `json:"elapsed_ms"`
 	Decision    PolicyDecision `json:"decision"`
 	Health      string         `json:"health,omitempty"`
+	KeyIndex    *int           `json:"key_index,omitempty"`
+	RetryAt     int64          `json:"retry_at,omitempty"`
 }
 
 // RequestPolicyState records how one request was routed so administrators can
@@ -136,8 +138,23 @@ func RecordPolicyFailure(c *gin.Context, channelID int, err *types.NewAPIError, 
 	if source == "local" {
 		event.Decision.Reason = "local_rejection"
 	}
+	if route := ResponsesRoute(c); route != nil && route.failure.kind != "" {
+		event.Decision.Reason = route.failure.kind
+		if common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey) {
+			event.KeyIndex = common.GetPointer(common.GetContextKeyInt(c, constant.ContextKeyChannelMultiKeyIndex))
+		}
+		if !route.failure.retryAt.IsZero() {
+			event.RetryAt = route.failure.retryAt.Unix()
+		}
+	}
 	state.AddEvent(event)
 	event.Decision, event.Health = decision, "unchanged"
+	if route := ResponsesRoute(c); route != nil && route.failure.kind != "" && route.selected.channel != 0 {
+		event.Health = "deployment_cooldown"
+		if route.failure.kind == "usage_limit_reached" && route.selected.identity != 0 {
+			event.Health = "key_cooldown"
+		}
+	}
 	if c.GetBool("auto_ban") && ShouldDisableChannel(err) {
 		event.Health = "channel_disable_requested"
 		if common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey) {

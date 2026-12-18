@@ -10,6 +10,31 @@ import (
 	"strings"
 )
 
+// ResponsesFailoverRoutes maps a primary channel to independently provisioned
+// API deployments. The order is significant; a retry never follows another list.
+var ResponsesFailoverRoutes map[int][]int
+
+func InitResponsesFailoverRoutes() error {
+	var routes map[int][]int
+	if raw := strings.TrimSpace(os.Getenv("RESPONSES_FAILOVER_ROUTES")); raw != "" {
+		if err := UnmarshalJsonStr(raw, &routes); err != nil || routes == nil {
+			return errors.New("RESPONSES_FAILOVER_ROUTES must be a JSON object of channel IDs to backup channel ID arrays")
+		}
+		for primary, backups := range routes {
+			if primary <= 0 || len(backups) == 0 || len(backups) > 2 {
+				return errors.New("each Responses primary channel requires one or two backups")
+			}
+			for i, id := range backups {
+				if id <= 0 || id == primary || i > 0 && id == backups[0] {
+					return errors.New("Responses failover requires distinct positive channel IDs")
+				}
+			}
+		}
+	}
+	ResponsesFailoverRoutes = routes
+	return nil
+}
+
 // PublicAPIBaseURL is advertised to API clients only. Site links and callbacks
 // continue to use ServerAddress. A blank value preserves each client's default.
 var PublicAPIBaseURL string

@@ -207,6 +207,10 @@ func (s *pluginScheduler) disabled(channel *model.Channel, usingKey string, now 
 // A key that is running, or four running hooks, leave the check to the timer.
 // ctx bounds the call.
 func (s *pluginScheduler) checkNow(ctx context.Context, channelID, index int) {
+	s.checkIdentity(ctx, channelID, index, 0)
+}
+
+func (s *pluginScheduler) checkIdentity(ctx context.Context, channelID, index int, expected uint64) {
 	if !common.IsMasterNode {
 		return
 	}
@@ -221,6 +225,9 @@ func (s *pluginScheduler) checkNow(ctx context.Context, channelID, index int) {
 	lines := pluginCredentialKeyLines(channel)
 	if index < 0 || index >= len(lines) || !scheduledKeyEligible(channel, plugin, index, lines[index]) {
 		return
+	}
+	if expected != 0 && scheduledKeyIdentity(plugin, lines[index]) != expected {
+		return // The slot now belongs to another account.
 	}
 	key := pluginScheduledKey{channel.Id, index}
 	s.mu.Lock()
@@ -373,6 +380,7 @@ func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsp
 			callCtx.DisabledReason, _ = current.GetOtherInfo()["status_reason"].(string)
 		}
 	}
+	checkStarted := time.Now()
 	result, err := plugin.CallScheduled(PluginCredentialHookContext(ctx, plugin, hookCtx.BaseURL, proxy), callCtx)
 	if err != nil {
 		return 0, 0, false, err
@@ -433,6 +441,10 @@ func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsp
 	if result.Balance != nil {
 		_, balanceErr = UpdatePluginKeyBalances(stored, map[int]model.ChannelBalanceDetail{keyIndex: {BalanceResult: *result.Balance}})
 	}
+	if plugin.Meta.Key == "codex" && status == common.ChannelStatusEnabled && result.KeyStatus != "auto_disabled" && result.Balance != nil && balanceErr == nil {
+		id := responseResource{channel.Id, scheduledKeyIdentity(plugin, prepared)}
+		id.confirmCapacity(checkStarted, result.Balance.Windows)
+	}
 	if statusChanged {
 		params := map[string]any{"Name": stored.Name, "Id": stored.Id, "Reason": statusReason}
 		subject, content := i18n.MsgChannelNotifyEnabledSubject, i18n.MsgChannelNotifyEnabledContent
@@ -464,7 +476,7 @@ func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsp
 // secrets. Credential data changes on refresh; account identity stays stable.
 func scheduledKeyIdentity(plugin *jsplugin.LoadedPlugin, line string) uint64 {
 	identity := "key\x00" + line
-	if credential, ok := jsplugin.ParseCredential(line); ok {
+	if credential, ok := jsplugin.ParseCredential(line); ok && credential.AccountID != "" {
 		identity = "account\x00" + credential.AccountID
 	}
 	sum := sha256.Sum256([]byte(plugin.Meta.Key + "\x00" + identity))

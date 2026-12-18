@@ -38,6 +38,8 @@ relay.task_usage_price_unsupported: "模型 {{.Model}} 使用了任務用量表�
 relay.shared_task_price_needs_override: "模型 {{.Model}} 與任務插件 {{.Plugin}} 共用了計費表達式；請先為插件設定獨立的計費表達式，再使用一般轉發定價"
 relay.task_price_not_configured: "模型 {{.Model}} 沒有插件 {{.Plugin}} 的任務價格，請在模型定價中為該插件單獨設定價格"
 relay.task_channel_disabled: "該任務所屬管道已被停用"
+relay.upstream_quota_exhausted: "上游使用額度已用盡，請等待額度恢復後重試。"
+relay.upstream_session_unavailable: "目前對話的原上游暫時無法使用，請稍後重試，或攜帶完整歷史記錄建立新對話。"
 relay.group_saturated: "目前分組負載已飽和，請稍後再試，或升級帳戶以提升服務品質。"
 relay.group_upstream_saturated: "目前分組上游負載已飽和，請稍後再試"
 relay.retry_get_channel_failed: "獲取分組 {{.Group}} 下模型 {{.Model}} 的可用管道失敗（retry）：{{.Error}}"

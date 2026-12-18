@@ -20,6 +20,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -813,6 +814,97 @@ func registerScheduledPlugin(t *testing.T, hooks string) *jsplugin.LoadedPlugin 
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
 	return plugin
+}
+
+func TestResponsesQuotaIsolationAndRecovery(t *testing.T) {
+	useNodeSync(t)
+	require.NoError(t, i18n.Init())
+	registry, scheduler, master := jsplugin.DefaultRegistry, scheduledPlugins, common.IsMasterNode
+	jsplugin.DefaultRegistry, scheduledPlugins, common.IsMasterNode = jsplugin.NewRegistry(), &pluginScheduler{}, true
+	t.Cleanup(func() {
+		scheduledPlugins.workers.Wait()
+		jsplugin.DefaultRegistry, scheduledPlugins, common.IsMasterNode = registry, scheduler, master
+	})
+	plugin, err := jsplugin.DefaultRegistry.Register(`export const meta = {apiVersion: 1, key: "codex", name: "Test", version:"1.0.0", author:{name:"test"}, relay:[{incoming_path:"/v1/responses",upstream_path:"/responses"}]};
+export function scheduled(ctx) {
+  return {next:60, balance:{windows:[{name:{en:"window"},used:25,limit:100}]}};
+}`, jsplugin.Options{})
+	require.NoError(t, err)
+	first := credentialLine(t, jsplugin.Credential{Plugin: "codex", AccountID: "test-account-one"})
+	second := credentialLine(t, jsplugin.Credential{Plugin: "codex", AccountID: "test-account-two"})
+	ch := createProviderChannel(t, plugin.Meta.Key, "https://vendor.example", first+"\n"+second, true)
+	ch.ChannelInfo.MultiKeyMode = constant.MultiKeyModeRandom
+	ch.BalanceUpdatedTime = time.Now().Unix()
+	ch.SetBalanceDetail(&model.ChannelBalanceDetail{Keys: map[string]model.ChannelBalanceDetail{
+		"0": {BalanceResult: jsplugin.BalanceResult{Windows: []jsplugin.BalanceWindow{{Used: 5, Limit: 100}, {Used: 100, Limit: 100}}}},
+	}})
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"input":"hello","prompt_cache_key":"same"}`))
+	defer common.CleanupBodyStorage(c)
+	InitResponsesRouting(c, "test")
+	r := ResponsesRoute(c)
+	defer r.Release()
+	_, index, apiErr := r.SelectKey(c, ch)
+	require.Nil(t, apiErr)
+	require.Equal(t, 1, index, "a full weekly window excludes an otherwise healthy account")
+	common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, index)
+	RememberResponsesOwner(c, "bound-response")
+	id := r.selected
+	defer responseHealth.cooling.Delete(id)
+	r.failure = responsesFailure{kind: "usage_limit_reached", status: 429, retryAt: time.Now().Add(10 * time.Minute)}
+	// Two concurrent failures for the same resource share the immediate check.
+	var checks atomic.Int32
+	require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register("count_balance_checks", func(tx *gorm.DB) {
+		if data, ok := tx.Statement.Dest.(map[string]any); ok && data["balance_updated_time"] != nil {
+			checks.Add(1)
+		}
+	}))
+	var concurrent sync.WaitGroup
+	for range 2 {
+		concurrent.Go(func() { r.ObserveRejection(c) })
+	}
+	concurrent.Wait()
+	scheduledPlugins.workers.Wait()
+	assert.EqualValues(t, 1, checks.Load())
+	detail := storedChannel(t, ch.Id).GetBalanceDetail()
+	require.NotNil(t, detail, "a quota rejection schedules an immediate check")
+	require.Len(t, detail.Keys["1"].Windows, 1)
+	_, _, apiErr = r.SelectKey(c, ch)
+	require.NotNil(t, apiErr, "a positive but lagging quota read may not override Retry-After")
+	assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+	ch.OtherInfo = ""
+	ch.Key = second + "\n" + first
+	_, index, apiErr = r.SelectKey(c, ch)
+	require.Nil(t, apiErr)
+	assert.Equal(t, 1, index, "cooldown follows the account through reorder, not the index")
+	r.Release()
+	follow, _ := gin.CreateTestContext(httptest.NewRecorder())
+	follow.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"previous_response_id":"bound-response"}`))
+	defer common.CleanupBodyStorage(follow)
+	InitResponsesRouting(follow, "test")
+	bound := ResponsesRoute(follow)
+	defer bound.Release()
+	_, _, apiErr = bound.SelectKey(follow, ch)
+	require.NotNil(t, apiErr, "prior responses cannot migrate when their owner is cooling")
+	now := time.Now()
+	responseHealth.cooling.SetWithTTL(id, responseCooldown{kind: "usage_limit_reached", started: now, until: now.Add(time.Minute)}, time.Minute)
+	id.confirmCapacity(now.Add(-time.Second), detail.Keys["1"].Windows)
+	_, _, apiErr = bound.SelectKey(follow, ch)
+	require.NotNil(t, apiErr, "a check started before the rejection cannot restore the account")
+	id.confirmCapacity(now.Add(time.Second), detail.Keys["1"].Windows)
+	_, index, apiErr = bound.SelectKey(follow, ch)
+	require.Nil(t, apiErr)
+	assert.Equal(t, 0, index, "a new check restores the original owner")
+	other, _ := gin.CreateTestContext(httptest.NewRecorder())
+	other.Set("token_id", 42)
+	other.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"previous_response_id":"bound-response"}`))
+	defer common.CleanupBodyStorage(other)
+	InitResponsesRouting(other, "test")
+	otherRoute := ResponsesRoute(other)
+	defer otherRoute.Release()
+	_, _, apiErr = otherRoute.SelectKey(other, ch)
+	require.NotNil(t, apiErr, "an unknown owner cannot be randomly assigned in a multi-account pool")
+	assert.EqualValues(t, "session_unavailable", apiErr.GetErrorCode())
 }
 
 func TestScheduledCredentialBalanceAndNodeSync(t *testing.T) {

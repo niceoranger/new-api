@@ -328,6 +328,28 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 	}
 
 	usingGroup := retry.TokenGroup
+	if route := ResponsesRoute(c); route != nil && route.owner.channel != 0 {
+		id := route.owner.channel
+		if preferred, found := GetPreferredChannelByAffinity(c, modelName, usingGroup); found && preferred != id && ShouldSkipRetryAfterChannelAffinityFailure(c) {
+			return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, Code: "session_unavailable", MessageID: i18n.MsgRelayUpstreamSessionUnavailable}
+		}
+		bound, err := model.CacheGetChannel(id)
+		if err == nil && bound != nil && bound.Status == common.ChannelStatusEnabled {
+			groups := []string{usingGroup}
+			if usingGroup == "auto" {
+				groups = GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+			}
+			for _, group := range groups {
+				if ok, _ := model.ChannelSatisfiesFilters(bound, modelName, constraints.Filters); ok && model.IsChannelEnabledForGroupModel(group, modelName, id) {
+					if usingGroup == "auto" {
+						common.SetContextKey(c, constant.ContextKeyAutoGroup, group)
+					}
+					return bound, group, nil
+				}
+			}
+		}
+		return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, Code: "session_unavailable", MessageID: i18n.MsgRelayUpstreamSessionUnavailable}
+	}
 	var channel *model.Channel
 	var selectGroup string
 	if retry.GetRetry() == 0 {

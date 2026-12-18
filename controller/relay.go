@@ -201,12 +201,24 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
 
-	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+	route := service.ResponsesRoute(c)
+	var backup *model.Channel
+	for ; backup != nil || retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.StreamStatus = nil
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
 		relayInfo.RetryIndex = retryParam.GetRetry()
-		channel, channelErr := getChannel(c, relayInfo, retryParam)
+		var channel *model.Channel
+		var channelErr *types.NewAPIError
+		if backup != nil {
+			channel, backup = backup, nil
+			service.RequestPolicy(c).BeginAttempt(channel, relayInfo.UsingGroup)
+			relayInfo.RuntimeHeadersOverride, relayInfo.UseRuntimeHeadersOverride = nil, false
+			c.Set(common.UpstreamRequestIdKey, "")
+			channelErr = middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName)
+		} else {
+			channel, channelErr = getChannel(c, relayInfo, retryParam)
+		}
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
 			newAPIError = channelErr
@@ -255,6 +267,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.LastError = newAPIError
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
+		if route != nil {
+			responses, _ := relayInfo.Request.(*dto.OpenAIResponsesRequest)
+			decision, backup = route.DecideFailure(c, responses, newAPIError, decision)
+		}
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
 
