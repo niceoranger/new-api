@@ -28,10 +28,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function encodeChannelConnectionInfo(key: string, url: string): string {
+  // New API appends /v1 itself. Magpie reads the provider ID as the protocol
+  // and needs the versioned base URL, otherwise it defaults to Chat Completions.
+  const base = url.replace(/\/+$/, '')
+  const baseURL = base.endsWith('/v1') ? base : `${base}/v1`
   return JSON.stringify({
     _type: CHANNEL_CONNECTION_INFO_TYPE,
     key,
     url,
+    provider: {
+      responses: { options: { baseURL, apiKey: key } },
+    },
   })
 }
 
