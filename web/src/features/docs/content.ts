@@ -907,7 +907,7 @@ export function buildGuides(ctx: GuideContext): TutorialGuide[] {
         },
         {
           heading: '使用提示',
-          text: '• 不同模型支持的尺寸、质量与编辑能力不同，请以模型列表说明为准。\n• 图片生成同样按量计费，可在「使用日志」中核对每笔消耗。\n• 部分模型返回的图片地址有时效，请及时转存。',
+          text: '• 不同模型支持的尺寸、质量与编辑能力不同，请以模型列表说明为准。\n• 图片生成同样按量计费，可在「数据看板」的使用日志中核对每笔消耗。\n• 部分模型返回的图片地址有时效，请及时转存。',
         },
       ],
     },
@@ -985,13 +985,13 @@ export const FAQ_ITEMS_EN: FaqItem[] = [
     id: 'insufficient-balance',
     category: 'billing',
     q: 'Seeing an insufficient balance error?',
-    a: 'Add funds or activate a subscription plan in Wallet, then retry. You can review per-request usage and deductions anytime under Usage Logs.',
+    a: 'Add funds or activate a subscription plan in Wallet, then retry. To review usage and charges for each request, open the Dashboard and scroll to Usage Logs.',
   },
   {
     id: 'billing-how',
     category: 'billing',
     q: 'How is billing calculated and when is balance deducted?',
-    a: 'Pay-as-you-go requests are billed by model rate × group multiplier upon completion, with separate input and output token pricing. Every deduction is recorded in Usage Logs.',
+    a: 'Pay-as-you-go requests are billed by model rate × group multiplier upon completion, with separate input and output token pricing. You can check each charge in the Usage Logs section of the Dashboard.',
   },
   {
     id: 'price-diff',
@@ -1544,13 +1544,13 @@ export const FAQ_ITEMS: FaqItem[] = [
     id: 'insufficient-balance',
     category: 'billing',
     q: '提示余额不足？',
-    a: '请前往控制台充值后再试。充值前可先在「使用日志」中核对消费明细。',
+    a: '请前往控制台充值后再试。充值前可先在「数据看板」的使用日志中核对消费明细。',
   },
   {
     id: 'billing-how',
     category: 'billing',
     q: '计费是怎么算的？什么时候扣余额？',
-    a: '按量计费：请求完成后按「模型单价 × 分组倍率」从余额扣除，输入与输出 Token 分别计价，每笔扣费都能在使用日志中逐笔核对。',
+    a: '按量计费：请求完成后按「模型单价 × 分组倍率」从余额扣除，输入与输出 Token 分别计价。可在「数据看板」的使用日志中逐笔核对扣费。',
   },
   {
     id: 'price-diff',

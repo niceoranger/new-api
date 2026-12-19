@@ -35,8 +35,7 @@ import {
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { checkIsActive } from '@/components/layout/lib/url-utils'
-import type { NavCollapsible, NavGroup } from '@/components/layout/types'
+import type { NavGroup } from '@/components/layout/types'
 import { invalidateModelPricing } from '@/features/model-pricing/api'
 import {
   parseSidebarModulesAdmin,
@@ -111,15 +110,6 @@ function allEntryTitles(groups: NavGroup[]): string[] {
       item.title,
       ...(item.items ?? []).map((sub) => sub.title),
     ])
-}
-
-/** The collapsible Logs entry of the General section. */
-function logsEntry(groups: NavGroup[]) {
-  const logs = groups
-    .find((group) => group.id === 'general')
-    ?.items.find((item) => item.title === 'Logs')
-  expect(logs).toBeDefined()
-  return logs as NavCollapsible
 }
 
 describe('security sidebar visibility', () => {
@@ -210,92 +200,37 @@ describe('security sidebar visibility', () => {
   })
 })
 
-describe('audit log sidebar entry', () => {
-  it('admin settings default Audit Logs to visible and preserve its independent toggle when saved', () => {
-    const config = parseSidebarModulesAdmin(
-      '{"console":{"enabled":true,"log":true}}'
-    )
-    expect(config.console.audit).toBe(true)
-    config.console.audit = false
-    const saved = parseSidebarModulesAdmin(serializeSidebarModulesAdmin(config))
-    const { result } = sidebarFor(saved)
+describe('removed log pages', () => {
+  const legacyConfig = {
+    console: {
+      enabled: true,
+      log: true,
+      audit: true,
+      midjourney: true,
+      task: true,
+    },
+  }
+
+  it('keeps log pages out of navigation even when both saved configurations enable them', () => {
+    const { result } = sidebarFor(legacyConfig, legacyConfig)
     const titles = allEntryTitles(result.current)
-    expect(titles).not.toContain('Audit Logs')
-    expect(titles).toContain('Usage Logs')
-  })
-
-  it('legacy configurations nest Usage Logs, Audit Logs and Task Logs under one Logs entry', () => {
-    const { result } = sidebarFor(
-      { console: { enabled: true, log: true } },
-      { console: { enabled: true, log: true } }
-    )
-    const logs = logsEntry(result.current)
-    expect(logs.items.map((subItem) => subItem.title)).toEqual([
-      'Usage Logs',
-      'Audit Logs',
-      'Task Logs',
-    ])
-    const selected = logs.items.filter((subItem) =>
-      checkIsActive('/usage-logs/audit', subItem)
-    )
-    expect(selected.map((subItem) => subItem.title)).toEqual(['Audit Logs'])
-  })
-
-  it.each([
-    [{ console: { enabled: true, audit: false } }, undefined],
-    [{ console: { enabled: false } }, { console: { audit: true } }],
-    [undefined, { console: { enabled: true, audit: false } }],
-    [undefined, { console: { enabled: false } }],
-  ])(
-    'admin and personal visibility rules can hide Audit Logs (%j, %j)',
-    (admin, user) => {
-      const { result } = sidebarFor(admin, user)
-      expect(allEntryTitles(result.current)).not.toContain('Audit Logs')
+    expect(titles).toContain('Dashboard')
+    for (const title of ['Logs', 'Usage Logs', 'Audit Logs', 'Task Logs']) {
+      expect(titles).not.toContain(title)
     }
-  )
-
-  it('hiding Usage Logs does not hide the independently configured Audit Logs entry', () => {
-    const { result } = sidebarFor({ console: { enabled: true, log: false } })
-    expect(allEntryTitles(result.current)).not.toContain('Usage Logs')
-    expect(
-      logsEntry(result.current).items.map((subItem) => subItem.title)
-    ).toEqual(['Audit Logs', 'Task Logs'])
   })
 
-  it('the Logs entry is hidden when every log module is disabled', () => {
-    const { result } = sidebarFor({
-      console: {
-        enabled: true,
-        log: false,
-        audit: false,
-        midjourney: false,
-        task: false,
-      },
-    })
-    expect(allEntryTitles(result.current)).not.toContain('Logs')
-  })
-
-  it('Task Logs stays reachable under Logs when only the drawing module is enabled', () => {
-    const { result } = sidebarFor({
-      console: {
-        enabled: true,
-        log: false,
-        audit: false,
-        midjourney: true,
-        task: false,
-      },
-    })
-    expect(
-      logsEntry(result.current).items.map((subItem) => subItem.title)
-    ).toEqual(['Task Logs'])
-  })
-
-  it('the Logs entry opens on the drawing section owned by Task Logs', () => {
-    const { result } = sidebarFor()
-    const logs = logsEntry(result.current)
-    expect(checkIsActive('/usage-logs/drawing', logs)).toBe(true)
-    expect(checkIsActive('/usage-logs/audit', logs)).toBe(true)
-    expect(checkIsActive('/dashboard/overview', logs)).toBe(false)
+  it('drops old log switches without removing other console settings', () => {
+    const config = parseSidebarModulesAdmin(
+      JSON.stringify({
+        console: { ...legacyConfig.console, token: false, custom: true },
+      })
+    )
+    const saved = parseSidebarModulesAdmin(serializeSidebarModulesAdmin(config))
+    expect(saved.console).toMatchObject({ token: false, custom: true })
+    for (const key of ['log', 'audit', 'midjourney', 'task']) {
+      expect(saved.console).not.toHaveProperty(key)
+    }
   })
 })
 
@@ -313,7 +248,6 @@ describe('model list entry', () => {
     expect(titles).toEqual([
       'Dashboard',
       'API Keys',
-      'Logs',
       'Model List',
       'Channel Status',
       'Model Monitor',

@@ -57,10 +57,6 @@ export const SIDEBAR_MODULES_DEFAULT: SidebarModulesAdminConfig = {
     enabled: true,
     detail: true,
     token: true,
-    log: true,
-    audit: true,
-    midjourney: true,
-    task: true,
     channel_status: true,
     model_monitor: true,
   },
@@ -202,6 +198,13 @@ export function parseSidebarModulesAdmin(
       Object.entries(raw as Record<string, unknown>).forEach(
         ([moduleKey, moduleValue]) => {
           if (moduleKey === 'enabled') return
+          // Older configurations would otherwise show these as custom switches.
+          if (
+            sectionKey === 'console' &&
+            ['log', 'audit', 'midjourney', 'task'].includes(moduleKey)
+          ) {
+            return
+          }
           sectionConfig[moduleKey] = toBoolean(
             moduleValue,
             defaultSection[moduleKey] ?? true

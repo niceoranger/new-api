@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMemo } from 'react'
 
-import type { NavGroup, NavItem, NavLink } from '@/components/layout/types'
+import type { NavGroup, NavItem } from '@/components/layout/types'
 import { useStatus } from '@/hooks/use-status'
 import { isDualDomainSplit } from '@/lib/url'
 import { useAuthStore } from '@/stores/auth-store'
@@ -46,10 +46,6 @@ const DEFAULT_SIDEBAR_MODULES: SidebarModulesAdminConfig = {
     enabled: true,
     detail: true,
     token: true,
-    log: true,
-    audit: true,
-    midjourney: true,
-    task: true,
     channel_status: true,
     model_monitor: true,
   },
@@ -110,11 +106,6 @@ const URL_TO_CONFIG_MAP: Record<string, { section: string; module: string }> = {
   '/dashboard/models': { section: 'console', module: 'detail' },
   '/dashboard/users': { section: 'console', module: 'detail' },
   '/keys': { section: 'console', module: 'token' },
-  '/usage-logs': { section: 'console', module: 'log' },
-  '/usage-logs/common': { section: 'console', module: 'log' },
-  '/usage-logs/audit': { section: 'console', module: 'audit' },
-  '/usage-logs/drawing': { section: 'console', module: 'midjourney' },
-  '/usage-logs/task': { section: 'console', module: 'task' },
   '/channel-status': { section: 'console', module: 'channel_status' },
   '/model-monitor': { section: 'console', module: 'model_monitor' },
   '/wallet': { section: 'personal', module: 'topup' },
@@ -223,69 +214,22 @@ function isModuleEnabled(
   return userSection[module] !== false
 }
 
-/**
- * Check if a link is enabled. An entry that covers pages of several modules
- * lists them in `configUrls`, and is enabled when any of them is.
- */
-function isLinkEnabled(
-  item: Pick<NavLink, 'url' | 'configUrls'>,
-  adminConfig: SidebarModulesAdminConfig,
-  userConfig: SidebarModulesUserConfig
-): boolean {
-  const configUrls = item.configUrls ?? [item.url]
-  return configUrls.some((url) =>
-    isModuleEnabled(url as string, adminConfig, userConfig)
-  )
-}
-
-/**
- * Check if a navigation item should be visible
- */
-function isNavItemVisible(
-  item: NavItem,
-  adminConfig: SidebarModulesAdminConfig,
-  userConfig: SidebarModulesUserConfig
-): boolean {
-  // Handle direct link type
-  if ('url' in item && item.url) {
-    return isLinkEnabled(item as NavLink, adminConfig, userConfig)
-  }
-
-  // Handle collapsible type (with sub-items)
-  if ('items' in item && item.items) {
-    // If has sub-items, show this collapsible item if at least one sub-item is visible
-    return item.items.some((subItem) =>
-      isLinkEnabled(subItem, adminConfig, userConfig)
-    )
-  }
-
-  return true
-}
-
-/**
- * Filter navigation items
- */
 function filterNavItems(
   items: NavItem[],
   adminConfig: SidebarModulesAdminConfig,
   userConfig: SidebarModulesUserConfig
 ): NavItem[] {
-  return items
-    .map((item) => {
-      // If collapsible item, also filter its sub-items
-      if ('items' in item && item.items) {
-        const filteredSubItems = item.items.filter((subItem) =>
-          isLinkEnabled(subItem, adminConfig, userConfig)
-        )
-
-        return {
-          ...item,
-          items: filteredSubItems,
-        }
-      }
-      return item
-    })
-    .filter((item) => isNavItemVisible(item, adminConfig, userConfig))
+  return items.flatMap<NavItem>((item) => {
+    if (!item.items) {
+      return !item.url || isModuleEnabled(item.url, adminConfig, userConfig)
+        ? [item]
+        : []
+    }
+    const visible = item.items.filter(
+      (link) => !link.url || isModuleEnabled(link.url, adminConfig, userConfig)
+    )
+    return visible.length ? [{ ...item, items: visible }] : []
+  })
 }
 
 /**

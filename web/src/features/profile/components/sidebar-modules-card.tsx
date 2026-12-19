@@ -75,7 +75,7 @@ export function SidebarModulesCard() {
     {
       key: 'console',
       title: t('Console Area'),
-      description: t('Data management and log viewing'),
+      description: t('Dashboards, tokens, and usage analytics.'),
       modules: [
         {
           key: 'detail',
@@ -86,26 +86,6 @@ export function SidebarModulesCard() {
           key: 'token',
           title: t('Token Management'),
           description: t('API token management'),
-        },
-        {
-          key: 'log',
-          title: t('Usage Logs'),
-          description: t('API usage records'),
-        },
-        {
-          key: 'audit',
-          title: t('Audit Logs'),
-          description: t('Login, security and access records'),
-        },
-        {
-          key: 'midjourney',
-          title: t('Drawing Logs'),
-          description: t('Drawing task records'),
-        },
-        {
-          key: 'task',
-          title: t('Task Logs'),
-          description: t('System task records'),
         },
         {
           key: 'channel_status',

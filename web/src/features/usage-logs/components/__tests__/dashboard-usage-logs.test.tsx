@@ -110,7 +110,7 @@ afterEach(() => {
   localStorage.clear()
 })
 
-it('paginates admin consumption logs locally and passes applied filters to the export page', async () => {
+it('paginates and filters admin consumption logs and opens export without leaving the dashboard', async () => {
   const user = userEvent.setup()
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     const page = new URL(url, location.origin).searchParams.get('p')
@@ -152,20 +152,14 @@ it('paginates admin consumption logs locally and passes applied filters to the e
     end_timestamp: '1788843600',
   })
   expect(router.state.location.href).toBe('/dashboard/models?tab=usage')
-  const link = screen.getByRole<HTMLAnchorElement>('link', {
-    name: 'Log search and export',
-  })
-  const target = new URL(link.href)
-  expect(target.pathname).toBe('/usage-logs/common')
-  expect(Object.fromEntries(target.searchParams)).toEqual({
-    startTime: '1788840000123',
-    endTime: '1788843600999',
-    type: '["2"]',
-    model: 'sample-model',
-    token: 'project-key',
-    group: 'premium',
-    username: 'alice',
-  })
+  expect(
+    screen.queryByRole('link', { name: 'Log search and export' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Export' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Export logs' })
+  expect(dialog).toBeVisible()
+  expect(router.state.location.href).toBe('/dashboard/models?tab=usage')
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
   await user.click(screen.getByRole('button', { name: 'Reset' }))
   await waitFor(() => expect(get).toHaveBeenCalledTimes(4))
   expect(get.mock.calls[3][0]).toBe(get.mock.calls[0][0])
@@ -389,8 +383,11 @@ it('ignores a username for personal logs and refreshes a failed query into a mob
   expect(get.mock.calls[0][0]).toMatch(/^\/api\/log\/self\?/)
   expect(get.mock.calls[0][0]).not.toContain('username=')
   expect(
-    screen.getByRole('link', { name: 'View logs' }).getAttribute('href')
-  ).not.toContain('username')
+    screen.queryByRole('link', { name: 'View logs' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Export' })
+  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
   const token = await screen.findByRole('button', {
     name: 'Token: project-key',

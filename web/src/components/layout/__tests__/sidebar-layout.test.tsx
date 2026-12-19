@@ -95,16 +95,20 @@ function entryHeight(): number {
   )
 }
 
-/** Height of the sidebar content; `nestedEntries` are listed under an expanded entry. */
-function navigationHeight(groups: NavGroup[], nestedEntries = 0): number {
+/** Height of the sidebar content with every nested entry expanded. */
+function navigationHeight(groups: NavGroup[]): number {
   const entries = groups.reduce((sum, group) => sum + group.items.length, 0)
   const gaps = groups.reduce((sum, group) => sum + group.items.length - 1, 0)
-  const nestedList =
-    nestedEntries > 0
-      ? nestedEntries * NESTED_ENTRY_HEIGHT +
-        (nestedEntries - 1) * ENTRY_GAP +
+  let nestedList = 0
+  for (const group of groups) {
+    for (const item of group.items) {
+      if (!item.items?.length) continue
+      nestedList +=
+        item.items.length * NESTED_ENTRY_HEIGHT +
+        (item.items.length - 1) * ENTRY_GAP +
         NESTED_LIST_PADDING
-      : 0
+    }
+  }
   return (
     CONTENT_PADDING +
     groups.length * (SECTION_PADDING + labelHeight()) +
@@ -166,21 +170,6 @@ afterEach(() => {
 
 test('lists every entry without scrolling on the reference viewport', () => {
   const height = navigationHeight(renderRootNavigation())
-
-  expect(height, `The navigation is ${height}px tall`).toBeLessThanOrEqual(
-    availableHeight()
-  )
-})
-
-test('keeps fitting once the Logs entry is expanded', () => {
-  const groups = renderRootNavigation()
-  const nestedEntries =
-    groups
-      .find((group) => group.id === 'general')
-      ?.items.find((item) => item.title === 'Logs')?.items?.length ?? 0
-
-  expect(nestedEntries, 'The Logs entry holds the log pages').toBeGreaterThan(0)
-  const height = navigationHeight(groups, nestedEntries)
 
   expect(height, `The navigation is ${height}px tall`).toBeLessThanOrEqual(
     availableHeight()

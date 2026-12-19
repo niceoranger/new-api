@@ -29,9 +29,9 @@ const legacyConsoleRoutes: Record<string, string> = {
   '/console/redemption': '/redemption-codes',
   '/console/user': '/users',
   '/console/personal': '/profile',
-  '/console/log': '/usage-logs',
-  '/console/midjourney': '/usage-logs/drawing',
-  '/console/task': '/usage-logs/task',
+  '/console/log': '/dashboard/models',
+  '/console/midjourney': '/dashboard/models',
+  '/console/task': '/dashboard/models',
 }
 
 const legacySettingsTabs: Record<string, string> = {
@@ -80,6 +80,13 @@ export function resolveLegacyRoute(rawHref: string): string | null {
   }
   if (pathname === '/console/topup') {
     return buildTargetHref('/wallet', source)
+  }
+  // Payment providers return to the old log index after a top-up.
+  if (pathname === '/usage-logs') {
+    return buildTargetHref('/orders', source)
+  }
+  if (pathname.startsWith('/usage-logs/')) {
+    return '/dashboard/models'
   }
   if (pathname === '/console/setting') {
     const tab = source.searchParams.get('tab') ?? ''

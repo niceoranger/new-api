@@ -18,13 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-  RouterProvider,
-} from '@tanstack/react-router'
-import {
   cleanup,
   render,
   screen,
@@ -39,7 +32,10 @@ import { ROLE } from '@/lib/roles'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { ExportLogsDialog } from '../dialogs/export-logs-dialog'
+import {
+  ExportLogsDialog,
+  type LogExportFilters,
+} from '../dialogs/export-logs-dialog'
 import { UsageLogsProvider } from '../usage-logs-provider'
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -67,7 +63,7 @@ afterEach(() => {
 function renderExport(options: {
   role: number
   status?: Record<string, unknown>
-  search: Record<string, string | number>
+  search: LogExportFilters
 }) {
   useAuthStore.setState((state) => ({
     auth: {
@@ -81,34 +77,13 @@ function renderExport(options: {
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
   queryClient.setQueryData(STATUS_QUERY_KEY, options.status ?? {})
-  const root = createRootRoute()
-  const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
-  const logs = createRoute({
-    getParentRoute: () => auth,
-    path: '/usage-logs/$section',
-    component: () => (
-      <UsageLogsProvider>
-        <h1>Common Logs</h1>
-        <ExportLogsDialog />
-      </UsageLogsProvider>
-    ),
-    validateSearch: (search: Record<string, unknown>) => search,
-  })
-  const query = new URLSearchParams(
-    Object.entries(options.search).map(([key, value]) => [key, String(value)])
-  )
-  const router = createRouter({
-    routeTree: root.addChildren([auth.addChildren([logs])]),
-    history: createMemoryHistory({
-      initialEntries: [`/usage-logs/common?${query}`],
-    }),
-  })
   render(
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <UsageLogsProvider>
+        <ExportLogsDialog searchParams={options.search} />
+      </UsageLogsProvider>
     </QueryClientProvider>
   )
-  return router
 }
 
 function mockExportResponse(lines: unknown[]) {
@@ -124,14 +99,13 @@ const recentRange = () => ({
   endTime: Date.now(),
 })
 
-it('hides Export from users when the administrator turned user export off', async () => {
+it('hides Export from users when the administrator turned user export off', () => {
   renderExport({
     role: ROLE.USER,
     status: { log_export_enabled: false },
     search: recentRange(),
   })
 
-  await screen.findByRole('heading', { name: 'Common Logs' })
   expect(screen.queryByRole('button', { name: 'Export' })).toBeNull()
 })
 
@@ -194,7 +168,17 @@ it('downloads the streamed logs of the current filters as CSV', async () => {
   const success = vi.spyOn(toast, 'success')
   const user = userEvent.setup()
   const range = recentRange()
-  renderExport({ role: ROLE.USER, search: { ...range, model: 'gpt-4o' } })
+  renderExport({
+    role: ROLE.USER,
+    search: {
+      ...range,
+      type: ['2'],
+      model: 'gpt-4o',
+      token: 'prod',
+      group: 'premium',
+      username: 'another-user',
+    },
+  })
 
   await user.click(await screen.findByRole('button', { name: 'Export' }))
   await user.click(
@@ -205,7 +189,11 @@ it('downloads the streamed logs of the current filters as CSV', async () => {
   const [url] = fetchSpy.mock.calls[0]
   const params = new URL(String(url), 'http://localhost').searchParams
   expect(String(url)).toMatch(/^\/api\/log\/self\/export\?/)
+  expect(params.get('type')).toBe('2')
   expect(params.get('model_name')).toBe('gpt-4o')
+  expect(params.get('token_name')).toBe('prod')
+  expect(params.get('group')).toBe('premium')
+  expect(params.has('username')).toBe(false)
   expect(params.get('start_timestamp')).toBe(
     String(Math.floor(range.startTime / 1000))
   )

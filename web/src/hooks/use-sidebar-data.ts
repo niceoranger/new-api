@@ -33,7 +33,6 @@ import {
   Radar,
   Radio,
   Receipt,
-  ScrollText,
   ServerCog,
   Settings,
   ShieldCheck,
@@ -155,28 +154,6 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('API Keys'),
             url: '/keys',
             icon: Key,
-          },
-          {
-            title: t('Logs'),
-            icon: ScrollText,
-            // Task Logs also owns the drawing section of the same page.
-            activeUrls: ['/usage-logs/drawing'],
-            items: [
-              {
-                title: t('Usage Logs'),
-                url: '/usage-logs/common',
-              },
-              {
-                title: t('Audit Logs'),
-                url: '/usage-logs/audit',
-              },
-              {
-                title: t('Task Logs'),
-                url: '/usage-logs/task',
-                activeUrls: ['/usage-logs/drawing'],
-                configUrls: ['/usage-logs/drawing', '/usage-logs/task'],
-              },
-            ],
           },
           ...(modelListEnabled
             ? [{ title: t('Model List'), url: '/pricing', icon: LayoutList }]

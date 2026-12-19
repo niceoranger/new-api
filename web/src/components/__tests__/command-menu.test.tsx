@@ -109,17 +109,10 @@ async function searchEntriesFor(role: number, sidebarModulesAdmin = '') {
 test('regular users only find their own console pages in search', async () => {
   const entries = await searchEntriesFor(ROLE.USER)
 
-  // Nested pages are listed under the entry that holds them.
   expect(entries).toEqual(
-    expect.arrayContaining([
-      'API Keys',
-      'Logs Usage Logs',
-      'Logs Audit Logs',
-      'Logs Task Logs',
-      'Wallet',
-      'Profile',
-    ])
+    expect.arrayContaining(['Dashboard', 'API Keys', 'Wallet', 'Profile'])
   )
+  expect(entries).not.toContainEqual(expect.stringMatching(/\bLogs\b/))
   for (const entry of [...adminEntries, ...superAdminEntries]) {
     expect(entries).not.toContain(entry)
   }

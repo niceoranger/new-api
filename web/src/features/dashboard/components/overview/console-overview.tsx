@@ -357,7 +357,6 @@ export function ConsoleOverview() {
   const user = useAuthStore((state) => state.auth.user)
   const walletVisible = useIsSidebarModuleVisible('/wallet')
   const ordersVisible = useIsSidebarModuleVisible('/orders')
-  const logsVisible = useIsSidebarModuleVisible('/usage-logs/common')
   const keysVisible = useIsSidebarModuleVisible('/keys')
   const [rangeDays, setRangeDays] = useState<UsageRangeDays>(7)
   const health = useChannelHealth()
@@ -558,14 +557,12 @@ export function ConsoleOverview() {
                     </span>
                   )}
                 </span>
-                {walletVisible && (ordersVisible || logsVisible) && (
+                {walletVisible && ordersVisible && (
                   <Button
                     variant='link'
                     size='xs'
                     className='px-0'
-                    render={
-                      <Link to={ordersVisible ? '/orders' : '/usage-logs'} />
-                    }
+                    render={<Link to='/orders' />}
                   >
                     {t('View all')}
                     <ArrowRight data-icon='inline-end' aria-hidden='true' />

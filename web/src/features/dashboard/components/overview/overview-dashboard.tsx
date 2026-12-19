@@ -27,7 +27,6 @@ import {
   Circle,
   Copy,
   CreditCard,
-  FileText,
   KeyRound,
   ListChecks,
   RadioTower,
@@ -91,7 +90,6 @@ type DashboardActionPath =
   | '/wallet'
   | '/playground'
   | '/channels'
-  | '/usage-logs'
   | '/pricing'
 
 interface StartStep {
@@ -557,12 +555,6 @@ export function OverviewDashboard() {
         to: '/channels',
         icon: RadioTower,
         adminOnly: true,
-      },
-      {
-        title: t('Usage Logs'),
-        description: t('Inspect requests, errors, and billing details'),
-        to: '/usage-logs',
-        icon: FileText,
       },
       {
         title: t('Pricing'),

@@ -253,6 +253,19 @@ describe('console overview', () => {
     ).toBe(false)
   })
 
+  it('omits View all when orders are hidden instead of linking to the removed logs page', async () => {
+    client.setQueryData(STATUS_QUERY_KEY, {
+      SidebarModulesAdmin: JSON.stringify({
+        personal: { enabled: true, orders: false },
+      }),
+    })
+    await renderOverview()
+    expect(await screen.findByText('Recharge')).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'View all' })
+    ).not.toBeInTheDocument()
+  })
+
   it('opens on the last 7 days under the dashboard title', async () => {
     await renderOverview()
 

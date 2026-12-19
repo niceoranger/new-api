@@ -17,14 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
 import { RotateCw } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTablePage, useDataTable } from '@/components/data-table'
-import { Button, buttonVariants } from '@/components/ui/button'
-import { useStatus } from '@/hooks/use-status'
+import { Button } from '@/components/ui/button'
 import { ROLE } from '@/lib/roles'
 import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
@@ -37,6 +35,7 @@ import {
   useDashboardLogsColumns,
   type DashboardLog,
 } from './columns/dashboard-logs-columns'
+import { ExportLogsDialog } from './dialogs/export-logs-dialog'
 import { UserInfoDialog } from './dialogs/user-info-dialog'
 import { LogsFilterInput, LogsFilterToolbar } from './logs-filter-toolbar'
 import { UsageLogsMobileList } from './usage-logs-mobile-card'
@@ -85,7 +84,6 @@ function DashboardLogTable(
   props: DashboardUsageLogsProps & { viewer: string }
 ) {
   const { t } = useTranslation()
-  const { status } = useStatus()
   const { isAdminView, isRootView } = useLogsViewScope()
   const { selectedUserId, userInfoDialogOpen, setUserInfoDialogOpen } =
     useUsageLogsContext()
@@ -241,18 +239,7 @@ function DashboardLogTable(
                 <RotateCw aria-hidden='true' />
               </Button>
             }
-            actionEnd={
-              <Link
-                className={buttonVariants({ variant: 'outline' })}
-                to='/usage-logs/$section'
-                params={{ section: 'common' }}
-                search={search}
-              >
-                {isAdminView || status?.log_export_enabled !== false
-                  ? t('Log search and export')
-                  : t('View logs')}
-              </Link>
-            }
+            actionEnd={<ExportLogsDialog searchParams={search} />}
           />
         }
       />

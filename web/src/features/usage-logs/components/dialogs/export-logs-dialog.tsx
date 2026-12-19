@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { getRouteApi } from '@tanstack/react-router'
 import { Loader2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -35,22 +34,25 @@ import {
   getLogCsvRow,
   toCsvLine,
 } from '../../lib/export'
-import { buildApiParams, getDefaultTimeRange } from '../../lib/utils'
+import { buildApiParams } from '../../lib/utils'
 import { CompactDateTimeRangePicker } from '../compact-date-time-range-picker'
 import { useLogsViewScope } from '../usage-logs-provider'
 
-const route = getRouteApi('/_authenticated/usage-logs/$section')
 const DAY_MS = 24 * 60 * 60 * 1000
 const DEFAULT_MAX_RANGE_DAYS = 365
 
-/**
- * Export button for the common logs page. It asks for the time range, then
- * downloads the logs of the current view with the page's other filters as a
- * CSV file. Administrators in the all-users view export every user's logs.
- */
-export function ExportLogsDialog() {
+export type LogExportFilters = {
+  startTime: number
+  endTime: number
+  type?: string[]
+  username?: string
+  model?: string
+  token?: string
+  group?: string
+}
+
+export function ExportLogsDialog(props: { searchParams: LogExportFilters }) {
   const { t } = useTranslation()
-  const searchParams = route.useSearch()
   const { canManageScope, isAdminView } = useLogsViewScope()
   const { status } = useStatus()
   const [open, setOpen] = useState(false)
@@ -79,14 +81,9 @@ export function ExportLogsDialog() {
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
-      const defaults = getDefaultTimeRange()
       setRange({
-        start: searchParams.startTime
-          ? new Date(searchParams.startTime)
-          : defaults.start,
-        end: searchParams.endTime
-          ? new Date(searchParams.endTime)
-          : defaults.end,
+        start: new Date(props.searchParams.startTime),
+        end: new Date(props.searchParams.endTime),
       })
     } else {
       abortRef.current?.abort()
@@ -106,7 +103,7 @@ export function ExportLogsDialog() {
           ...buildApiParams({
             page: 1,
             pageSize: 1,
-            searchParams,
+            searchParams: props.searchParams,
             isAdmin: isAdminView,
           }),
           p: undefined,

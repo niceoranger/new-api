@@ -79,7 +79,7 @@ export function ModelUsage(props: ModelUsageProps) {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
   const isAdmin = (user?.role ?? 0) >= ROLE.ADMIN
-  const showLogs = useIsSidebarModuleVisible('/usage-logs/common')
+  const showLogs = useIsSidebarModuleVisible('/dashboard/models')
   const granularity = props.filters.time_granularity ?? DEFAULT_TIME_GRANULARITY
   const params = useMemo(() => {
     const timeRange = computeTimeRange(

@@ -35,9 +35,13 @@ describe('legacy frontend route migration', () => {
       '/console/redemption': '/redemption-codes',
       '/console/user': '/users',
       '/console/personal': '/profile',
-      '/console/log': '/usage-logs',
-      '/console/midjourney': '/usage-logs/drawing',
-      '/console/task': '/usage-logs/task',
+      '/console/log': '/dashboard/models',
+      '/console/midjourney': '/dashboard/models',
+      '/console/task': '/dashboard/models',
+      '/usage-logs/common': '/dashboard/models',
+      '/usage-logs/drawing': '/dashboard/models',
+      '/usage-logs/task': '/dashboard/models',
+      '/usage-logs/audit': '/dashboard/models',
       // The built-in chat page is gone; its old links fall back to the console.
       '/console/chat/42': '/dashboard',
     }
@@ -45,6 +49,16 @@ describe('legacy frontend route migration', () => {
     for (const [source, target] of Object.entries(routes)) {
       expect(resolveLegacyRoute(source)).toBe(target)
     }
+  })
+
+  test('sends top-up returns to orders and drops obsolete filters from log bookmarks', () => {
+    expect(resolveLegacyRoute('/usage-logs/?payment=completed')).toBe(
+      '/orders?payment=completed'
+    )
+    expect(resolveLegacyRoute('/usage-logs/common?username=alice#logs')).toBe(
+      '/dashboard/models'
+    )
+    expect(resolveLegacyRoute('/usage-logs-other')).toBeNull()
   })
 
   test('preserves search and hash while applying route-specific behavior', () => {
