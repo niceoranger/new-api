@@ -252,6 +252,8 @@ export interface ScheduledResult {
   keyStatus?: "enabled" | "auto_disabled";
   /** At most 1 KiB as normalized LocalizedText JSON. The host supplies the channel name and ID in the subject. */
   notify?: LocalizedText;
+  /** When the account's paid subscription ends, in unix seconds. Stored on a plugin credential and shown to administrators. Omitted keeps the stored one; 0 clears it. Static keys cannot return it. */
+  subscriptionExpiresAt?: number;
 }
 /** Optional export, without a manifest flag. Only the configured master calls it, with four shared execution slots, one call per key, and a 60 s limit. The first timer run is randomized within ten minutes. Master disables trigger a background call; disables on other nodes are detected in the next per-minute scan. The hook holds no channel, polling or DB row locks. Afterward a short locked transaction rereads the key: a changed credential discards all results and retries in one minute; a manual disable or required login skips the result. utils.fetch may GET, HEAD and POST to the channel host and allowedHosts through the proxy, with TLS verification. A throw or invalid result retries after fifteen minutes. */
 export declare function scheduled(ctx: ScheduledContext): ScheduledResult;

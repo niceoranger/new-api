@@ -399,7 +399,7 @@ export function scheduled(ctx) {
     return {};
   }
   if (ctx.reason !== "disabled" || ctx.keyStatus !== "auto_disabled" || ctx.disabledReason !== "Quota exhausted" || ctx.apiKey !== "" || "token" in ctx) throw new Error("invalid credential context");
-  return {next: 90, credential: {remaining: ctx.credential.remaining - 1}, balance: {amount: 12, currency: "usd"}, keyStatus: "enabled", notify: {EN: " Restored ", zh: "已恢复"}};
+  return {next: 90, credential: {remaining: ctx.credential.remaining - 1}, balance: {amount: 12, currency: "usd"}, keyStatus: "enabled", notify: {EN: " Restored ", zh: "已恢复"}, subscriptionExpiresAt: 1900000000};
 }`)
 	assert.True(t, plugin.HasProviderHook("scheduled"))
 	result, err := plugin.CallScheduled(t.Context(), ScheduledContext{
@@ -412,6 +412,7 @@ export function scheduled(ctx) {
 	assert.Nil(t, result.Balance)
 	assert.Empty(t, result.KeyStatus)
 	assert.Nil(t, result.Notify)
+	assert.Nil(t, result.SubscriptionExpiresAt)
 
 	result, err = plugin.CallScheduled(t.Context(), ScheduledContext{
 		CredentialContext: CredentialContext{BaseURL: "https://api.vendor.example", Credential: json.RawMessage(`{"remaining":2}`), Config: json.RawMessage(`{"region":"test"}`)},
@@ -426,6 +427,8 @@ export function scheduled(ctx) {
 	assert.Equal(t, "USD", result.Balance.Currency)
 	assert.Equal(t, "enabled", result.KeyStatus)
 	assert.Equal(t, LocalizedText{"en": "Restored", "zh": "已恢复"}, result.Notify)
+	require.NotNil(t, result.SubscriptionExpiresAt)
+	assert.EqualValues(t, 1900000000, *result.SubscriptionExpiresAt)
 }
 
 func TestScheduledResultValidation(t *testing.T) {
@@ -466,6 +469,7 @@ func TestScheduledResultValidation(t *testing.T) {
 		{"notify byte limit", `{notify: "好".repeat(400)}`, "1024 bytes"},
 		{"notify total limit", `{notify: {en: "a".repeat(600), zh: "b".repeat(600)}}`, "1024 bytes"},
 		{"credential size", `{credential: "a".repeat(65536)}`, "65536 bytes"},
+		{"negative subscription end", `{subscriptionExpiresAt: -1}`, "unix seconds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plugin := compileProviderPlugin(t, simpleRelay, `export function scheduled() { return `+tc.expression+`; }`)
@@ -478,6 +482,15 @@ func TestScheduledResultValidation(t *testing.T) {
 	result, err := plugin.CallScheduled(t.Context(), ScheduledContext{CredentialContext: CredentialContext{Credential: json.RawMessage(`{}`)}})
 	require.NoError(t, err)
 	assert.Equal(t, "null", string(result.Credential))
+	_, err = plugin.CallScheduled(t.Context(), ScheduledContext{CredentialContext: CredentialContext{APIKey: "static-key"}})
+	require.ErrorContains(t, err, "requires a plugin credential")
+
+	// A zero end clears the stored subscription expiry; an omitted member keeps it.
+	plugin = compileProviderPlugin(t, simpleRelay, `export function scheduled() { return {subscriptionExpiresAt: 0}; }`)
+	result, err = plugin.CallScheduled(t.Context(), ScheduledContext{CredentialContext: CredentialContext{Credential: json.RawMessage(`{}`)}})
+	require.NoError(t, err)
+	require.NotNil(t, result.SubscriptionExpiresAt)
+	assert.Zero(t, *result.SubscriptionExpiresAt)
 	_, err = plugin.CallScheduled(t.Context(), ScheduledContext{CredentialContext: CredentialContext{APIKey: "static-key"}})
 	require.ErrorContains(t, err, "requires a plugin credential")
 

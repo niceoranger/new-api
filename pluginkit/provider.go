@@ -65,6 +65,9 @@ type Credential struct {
 	AccountID  string            `json:"account_id"`
 	Label      string            `json:"label"`
 	NeedsLogin bool              `json:"needs_login"`
+	// SubscriptionExpiresAt is when the account's paid subscription ends,
+	// in unix seconds; 0 when the plugin has not reported one.
+	SubscriptionExpiresAt int64 `json:"subscription_expires_at,omitempty"`
 	// AccountLogin is the account the host signed in with, kept to sign in
 	// again. It never reaches a plugin, a log or an administrator.
 	AccountLogin *AccountLogin `json:"account_login,omitempty"`
@@ -131,18 +134,22 @@ type CredentialSummary struct {
 	Label      string `json:"label"`
 	ExpiresAt  int64  `json:"expires_at"`
 	NeedsLogin bool   `json:"needs_login"`
+	// SubscriptionExpiresAt is when the account's paid subscription ends,
+	// in unix seconds; 0 when the plugin has not reported one.
+	SubscriptionExpiresAt int64 `json:"subscription_expires_at"`
 }
 
 // Summary returns the credential an administrator may see: without its data,
 // headers, query and account login.
 func (c Credential) Summary() CredentialSummary {
 	return CredentialSummary{
-		Type:       CredentialType,
-		Plugin:     c.Plugin,
-		AccountID:  c.AccountID,
-		Label:      c.Label,
-		ExpiresAt:  c.ExpiresAt,
-		NeedsLogin: c.NeedsLogin,
+		Type:                  CredentialType,
+		Plugin:                c.Plugin,
+		AccountID:             c.AccountID,
+		Label:                 c.Label,
+		ExpiresAt:             c.ExpiresAt,
+		NeedsLogin:            c.NeedsLogin,
+		SubscriptionExpiresAt: c.SubscriptionExpiresAt,
 	}
 }
 
@@ -396,6 +403,9 @@ type ScheduledResult struct {
 	Balance    *BalanceResult
 	KeyStatus  string
 	Notify     LocalizedText
+	// SubscriptionExpiresAt is the account's subscription end to store, in
+	// unix seconds; nil keeps the stored one and 0 clears it.
+	SubscriptionExpiresAt *int64
 }
 
 // CallScheduled runs scheduled(ctx). The caller checks the stored credential
@@ -416,7 +426,7 @@ func (p *LoadedPlugin) CallScheduled(ctx context.Context, hookCtx ScheduledConte
 	if err != nil {
 		return ScheduledResult{}, err
 	}
-	if err = allowMembers(object, subject, "next", "credential", "balance", "keyStatus", "notify"); err != nil {
+	if err = allowMembers(object, subject, "next", "credential", "balance", "keyStatus", "notify", "subscriptionExpiresAt"); err != nil {
 		return ScheduledResult{}, err
 	}
 	scheduled := ScheduledResult{Next: time.Hour}
@@ -446,6 +456,16 @@ func (p *LoadedPlugin) CallScheduled(ctx context.Context, hookCtx ScheduledConte
 			return ScheduledResult{}, err
 		}
 		scheduled.Balance = &balance
+	}
+	if raw, exists := object["subscriptionExpiresAt"]; exists {
+		if len(hookCtx.Credential) == 0 {
+			return ScheduledResult{}, fmt.Errorf("%s subscriptionExpiresAt requires a plugin credential", subject)
+		}
+		seconds, ok := integerValue(raw)
+		if !ok || seconds < 0 {
+			return ScheduledResult{}, fmt.Errorf("%s subscriptionExpiresAt must be unix seconds", subject)
+		}
+		scheduled.SubscriptionExpiresAt = &seconds
 	}
 	if raw, exists := object["keyStatus"]; exists {
 		status, ok := raw.(string)

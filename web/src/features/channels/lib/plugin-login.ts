@@ -44,6 +44,8 @@ export type PluginCredentialSummary = {
   account_id?: string
   expires_at?: number
   needs_login?: boolean
+  /** When the account's paid subscription ends, in unix seconds. */
+  subscription_expires_at?: number
 }
 
 /** One login step as the server shows it to the browser (StepView). */

@@ -244,7 +244,7 @@ func TestChannelKeyShowsCredentialSummaries(t *testing.T) {
 	assert.Equal(t, "sk-static", lines[0])
 	var summary map[string]any
 	require.NoError(t, json.Unmarshal([]byte(lines[1]), &summary))
-	assert.Equal(t, map[string]any{"type": "plugin_credential", "plugin": "ctl-reveal", "account_id": "acct-secret-token", "label": "secret-token@example.com", "expires_at": float64(0), "needs_login": false}, summary)
+	assert.Equal(t, map[string]any{"type": "plugin_credential", "plugin": "ctl-reveal", "account_id": "acct-secret-token", "label": "secret-token@example.com", "expires_at": float64(0), "needs_login": false, "subscription_expires_at": float64(0)}, summary)
 
 	response, raw = callChannelAPI(t, ManageMultiKeys, http.MethodPost, "/api/channel/multi_key/manage", fmt.Sprintf(`{"channel_id":%d,"action":"get_key_status"}`, channel.Id))
 	require.True(t, response.Success, raw)
@@ -397,7 +397,7 @@ func TestPluginLoginAPI(t *testing.T) {
 	response, raw = callChannelAPI(t, ContinuePluginLogin, http.MethodPost, "/api/channel/plugin_login/continue",
 		fmt.Sprintf(`{"flow":%q,"input":{"fields":{"api_token":"tok-123"}}}`, started.Flow), idParam(channel.Id))
 	require.True(t, response.Success, raw)
-	assert.JSONEq(t, `{"step":{"type":"done","credential":{"index":0,"label":"user@example.com","account_id":"acct-7","expires_at":0,"needs_login":false}}}`, string(response.Data))
+	assert.JSONEq(t, `{"step":{"type":"done","credential":{"index":0,"label":"user@example.com","account_id":"acct-7","expires_at":0,"needs_login":false,"subscription_expires_at":0}}}`, string(response.Data))
 	assert.NotContains(t, raw, "tok-123")
 
 	stored, err := model.GetChannelById(channel.Id, true)
@@ -420,7 +420,7 @@ func TestPluginLoginAPI(t *testing.T) {
 
 	response, raw = callChannelAPI(t, GetPluginCredentials, http.MethodGet, "/api/channel/plugin_credentials", "", idParam(channel.Id))
 	require.True(t, response.Success, raw)
-	assert.JSONEq(t, `{"items":[{"index":0,"label":"user@example.com","account_id":"acct-7","expires_at":0,"needs_login":false}]}`, string(response.Data))
+	assert.JSONEq(t, `{"items":[{"index":0,"label":"user@example.com","account_id":"acct-7","expires_at":0,"needs_login":false,"subscription_expires_at":0}]}`, string(response.Data))
 
 	t.Run("the flow is spent", func(t *testing.T) {
 		response, raw := callChannelAPI(t, ContinuePluginLogin, http.MethodPost, "/api/channel/plugin_login/continue",
@@ -462,8 +462,8 @@ func TestPluginLoginAPI(t *testing.T) {
 
 		response, raw = callChannelAPI(t, GetPluginCredentials, http.MethodGet, "/api/channel/plugin_credentials", "", idParam(channel.Id))
 		require.True(t, response.Success, raw)
-		assert.JSONEq(t, `{"items":[{"index":0,"label":"user@example.com","account_id":"acct-7","expires_at":0,"needs_login":false},`+
-			`{"index":1,"label":"user@example.com","account_id":"acct-8","expires_at":0,"needs_login":false}]}`, string(response.Data))
+		assert.JSONEq(t, `{"items":[{"index":0,"label":"user@example.com","account_id":"acct-7","expires_at":0,"needs_login":false,"subscription_expires_at":0},`+
+			`{"index":1,"label":"user@example.com","account_id":"acct-8","expires_at":0,"needs_login":false,"subscription_expires_at":0}]}`, string(response.Data))
 		stored, err := model.GetChannelById(channel.Id, true)
 		require.NoError(t, err)
 		assert.True(t, stored.ChannelInfo.IsMultiKey)

@@ -30,6 +30,8 @@ export type PoolAccount = {
   unlimited: boolean
   windows: ChannelBalanceWindow[]
   balanceError?: string
+  /** When the account's paid subscription ends, in unix seconds. */
+  subscriptionExpiresAt?: number
 }
 
 export type PoolLoginTarget = {

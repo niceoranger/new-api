@@ -24,6 +24,7 @@ import { channelSchema } from '@/features/channels/types'
 import {
   buildPoolAccounts,
   isPoolChannel,
+  remainingDays,
   windowRemainingPercent,
 } from '../pool-accounts'
 
@@ -92,7 +93,14 @@ test('a single-key channel reads its status, reason and quota', () => {
         ],
       },
     }),
-    credentials: [{ index: 0, label: 'dev@example.com', account_id: 'acct-1' }],
+    credentials: [
+      {
+        index: 0,
+        label: 'dev@example.com',
+        account_id: 'acct-1',
+        subscription_expires_at: 1_800_000_000,
+      },
+    ],
   })
 
   expect(accounts).toEqual([
@@ -115,6 +123,7 @@ test('a single-key channel reads its status, reason and quota', () => {
         },
       ],
       balanceError: undefined,
+      subscriptionExpiresAt: 1_800_000_000,
     },
   ])
 })
@@ -208,4 +217,13 @@ test('window remaining percent is rounded and clamped', () => {
     100
   )
   expect(windowRemainingPercent({ name: 'window', used: 5, limit: 0 })).toBe(0)
+})
+
+test('remaining days round up and stop at zero once the end has passed', () => {
+  const now = 1_800_000_000_000
+  expect(remainingDays(1_800_000_000 + 3 * 86_400, now)).toBe(3)
+  // Under a day left still counts as one.
+  expect(remainingDays(1_800_000_000 + 86_400 - 1, now)).toBe(1)
+  expect(remainingDays(1_800_000_000, now)).toBe(0)
+  expect(remainingDays(1_800_000_000 - 86_400, now)).toBe(0)
 })

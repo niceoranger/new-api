@@ -338,6 +338,52 @@ test('shows pool channels with each account status and quota window', async () =
     within(rowB).getByText('ChatGPT account quota is used up')
   ).toBeVisible()
   expect(within(rowB).getByText('Quota 0%')).toBeVisible()
+  // A provider that reported no subscription end adds no line.
+  expect(within(rowA).queryByText(/Subscription ends/)).toBeNull()
+})
+
+test('shows the subscription end and the days left under an account status', async () => {
+  const now = Math.floor(Date.now() / 1000)
+  // A little under 27 days left rounds up to 27.
+  const endsAt = now + 27 * 86_400 - 3_600
+  channels = [
+    poolChannel({ id: 7, name: 'Main Pool', channel_info: multiKeyInfo }),
+  ]
+  credentials = {
+    7: [
+      {
+        index: 0,
+        label: 'dev-a@example.com',
+        subscription_expires_at: endsAt,
+      },
+      {
+        index: 1,
+        label: 'dev-b@example.com',
+        subscription_expires_at: now - 86_400,
+      },
+    ],
+  }
+  keyStatuses = {
+    7: [
+      { index: 0, status: 1 },
+      { index: 1, status: 1 },
+    ],
+  }
+  await renderPool()
+  await screen.findByText('dev-a@example.com')
+
+  const rowA = findAccountRow('dev-a@example.com')
+  const lineA = within(rowA).getByText(
+    /^Subscription ends .* · 27 days remaining$/
+  )
+  expect(lineA).toBeVisible()
+  expect(lineA).toHaveTextContent(String(new Date(endsAt * 1000).getFullYear()))
+
+  const rowB = findAccountRow('dev-b@example.com')
+  expect(
+    within(rowB).getByText(/^Subscription ends .* · Expired$/)
+  ).toBeVisible()
+  expect(within(rowB).queryByText(/days remaining/)).toBeNull()
 })
 
 test('shows the quota failure reason under the last reading and under Not synced', async () => {
@@ -577,9 +623,6 @@ test('shows a pool channel for every login provider plugin', async () => {
   expect(await screen.findByText('max@example.com')).toBeVisible()
   expect(screen.getByRole('heading', { name: 'Account pool' })).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Batch import' })).toBeNull()
-  expect(
-    screen.queryByRole('button', { name: 'Sequential sign-in' })
-  ).toBeNull()
 
   await user.click(screen.getAllByRole('button', { name: 'Add account' })[0])
   expect(
@@ -626,132 +669,6 @@ test('creates a pool for the selected login provider', async () => {
       expect.anything()
     )
   )
-})
-
-test('sequential sign-in rejects credential lines and previews only new email addresses', async () => {
-  const user = userEvent.setup()
-  await renderPool()
-  await screen.findByText('dev-a@example.com')
-  await user.click(screen.getByRole('button', { name: 'Sequential sign-in' }))
-  const field = screen.getByLabelText('Email list')
-  await user.click(field)
-  await user.paste('test@example.com----invalid----invalid')
-  expect(field).toHaveValue('')
-  expect(screen.getByRole('alert')).toHaveTextContent(
-    'Paste email addresses only.'
-  )
-  await user.paste(
-    ' dev-A@example.com \n NEW@example.com\nnew@example.com\ninvalid'
-  )
-  expect(screen.getByText('Ready: 1 · Duplicates skipped: 2')).toBeVisible()
-  expect(screen.getByRole('alert')).toHaveTextContent('Invalid lines: 4')
-  expect(
-    screen.getByRole('button', { name: 'Start authorization' })
-  ).toBeDisabled()
-  expect(screen.getByText('new@example.com')).toBeVisible()
-})
-
-async function openQueue() {
-  const user = userEvent.setup()
-  await renderPool()
-  await screen.findByText('dev-a@example.com')
-  await user.click(screen.getByRole('button', { name: 'Sequential sign-in' }))
-  await user.click(screen.getByLabelText('Email list'))
-  await user.paste('first@example.com\nsecond@example.com')
-  return user
-}
-
-test('a confirmed email advances to a fresh device flow and cancel pauses the queue', async () => {
-  const user = await openQueue()
-  vi.mocked(api.post).mockResolvedValueOnce({
-    data: {
-      success: true,
-      data: {
-        flow: 'first',
-        step: {
-          type: 'done',
-          credential: { index: 2, label: 'FIRST@example.com' },
-        },
-      },
-    },
-  })
-  await user.click(screen.getByRole('button', { name: 'Start authorization' }))
-  expect(await screen.findByText('2 / 2 · second@example.com')).toBeVisible()
-  expect(await screen.findByText('ABCD-EFGH')).toBeVisible()
-  expect(
-    vi
-      .mocked(api.post)
-      .mock.calls.filter(([url]) => url.endsWith('/plugin_login'))
-      .map(([, body]) => body)
-  ).toEqual([{ add: true }, { add: true }])
-  await user.click(screen.getByRole('button', { name: 'Cancel' }))
-  expect(screen.getByText('Success 1')).toBeVisible()
-  expect(screen.getByText('Pending 1')).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Continue' }))
-  expect(await screen.findByText('2 / 2 · second@example.com')).toBeVisible()
-})
-
-test('a different provider email pauses for review without counting the intended email as successful', async () => {
-  const user = await openQueue()
-  vi.mocked(api.post).mockResolvedValueOnce({
-    data: {
-      success: true,
-      data: {
-        flow: 'first',
-        step: {
-          type: 'done',
-          credential: { index: 2, label: 'other@example.com' },
-        },
-      },
-    },
-  })
-  await user.click(screen.getByRole('button', { name: 'Start authorization' }))
-  expect(await screen.findByRole('alert')).toHaveTextContent(
-    'other@example.com'
-  )
-  expect(screen.getByText('Success 0')).toBeVisible()
-  expect(screen.getByText('Check account 1')).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Continue' })).toBeVisible()
-  await user.click(
-    screen.getByRole('button', { name: 'Retry first@example.com' })
-  )
-  expect(await screen.findByText('1 / 2 · first@example.com')).toBeVisible()
-})
-
-test('deferred failures can be retried without repeating successful accounts', async () => {
-  const user = await openQueue()
-  vi.mocked(api.post).mockRejectedValueOnce(new Error('Unavailable'))
-  await user.click(screen.getByRole('button', { name: 'Start authorization' }))
-  vi.mocked(api.post).mockResolvedValueOnce({
-    data: {
-      success: true,
-      data: {
-        flow: 'second',
-        step: {
-          type: 'done',
-          credential: { index: 2, label: 'second@example.com' },
-        },
-      },
-    },
-  })
-  await user.click(await screen.findByRole('button', { name: 'Retry later' }))
-  expect(await screen.findByText('Failed 1')).toBeVisible()
-  expect(screen.getByText('Success 1')).toBeVisible()
-  vi.mocked(api.post).mockResolvedValueOnce({
-    data: {
-      success: true,
-      data: {
-        flow: 'retry',
-        step: {
-          type: 'done',
-          credential: { index: 3, label: 'first@example.com' },
-        },
-      },
-    },
-  })
-  await user.click(screen.getByRole('button', { name: 'Retry failed' }))
-  expect(await screen.findByText('Success 2')).toBeVisible()
-  expect(screen.queryByRole('button', { name: 'Retry failed' })).toBeNull()
 })
 
 test('batch import posts pasted credentials and shows failed entries', async () => {

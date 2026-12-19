@@ -47,11 +47,13 @@ import type { Channel } from '@/features/channels/types'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import type { PluginIconInput } from '@/features/task-plugins/lib/plugin-icon'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   getServerErrorMessage,
   requireServerSuccess,
 } from '@/lib/server-error-message'
+import { cn } from '@/lib/utils'
 
 import { listMultiKeyStatuses } from '../api'
 import { poolQueryKeys } from '../constants'
@@ -59,10 +61,10 @@ import {
   buildPoolAccounts,
   formatPoolTime,
   parseChannelStatusReason,
+  remainingDays,
 } from '../lib/pool-accounts'
 import type { PoolAccount, PoolLoginTarget } from '../types'
 import { BatchImportDialog } from './batch-import-dialog'
-import { CodexLoginQueue } from './codex-login-queue'
 import { PoolAccountQuota } from './pool-account-quota'
 
 type PoolChannelCardProps = {
@@ -100,6 +102,29 @@ function AccountStatusBadge(props: { account: PoolAccount }) {
   return <StatusBadge variant='neutral' label={t('Unknown')} size='sm' />
 }
 
+/** The subscription end the provider reported for an account, and the days left. */
+function AccountSubscription(props: { account: PoolAccount }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const expiresAt = props.account.subscriptionExpiresAt
+  if (!expiresAt) return null
+  const days = remainingDays(expiresAt)
+  let tone = 'text-muted-foreground'
+  if (days <= 0) tone = 'text-destructive'
+  else if (days <= 7) tone = 'text-warning'
+  return (
+    <span className={cn('text-xs tabular-nums', tone)}>
+      {t('Subscription ends {{time}}', {
+        time: formatPoolTime(expiresAt, locale, { year: 'numeric' }),
+      })}
+      {' · '}
+      {days > 0
+        ? t('{{count}} days remaining', { count: formatNumber(days, locale) })
+        : t('Expired')}
+    </span>
+  )
+}
+
 export function PoolChannelCard(props: PoolChannelCardProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -107,7 +132,6 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
   const isMultiKey = props.channel.channel_info?.is_multi_key === true
   const [deleteAccount, setDeleteAccount] = useState<PoolAccount | null>(null)
   const [deletePoolOpen, setDeletePoolOpen] = useState(false)
-  const [queueOpen, setQueueOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
 
   const credentialsQuery = useQuery({
@@ -272,6 +296,7 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
                 {account.reason}
               </span>
             )}
+            <AccountSubscription account={account} />
           </div>
         ),
       },
@@ -400,17 +425,6 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
             <Plus aria-hidden='true' />
             {t('Add account')}
           </Button>
-          {props.plugin.key === 'codex' && (
-            <Button
-              variant='outline'
-              size='sm'
-              disabled={!props.canWriteSensitive || loading || !!queryError}
-              onClick={() => setQueueOpen(true)}
-            >
-              <LogIn aria-hidden='true' />
-              {t('Sequential sign-in')}
-            </Button>
-          )}
           {props.canImport && (
             <Button
               variant='outline'
@@ -468,15 +482,6 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
           }
         }}
       />
-      {queueOpen && props.canWriteSensitive && props.plugin.key === 'codex' && (
-        <CodexLoginQueue
-          channelId={props.channel.id}
-          plugin={props.plugin}
-          accounts={accounts}
-          onClose={() => setQueueOpen(false)}
-          onSaved={invalidate}
-        />
-      )}
       {props.canImport && (
         <BatchImportDialog
           open={importOpen}

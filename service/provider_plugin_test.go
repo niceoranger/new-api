@@ -911,7 +911,7 @@ func TestScheduledCredentialBalanceAndNodeSync(t *testing.T) {
 	useNodeSync(t)
 	plugin := registerScheduledPlugin(t, `export function scheduled(ctx) {
  if (ctx.keyStatus !== "auto_disabled" || ctx.disabledReason !== "quota" || ctx.reason !== "disabled") throw new Error("wrong context");
- return {next: 120, credential: {remaining: 0}, keyStatus: "enabled", balance: {amount: 12, currency: "USD"}};
+	return {next: 120, credential: {remaining: 0}, keyStatus: "enabled", balance: {amount: 12, currency: "USD"}, subscriptionExpiresAt: 1900000000};
 }`)
 	line := credentialLine(t, jsplugin.Credential{Plugin: plugin.Meta.Key, Data: json.RawMessage(`{"remaining":1}`), AccountID: "own-account", Headers: map[string]string{"Authorization": "Bearer fixture"}})
 	channel := createProviderChannel(t, plugin.Meta.Key, "https://vendor.example", line, false)
@@ -932,6 +932,10 @@ func TestScheduledCredentialBalanceAndNodeSync(t *testing.T) {
 	assert.JSONEq(t, `{"remaining":0}`, string(credential.Data))
 	assert.Equal(t, "own-account", credential.AccountID)
 	assert.Equal(t, map[string]string{"Authorization": "Bearer fixture"}, credential.Headers)
+	assert.EqualValues(t, 1900000000, credential.SubscriptionExpiresAt)
+	views := PluginCredentialViews(stored)
+	require.Len(t, views, 1)
+	assert.EqualValues(t, 1900000000, views[0].SubscriptionExpiresAt, "the subscription end reaches the administrator's credential view")
 	require.NotNil(t, stored.GetBalanceDetail())
 	assert.Equal(t, 12.0, *stored.GetBalanceDetail().Amount)
 	assert.Equal(t, 12.0, stored.Balance)

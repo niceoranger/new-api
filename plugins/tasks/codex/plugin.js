@@ -29,6 +29,9 @@ const BALANCE_REFRESH_SECONDS = 300;
 const MIN_REFRESH_SECONDS = 60;
 const MAX_REFRESH_SECONDS = 86400;
 const MAX_WINDOWS = 32;
+const ACCOUNTS_CHECK_PATH = "/backend-api/accounts/check/v4-2023-04-27";
+const SUBSCRIPTION_CHECK_SECONDS = 86400;
+const SUBSCRIPTION_RETRY_SECONDS = 3600;
 
 function encodeQuery(pairs) {
   return pairs
@@ -79,7 +82,7 @@ function jwtClaims(token) {
   try {
     const claims = JSON.parse(utils.base64URLDecode(parts[1]));
     return claims && typeof claims === "object" ? claims : {};
-  } catch (error) {
+  } catch (e) {
     return {};
   }
 }
@@ -529,7 +532,7 @@ function parseUsageResponse(response) {
   if (typeof payload === "string") {
     try {
       payload = JSON.parse(payload);
-    } catch (error) {
+    } catch (e) {
       return { error: "ChatGPT usage response is not valid JSON" };
     }
   }
@@ -568,6 +571,72 @@ function clampNext(seconds) {
   return Math.max(MIN_REFRESH_SECONDS, Math.min(MAX_REFRESH_SECONDS, value));
 }
 
+// A provider time as unix seconds: a number in seconds or milliseconds, or a
+// date string. Python timestamps carry microseconds, which Date.parse may not
+// read, so they are cut to milliseconds first.
+function timestampSeconds(value) {
+  if (typeof value === "number") {
+    if (!isFinite(value) || value <= 0) return 0;
+    return Math.round(value > 1e12 ? value / 1000 : value);
+  }
+  if (typeof value !== "string") return 0;
+  const parsed = Date.parse(value.trim().replace(/(\.\d{3})\d+/, "$1"));
+  return isNaN(parsed) ? 0 : Math.round(parsed / 1000);
+}
+
+// The end of the paid subscription in an accounts/check response, which holds
+// each workspace's entitlement by account id and repeats the default one under
+// "default". Only the entry naming this account is read, so another workspace's
+// cycle is never kept. expires_at is when paid access ends; the cancel and
+// renewal dates stand in when the provider leaves it out.
+function subscriptionEnd(payload, accountId) {
+  const accounts = payload && typeof payload === "object" ? payload.accounts : null;
+  if (!accounts || typeof accounts !== "object") return 0;
+  const keys = Object.keys(accounts);
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index];
+    const node = accounts[key];
+    const account = node && node.account && typeof node.account === "object" ? node.account : {};
+    if (key !== accountId && String(account.account_id || "") !== accountId) continue;
+    const entitlement = node && node.entitlement;
+    if (!entitlement || typeof entitlement !== "object") return 0;
+    const names = ["expires_at", "cancels_at", "renews_at"];
+    for (let position = 0; position < names.length; position++) {
+      const seconds = timestampSeconds(entitlement[names[position]]);
+      if (seconds > 0) return seconds;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+// Reads the subscription end into the credential's plugin data, which keeps
+// when the next read is due: once a day, an hour after the known end passes so
+// a renewal shows the same day, and an hour after a failed read. Returns the
+// end in unix seconds, 0 for none, or undefined when the read failed and the
+// stored end stays.
+function refreshSubscription(updated, baseUrl, accessToken, accountId, now) {
+  const response = utils.fetch({
+    url: baseUrl + ACCOUNTS_CHECK_PATH,
+    method: "GET",
+    headers: {
+      Authorization: "Bearer " + accessToken,
+      "chatgpt-account-id": accountId,
+      Accept: "application/json",
+      originator: "codex_cli_rs",
+    },
+  });
+  if (response.status !== 200) {
+    updated.subscription_check_at = now + SUBSCRIPTION_RETRY_SECONDS;
+    return undefined;
+  }
+  const expiresAt = subscriptionEnd(response.body, accountId);
+  let next = now + SUBSCRIPTION_CHECK_SECONDS;
+  if (expiresAt > now) next = Math.min(next, expiresAt + SUBSCRIPTION_RETRY_SECONDS);
+  updated.subscription_check_at = next;
+  return expiresAt;
+}
+
 function secondsUntilReset(payload) {
   const now = utils.unixNow();
   const windows = usageWindows(payload);
@@ -580,13 +649,31 @@ function secondsUntilReset(payload) {
   return clampNext(soonest - now);
 }
 
-// Keeps each account's quota reading current and lets an account whose quota
-// is used up skip requests until its window resets.
+// Keeps each account's quota reading current, records when its subscription
+// ends, and lets an account whose quota is used up skip requests until its
+// window resets.
 export function scheduled(ctx) {
   const data = ctx.credential || {};
   const accessToken = String(data.access_token || "");
   const accountId = String(data.account_id || "");
   if (!accessToken || !accountId) return { next: BALANCE_REFRESH_SECONDS };
+  const now = utils.unixNow();
+  const updated = {};
+  Object.keys(data).forEach(function (key) {
+    updated[key] = data[key];
+  });
+  // The subscription is read on its own schedule. A failing read waits an hour
+  // instead of failing the quota check with it.
+  let changed = false;
+  let subscriptionEndAt;
+  if (!(Number(updated.subscription_check_at) > now)) {
+    changed = true;
+    try {
+      subscriptionEndAt = refreshSubscription(updated, ctx.baseUrl, accessToken, accountId, now);
+    } catch (e) {
+      updated.subscription_check_at = now + SUBSCRIPTION_RETRY_SECONDS;
+    }
+  }
   const response = utils.fetch({
     url: ctx.baseUrl + "/backend-api/wham/usage",
     method: "GET",
@@ -598,17 +685,16 @@ export function scheduled(ctx) {
     },
   });
   const parsed = parseUsageResponse(response);
-  if (parsed.error) return { next: BALANCE_REFRESH_SECONDS };
+  const result = { next: BALANCE_REFRESH_SECONDS };
+  if (subscriptionEndAt !== undefined) result.subscriptionExpiresAt = subscriptionEndAt;
+  if (changed) result.credential = updated;
+  if (parsed.error) return result;
   const payload = parsed.payload;
-  const result = { next: BALANCE_REFRESH_SECONDS, balance: parsed.balance };
+  result.balance = parsed.balance;
 
   const planType = String(payload.plan_type || (payload.rate_limit && payload.rate_limit.plan_type) || "");
   const email = String(payload.email || "");
   if ((planType && planType !== String(data.plan_type || "")) || (email && email !== String(data.email || ""))) {
-    const updated = {};
-    Object.keys(data).forEach(function (key) {
-      updated[key] = data[key];
-    });
     if (planType) updated.plan_type = planType;
     if (email) updated.email = email;
     result.credential = updated;

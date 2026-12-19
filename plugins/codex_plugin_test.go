@@ -651,3 +651,124 @@ func TestCodexPluginScheduledQuotaRotation(t *testing.T) {
 		mu.Unlock()
 	})
 }
+
+func TestCodexPluginScheduledReadsSubscriptionEnd(t *testing.T) {
+	// The response carries microseconds after the seconds, and another
+	// workspace's entry beside the account's own. The end is close enough that
+	// it is read again an hour after it passes, sooner than the daily read.
+	expiresAt := time.Now().Add(6 * time.Hour).UTC().Truncate(time.Second)
+	var accountsStatus = http.StatusOK
+	paidBody := `{"accounts":{"other":{"account":{"account_id":"acct-other"},"entitlement":{"expires_at":"2001-01-01T00:00:00+00:00"}},"default":{"account":{"account_id":"acct-dev","plan_type":"plus"},"entitlement":{"subscription_plan":"chatgptplusplan","renews_at":"2001-01-01T00:00:00+00:00","expires_at":"` + expiresAt.Format("2006-01-02T15:04:05.000000") + `+00:00"}}}}`
+	accountsBody := paidBody
+	var usageStatus = http.StatusOK
+	var mu sync.Mutex
+	accountsCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/backend-api/wham/usage":
+			body, err := common.Marshal(codexUsagePayload(20, time.Now().Add(2*time.Hour).Unix(), false))
+			assert.NoError(t, err)
+			w.WriteHeader(usageStatus)
+			_, _ = w.Write(body)
+		case "/backend-api/accounts/check/v4-2023-04-27":
+			accountsCalls++
+			assert.Equal(t, "acct-dev", r.Header.Get("chatgpt-account-id"))
+			assert.Equal(t, "Bearer access-1", r.Header.Get("Authorization"))
+			w.WriteHeader(accountsStatus)
+			_, _ = w.Write([]byte(accountsBody))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	plugin := compileTestCodexPlugin(t, "")
+	ctx := jsplugin.WithFetcher(context.Background(), codexHTTPFetcher())
+	// A credential whose last subscription read is long past is due for another.
+	stored := func() []byte {
+		credential, err := common.Marshal(map[string]any{
+			"access_token":          "access-1",
+			"refresh_token":         "refresh-1",
+			"account_id":            "acct-dev",
+			"email":                 "dev@example.com",
+			"plan_type":             "plus",
+			"subscription_check_at": 1,
+		})
+		require.NoError(t, err)
+		return credential
+	}
+	call := func(credential []byte) (jsplugin.ScheduledResult, map[string]any) {
+		result, err := plugin.CallScheduled(ctx, jsplugin.ScheduledContext{
+			CredentialContext: jsplugin.CredentialContext{BaseURL: server.URL, Credential: credential},
+			Reason:            "timer", KeyStatus: "enabled",
+		})
+		require.NoError(t, err)
+		data := map[string]any{}
+		if result.Credential != nil {
+			require.NoError(t, common.Unmarshal(result.Credential, &data))
+		}
+		return result, data
+	}
+
+	t.Run("the account's own end is stored and read again an hour after it passes", func(t *testing.T) {
+		result, data := call(stored())
+		require.NotNil(t, result.SubscriptionExpiresAt)
+		assert.EqualValues(t, expiresAt.Unix(), *result.SubscriptionExpiresAt)
+		assert.InDelta(t, expiresAt.Add(time.Hour).Unix(), data["subscription_check_at"], 5)
+		assert.Equal(t, "dev@example.com", data["email"], "the rest of the credential is kept")
+
+		// A stored read that is not due costs no request.
+		result, _ = call(result.Credential)
+		assert.Nil(t, result.SubscriptionExpiresAt)
+		assert.Nil(t, result.Credential)
+		mu.Lock()
+		assert.Equal(t, 1, accountsCalls)
+		mu.Unlock()
+	})
+
+	t.Run("a failed read keeps the stored end and is retried in an hour", func(t *testing.T) {
+		mu.Lock()
+		accountsStatus = http.StatusForbidden
+		mu.Unlock()
+		t.Cleanup(func() {
+			mu.Lock()
+			accountsStatus = http.StatusOK
+			mu.Unlock()
+		})
+		result, data := call(stored())
+		assert.Nil(t, result.SubscriptionExpiresAt)
+		assert.InDelta(t, time.Now().Add(time.Hour).Unix(), data["subscription_check_at"], 5)
+	})
+
+	t.Run("an account without a paid subscription clears the stored end", func(t *testing.T) {
+		mu.Lock()
+		accountsBody = `{"accounts":{"default":{"account":{"account_id":"acct-dev","plan_type":"free"}}}}`
+		mu.Unlock()
+		t.Cleanup(func() {
+			mu.Lock()
+			accountsBody = paidBody
+			mu.Unlock()
+		})
+		result, data := call(stored())
+		require.NotNil(t, result.SubscriptionExpiresAt)
+		assert.Zero(t, *result.SubscriptionExpiresAt)
+		assert.InDelta(t, time.Now().Add(24*time.Hour).Unix(), data["subscription_check_at"], 5)
+	})
+
+	t.Run("a failing usage query does not keep the end from being stored", func(t *testing.T) {
+		mu.Lock()
+		usageStatus = http.StatusInternalServerError
+		mu.Unlock()
+		t.Cleanup(func() {
+			mu.Lock()
+			usageStatus = http.StatusOK
+			mu.Unlock()
+		})
+		result, _ := call(stored())
+		assert.Nil(t, result.Balance)
+		require.NotNil(t, result.SubscriptionExpiresAt)
+		assert.EqualValues(t, expiresAt.Unix(), *result.SubscriptionExpiresAt)
+	})
+}

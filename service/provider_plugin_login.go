@@ -60,6 +60,9 @@ type PluginCredentialView struct {
 	AccountID  string `json:"account_id"`
 	ExpiresAt  int64  `json:"expires_at"`
 	NeedsLogin bool   `json:"needs_login"`
+	// SubscriptionExpiresAt is when the account's paid subscription ends, in
+	// unix seconds; 0 when the plugin has not reported one.
+	SubscriptionExpiresAt int64 `json:"subscription_expires_at"`
 }
 
 // PluginLoginInput is what the browser submits to continue a flow.
@@ -338,11 +341,12 @@ func PluginCredentialViews(channel *model.Channel) []PluginCredentialView {
 			continue
 		}
 		views = append(views, PluginCredentialView{
-			Index:      index,
-			Label:      credential.Label,
-			AccountID:  credential.AccountID,
-			ExpiresAt:  credential.ExpiresAt,
-			NeedsLogin: credential.NeedsLogin,
+			Index:                 index,
+			Label:                 credential.Label,
+			AccountID:             credential.AccountID,
+			ExpiresAt:             credential.ExpiresAt,
+			NeedsLogin:            credential.NeedsLogin,
+			SubscriptionExpiresAt: credential.SubscriptionExpiresAt,
 		})
 	}
 	return views

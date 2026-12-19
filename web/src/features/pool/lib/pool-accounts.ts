@@ -127,6 +127,7 @@ export function buildPoolAccounts(params: {
       unlimited: balance?.unlimited === true,
       windows: balance?.windows ?? [],
       balanceError: balance?.error?.trim() || undefined,
+      subscriptionExpiresAt: credential?.subscription_expires_at || undefined,
     })
   }
   return accounts
@@ -144,10 +145,19 @@ export function windowRemainingPercent(window: ChannelBalanceWindow): number {
   )
 }
 
+/** Whole days until a unix-seconds timestamp, rounded up; 0 once it has passed. */
+export function remainingDays(
+  timestamp: number,
+  now: number = Date.now()
+): number {
+  return Math.max(0, Math.ceil((timestamp * 1000 - now) / 86_400_000))
+}
+
 /** Formats a unix-seconds timestamp in the given Intl locale. */
 export function formatPoolTime(
   timestamp: number | null | undefined,
-  locale?: string
+  locale?: string,
+  options?: Intl.DateTimeFormatOptions
 ): string {
   if (!timestamp) return ''
   return new Intl.DateTimeFormat(locale, {
@@ -155,5 +165,6 @@ export function formatPoolTime(
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    ...options,
   }).format(new Date(timestamp * 1000))
 }

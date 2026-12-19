@@ -386,12 +386,17 @@ func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsp
 		return 0, 0, false, err
 	}
 	nextLine := prepared
-	if result.Credential != nil {
+	if result.Credential != nil || result.SubscriptionExpiresAt != nil {
 		if !isCredential {
 			return 0, 0, false, errors.New("scheduled cannot replace a static key")
 		}
 		updated := *credential
-		updated.Data = result.Credential
+		if result.Credential != nil {
+			updated.Data = result.Credential
+		}
+		if result.SubscriptionExpiresAt != nil {
+			updated.SubscriptionExpiresAt = *result.SubscriptionExpiresAt
+		}
 		if nextLine, err = updated.Line(); err != nil {
 			return 0, 0, false, err
 		}
