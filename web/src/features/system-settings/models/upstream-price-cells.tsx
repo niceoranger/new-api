@@ -21,10 +21,13 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { StatusBadge } from '@/components/status-badge'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  USD_PRICING_CURRENCY,
+  type PricingCurrency,
+} from '@/features/model-pricing/currency'
 import { cn } from '@/lib/utils'
 
 import type { PricingSyncValues } from '../types'
-import { PriceAdjustmentSelect } from './price-adjustment-select'
 import {
   getSyncPriceKind,
   getSyncPriceLines,
@@ -37,23 +40,27 @@ import type { PricingSyncRow } from './upstream-ratio-sync-table'
 
 export function SyncPriceCell(props: {
   values: PricingSyncValues
+  currency?: PricingCurrency
   compareTo?: PricingSyncValues
 }) {
   const { t } = useTranslation()
   const kind = getSyncPriceKind(props.values)
+  const currency = props.currency ?? USD_PRICING_CURRENCY
   if (kind === 'unset') {
     return <span className='text-muted-foreground'>{t('Unset price')}</span>
   }
   if (kind === 'expression') {
     const parsed = getSyncExpressionPricing(
       String(props.values.billing_expr),
-      t
+      t,
+      currency
     )
     return (
       <div className='min-w-0 flex-1 space-y-1'>
         <div className='flex items-center gap-2'>
           <span className='text-muted-foreground text-xs!'>
-            {t('Expression pricing')}
+            {t('Expression pricing')} · {currency.label}
+            {parsed && ` / ${t('1M token')}`}
           </span>
           <CopyButton
             value={String(props.values.billing_expr)}
@@ -94,7 +101,7 @@ export function SyncPriceCell(props: {
       </div>
     )
   }
-  const lines = getSyncPriceLines(props.values, t)
+  const lines = getSyncPriceLines(props.values, t, currency)
   if (kind === 'request') {
     return (
       <span className='whitespace-nowrap'>
@@ -103,7 +110,14 @@ export function SyncPriceCell(props: {
       </span>
     )
   }
-  return <SyncPriceMetrics lines={lines} />
+  return (
+    <div className='flex min-w-0 flex-col gap-1'>
+      <span className='text-muted-foreground text-xs'>
+        {currency.label} / {t('1M token')}
+      </span>
+      <SyncPriceMetrics lines={lines} />
+    </div>
+  )
 }
 
 // Positional word diff: only meaningful when both expressions share one shape.
@@ -148,7 +162,7 @@ export function SyncSourceHeader(props: { source: string }) {
   const state = context.bulkStates[props.source]
   const count = state?.selections.length ?? 0
   const selected = state?.selectedModels.length ?? 0
-  const name = getUpstreamDisplayName(props.source, t)
+  const name = getUpstreamDisplayName(props.source)
   return (
     <div className='flex min-w-0 items-center gap-2'>
       <Checkbox
@@ -182,10 +196,7 @@ export function SyncSourcePriceCell(props: {
   const values = props.row.prices.upstreams[props.source]
   if (!values) return <span className='text-muted-foreground'>—</span>
   const selected = context.selectedSources[model] === props.source
-  const mode = selected ? (context.adjustments[model] ?? 'keep') : 'keep'
-  const result = selected ? context.adjustedPrices[model] : undefined
   const same = sameSyncPrice(values, props.row.prices.current)
-  const canSelect = !same || context.showUnchanged || selected
   const confident = Object.values(props.row.differences ?? {}).every(
     (diff) => diff?.confidence?.[props.source] !== false
   )
@@ -193,10 +204,10 @@ export function SyncSourcePriceCell(props: {
     <div
       className={cn(
         'flex min-h-10 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-1 -mx-2',
-        context.selectedSources[model] === props.source && 'bg-primary/8'
+        selected && 'bg-primary/8'
       )}
     >
-      {!canSelect ? (
+      {same ? (
         <StatusBadge
           label={t('Same as Local')}
           variant='neutral'
@@ -206,11 +217,11 @@ export function SyncSourcePriceCell(props: {
       ) : (
         <div className='flex shrink-0 items-center gap-2'>
           <Checkbox
-            checked={context.selectedSources[model] === props.source}
+            checked={selected}
             disabled={context.isDisabled}
             aria-label={t('Select price for {{model}} from {{source}}', {
               model,
-              source: getUpstreamDisplayName(props.source, t),
+              source: getUpstreamDisplayName(props.source),
             })}
             onCheckedChange={(checked) =>
               checked
@@ -220,7 +231,7 @@ export function SyncSourcePriceCell(props: {
           />
           {!confident && (
             <StatusBadge
-              label={t('Verify upstream pricing')}
+              label={t('Verify vendor pricing')}
               variant='warning'
               size='sm'
               copyable={false}
@@ -228,37 +239,11 @@ export function SyncSourcePriceCell(props: {
           )}
         </div>
       )}
-      <div className='flex min-w-0 flex-1 flex-wrap items-center gap-2'>
-        <div className='min-w-0'>
-          <SyncPriceCell
-            values={result?.values ?? values}
-            compareTo={props.row.prices.current}
-          />
-        </div>
-        {canSelect && context.onAdjustPrices && (
-          <PriceAdjustmentSelect
-            compact
-            value={mode}
-            currency={context.currency}
-            disabled={context.isDisabled}
-            label={t('Price adjustment for {{model}} from {{source}}', {
-              model,
-              source: getUpstreamDisplayName(props.source, t),
-            })}
-            onChange={(next) => {
-              if (!selected) {
-                context.onSelectPrices([{ model, source: props.source }])
-              }
-              context.onAdjustPrices?.([model], next)
-            }}
-          />
-        )}
-      </div>
-      {result?.error && (
-        <p role='alert' className='text-destructive w-full pl-7 text-xs'>
-          {t(result.error)}
-        </p>
-      )}
+      <SyncPriceCell
+        values={values}
+        currency={props.row.currency}
+        compareTo={props.row.prices.current}
+      />
     </div>
   )
 }

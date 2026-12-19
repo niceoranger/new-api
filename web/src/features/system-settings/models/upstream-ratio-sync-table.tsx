@@ -30,26 +30,16 @@ import { EmptyState } from '@/components/empty-state'
 import { LoadingState } from '@/components/loading-state'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import type { PricingCurrency } from '@/features/model-pricing/currency'
 import { useDebounce } from '@/hooks/use-debounce'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import type { PriceCurrency } from '@/lib/currency'
 
 import type { DifferencesMap, PricingSyncModels } from '../types'
-import type {
-  PriceAdjustment,
-  AdjustedSyncPrice,
-} from './upstream-price-adjustment'
 import { SyncSourceHeader } from './upstream-price-cells'
 import { useUpstreamRatioSyncColumns } from './upstream-ratio-sync-columns'
 import {
-  getSyncPriceKind,
+  getSyncPriceCurrency,
   sameSyncPrice,
   SyncPriceContext,
   type PricingSourceSelection,
@@ -58,15 +48,13 @@ import {
 
 export type PricingSyncRow = {
   model: string
+  currency: PricingCurrency
   prices: PricingSyncModels[string]
   differences: DifferencesMap[string]
 }
 type UpstreamRatioSyncTableProps = {
   prices: PricingSyncModels
-  adjustments?: Record<string, PriceAdjustment>
-  adjustedPrices?: Record<string, AdjustedSyncPrice>
-  currency?: PricingCurrency | null
-  onAdjustPrices?: (models: string[], mode: PriceAdjustment) => void
+  priceCurrencyByModel?: ReadonlyMap<string, PriceCurrency | undefined>
   toolbar?: ReactNode
   differences: DifferencesMap
   selectedSources: PricingSourceSelections
@@ -80,7 +68,6 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
   const isMobile = useMediaQuery('(max-width: 640px)')
   const [search, setSearch] = useState('')
   const [showUnchanged, setShowUnchanged] = useState(false)
-  const [kind, setKind] = useState('__all__')
   const debouncedSearch = useDebounce(search, 250)
   const rows = useMemo(
     () =>
@@ -95,26 +82,26 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
         )
         .map(([model, prices]) => ({
           model,
+          currency: getSyncPriceCurrency(
+            prices,
+            props.priceCurrencyByModel?.get(model)
+          ),
           prices,
           differences: props.differences[model],
         }))
         .sort((a, b) => a.model.localeCompare(b.model)),
-    [props.prices, props.differences, props.selectedSources, showUnchanged]
+    [
+      props.prices,
+      props.priceCurrencyByModel,
+      props.differences,
+      props.selectedSources,
+      showUnchanged,
+    ]
   )
-  const filteredRows = useMemo(
-    () =>
-      rows.filter(
-        (row) =>
-          row.model
-            .toLowerCase()
-            .includes(debouncedSearch.trim().toLowerCase()) &&
-          (kind === '__all__' ||
-            Object.values(row.prices.upstreams).some(
-              (price) => getSyncPriceKind(price) === kind
-            ))
-      ),
-    [rows, debouncedSearch, kind]
-  )
+  const filteredRows = useMemo(() => {
+    const keyword = debouncedSearch.trim().toLowerCase()
+    return rows.filter((row) => row.model.toLowerCase().includes(keyword))
+  }, [rows, debouncedSearch])
   const sourceNames = useMemo(
     () =>
       [
@@ -134,12 +121,7 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
             .filter(
               (row) =>
                 row.prices.upstreams[source] &&
-                (showUnchanged ||
-                  !sameSyncPrice(
-                    row.prices.current,
-                    row.prices.upstreams[source]
-                  ) ||
-                  props.selectedSources[row.model] === source)
+                !sameSyncPrice(row.prices.current, row.prices.upstreams[source])
             )
             .map((row) => ({ model: row.model, source }))
           return [
@@ -156,7 +138,7 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
           ]
         })
       ),
-    [filteredRows, sourceNames, props.selectedSources, showUnchanged]
+    [filteredRows, sourceNames, props.selectedSources]
   )
   const columns = useUpstreamRatioSyncColumns(sourceNames, isMobile)
   const { table } = useDataTable({
@@ -168,19 +150,13 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
     withSortedRowModel: true,
     withFacetedRowModel: false,
   })
-  const types = [
-    { value: '__all__', label: t('All Types') },
-    { value: 'expression', label: t('Expression pricing') },
-    { value: 'token', label: t('Per-token') },
-    { value: 'request', label: t('Per-request') },
-  ]
   let content: ReactNode
   if (props.isSyncing) {
-    content = <LoadingState message={t('Fetching upstream prices...')} />
+    content = <LoadingState message={t('Fetching official prices...')} />
   } else if (rows.length === 0) {
     content = (
       <EmptyState
-        title={t('No upstream price differences found')}
+        title={t('No price differences found')}
         bordered
         className='min-h-48 flex-1'
       />
@@ -225,11 +201,6 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
       value={{
         bulkStates,
         selectedSources: props.selectedSources,
-        adjustments: props.adjustments ?? {},
-        adjustedPrices: props.adjustedPrices ?? {},
-        currency: props.currency ?? null,
-        onAdjustPrices: props.onAdjustPrices,
-        showUnchanged,
         isDisabled: props.isDisabled,
         onSelectPrices: props.onSelectPrices,
         onUnselectPrices: props.onUnselectPrices,
@@ -255,28 +226,6 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
               disabled={props.isDisabled}
             />
           </div>
-          <Select
-            value={kind}
-            items={types}
-            onValueChange={(value) => {
-              if (value) {
-                setKind(value)
-                table.setPageIndex(0)
-              }
-            }}
-            disabled={props.isDisabled}
-          >
-            <SelectTrigger className='w-36' aria-label={t('Billing Mode')}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent alignItemWithTrigger={false}>
-              {types.map((type) => (
-                <SelectItem value={type.value} key={type.value}>
-                  {type.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
           <label className='flex items-center gap-2 text-sm'>
             <Checkbox
               checked={showUnchanged}
@@ -288,9 +237,6 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
             />
             {t('Show models with matching prices')}
           </label>
-          <span className='text-muted-foreground text-xs sm:ml-auto'>
-            USD / {t('1M token')}
-          </span>
         </div>
         {content}
         <div className='shrink-0'>

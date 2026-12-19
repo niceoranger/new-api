@@ -33,7 +33,11 @@ import type {
   SystemTaskStatus,
 } from '@/features/system-settings/types'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatTimestampRelative, formatTimestampToDate } from '@/lib/format'
+import {
+  formatNumber,
+  formatTimestampRelative,
+  formatTimestampToDate,
+} from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { SYSTEM_TASK_TYPE_LABEL } from '../constants'
@@ -77,6 +81,73 @@ function getProgress(task: SystemTask): number | null {
   const progress = (task.state as { progress?: unknown } | undefined)?.progress
   if (typeof progress !== 'number' || Number.isNaN(progress)) return null
   return Math.min(100, Math.max(0, progress))
+}
+
+function TaskDetailCell(props: { task: SystemTask }) {
+  const { t, i18n } = useTranslation()
+  const task = props.task
+  const result = task.result
+  if (
+    task.type !== 'official_model_docs' ||
+    typeof result?.applied !== 'boolean'
+  ) {
+    return (
+      <TableCell
+        className='text-destructive max-w-[220px] truncate py-3 pr-4 align-middle text-xs'
+        title={task.error || undefined}
+      >
+        {task.error || '-'}
+      </TableCell>
+    )
+  }
+
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const metadata = Array.isArray(result.metadata_changes)
+    ? result.metadata_changes
+    : []
+  const pricing = Array.isArray(result.price_changes)
+    ? result.price_changes
+    : []
+  const summary = t('{{mode}} · Metadata {{metadata}} · Pricing {{pricing}}', {
+    mode: result.applied ? t('Applied') : t('Preview'),
+    metadata: formatNumber(metadata.length, locale),
+    pricing: formatNumber(pricing.length, locale),
+  })
+  const groups = [
+    [t('Metadata'), metadata],
+    [t('Pricing'), pricing],
+    [t('Changed sources'), result.changed_sources],
+    [t('Incomplete prices'), result.incomplete_prices],
+    [t('Not matched'), result.unmatched],
+    [t('Protected models'), result.protected],
+  ] as const
+  const details: string[] = []
+  for (const [label, names] of groups) {
+    if (Array.isArray(names) && names.length) {
+      details.push(`${label}: ${names.join(', ')}`)
+    }
+  }
+  const errors = new Set(task.error?.split('\n').filter(Boolean))
+  if (Array.isArray(result.documents)) {
+    for (const doc of result.documents) {
+      if (doc?.error) errors.add(`${doc.name}: ${doc.error}`)
+    }
+  }
+  const title = [...details, ...errors].join('\n') || undefined
+  return (
+    <TableCell
+      className='max-w-[220px] py-3 pr-4 align-middle text-xs whitespace-normal'
+      title={title}
+      aria-description={title}
+    >
+      <div>{summary}</div>
+      {errors.size > 0 && (
+        <div className='text-destructive truncate'>
+          {[...errors].join('; ')}
+        </div>
+      )}
+    </TableCell>
+  )
 }
 
 type SystemTasksTableProps = {
@@ -162,12 +233,7 @@ export function SystemTasksTable(props: SystemTasksTableProps) {
                   toIntlLocale(i18n.language)
                 )}
               </TableCell>
-              <TableCell
-                className='text-destructive max-w-[220px] truncate py-3 pr-4 align-middle text-xs'
-                title={task.error || undefined}
-              >
-                {task.error || '-'}
-              </TableCell>
+              <TaskDetailCell task={task} />
             </TableRow>
           )
         })}

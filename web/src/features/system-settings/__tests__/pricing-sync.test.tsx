@@ -41,7 +41,6 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
-import { adjustSyncPrice } from '../models/upstream-price-adjustment'
 import { SyncPriceCell } from '../models/upstream-price-cells'
 import { UpstreamRatioSync } from '../models/upstream-ratio-sync'
 import {
@@ -53,6 +52,23 @@ import { UpstreamRatioSyncTable } from '../models/upstream-ratio-sync-table'
 import type { PricingSyncModels } from '../types'
 
 const expression = 'tier("base", p * 2 + cr * 0 + c * 8)'
+const sources = [
+  {
+    id: -201,
+    name: 'OpenAI',
+    base_url: 'https://developers.openai.com/api/docs/pricing.md',
+    status: 1,
+    type: 0,
+  },
+  {
+    id: -202,
+    name: 'DeepSeek',
+    base_url: 'https://api-docs.deepseek.com/zh-cn/quick_start/pricing/',
+    status: 1,
+    type: 0,
+  },
+]
+const checkRequest = { channel_ids: [-201, -202], include_unchanged: true }
 const differences = {
   m: {
     model_ratio: {
@@ -110,8 +126,21 @@ function TableFixture(props: { prices: PricingSyncModels }) {
     />
   )
 }
+function renderSync() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <UpstreamRatioSync />
+    </QueryClientProvider>
+  )
+  return { user: userEvent.setup(), client }
+}
+
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   useSystemConfigStore
     .getState()
     .setConfig({ currency: DEFAULT_CURRENCY_CONFIG })
@@ -397,20 +426,7 @@ describe('pricing synchronization', () => {
     let version = 'v1'
     const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
       if (url === '/api/ratio_sync/channels') {
-        return {
-          data: {
-            success: true,
-            data: [
-              {
-                id: 7,
-                name: 'Upstream',
-                base_url: 'https://example.test',
-                type: 1,
-                status: 1,
-              },
-            ],
-          },
-        }
+        return { data: { success: true, data: sources } }
       }
       return {
         data: {
@@ -441,8 +457,8 @@ describe('pricing synchronization', () => {
             m: {
               billing_expr: {
                 current: null,
-                upstreams: { 'Upstream(7)': expression },
-                confidence: { 'Upstream(7)': true },
+                upstreams: { 'OpenAI(-201)': expression },
+                confidence: { 'OpenAI(-201)': true },
               },
             },
           },
@@ -454,14 +470,14 @@ describe('pricing synchronization', () => {
                 billing_mode: 'ratio',
               },
               upstreams: {
-                'Upstream(7)': {
+                'OpenAI(-201)': {
                   billing_mode: 'tiered_expr',
                   billing_expr: expression,
                 },
               },
             },
           },
-          test_results: [{ name: 'Upstream(7)', status: 'success' }],
+          test_results: [{ name: 'OpenAI(-201)', status: 'success' }],
         },
       },
     })
@@ -474,28 +490,13 @@ describe('pricing synchronization', () => {
         },
       })
       .mockResolvedValue({ data: { success: true } })
-    const client = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    })
-    render(
-      <QueryClientProvider client={client}>
-        <UpstreamRatioSync />
-      </QueryClientProvider>
-    )
-    const user = userEvent.setup()
+    const { user, client } = renderSync()
     await user.click(
-      screen.getByRole('button', { name: 'Select price sources' })
+      await screen.findByRole('button', { name: 'Check official prices' })
     )
-    await user.click(
-      await screen.findByRole('checkbox', { name: 'Select Upstream' })
-    )
-    await user.click(screen.getByRole('button', { name: 'Confirm Selection' }))
     await user.click(
       await screen.findByRole('checkbox', {
-        name: 'Select price for m from Upstream(7)',
+        name: 'Select price for m from OpenAI',
       })
     )
     expect(screen.getByText('1 selected models')).toBeVisible()
@@ -503,7 +504,7 @@ describe('pricing synchronization', () => {
     expect(screen.getByRole('button', { name: 'Apply Sync' })).toBeDisabled()
     await user.click(
       screen.getByRole('checkbox', {
-        name: 'Select price for m from Upstream(7)',
+        name: 'Select price for m from OpenAI',
       })
     )
     await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
@@ -529,10 +530,9 @@ describe('pricing synchronization', () => {
     ).toBeDisabled()
     version = 'v2'
     await user.click(screen.getByRole('button', { name: 'Reload pricing' }))
-    await user.click(screen.getByRole('button', { name: 'Confirm Selection' }))
     await user.click(
       await screen.findByRole('checkbox', {
-        name: 'Select price for m from Upstream(7)',
+        name: 'Select price for m from OpenAI',
       })
     )
     await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
@@ -540,9 +540,7 @@ describe('pricing synchronization', () => {
     await waitFor(() =>
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     )
-    expect(
-      await screen.findByText('No upstream price differences found')
-    ).toBeVisible()
+    expect(await screen.findByText('No price differences found')).toBeVisible()
     expect(patch).toHaveBeenLastCalledWith('/api/option/model_pricing', {
       changes: [
         {
@@ -560,78 +558,8 @@ describe('pricing synchronization', () => {
       get.mock.calls.filter(([url]) => url === '/api/option/model_pricing')
         .length
     ).toBeGreaterThanOrEqual(2)
+    client.clear()
   })
-})
-
-it('shows a source failure instead of a no-differences result and retries the selected source', async () => {
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/ratio_sync/channels') {
-      return {
-        data: {
-          success: true,
-          data: [
-            {
-              id: 7,
-              name: 'Upstream',
-              base_url: 'https://example.test',
-              type: 1,
-              status: 1,
-            },
-          ],
-        },
-      }
-    }
-    return {
-      data: {
-        success: true,
-        data: {
-          entries: [],
-          empty_version: 'empty',
-          options: pricingOptions({}),
-        },
-      },
-    }
-  })
-  const post = vi
-    .spyOn(api, 'post')
-    .mockResolvedValueOnce({
-      data: { success: false, message: 'Source unavailable' },
-    })
-    .mockResolvedValue({
-      data: {
-        success: true,
-        data: {
-          prices: {},
-          differences: {},
-          test_results: [{ name: 'Upstream(7)', status: 'success' }],
-        },
-      },
-    })
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  })
-  render(
-    <QueryClientProvider client={client}>
-      <UpstreamRatioSync />
-    </QueryClientProvider>
-  )
-  const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: 'Select price sources' }))
-  await user.click(
-    await screen.findByRole('checkbox', { name: 'Select Upstream' })
-  )
-  await user.click(screen.getByRole('button', { name: 'Confirm Selection' }))
-  expect(await screen.findByText('Source unavailable')).toBeVisible()
-  expect(
-    screen.queryByText('No upstream price differences found')
-  ).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Apply Sync' })).toBeDisabled()
-  await user.click(screen.getByRole('button', { name: 'Retry' }))
-  expect(
-    await screen.findByText('No upstream price differences found')
-  ).toBeVisible()
-  expect(post).toHaveBeenCalledTimes(2)
-  expect(post.mock.calls[0]).toEqual(post.mock.calls[1])
 })
 
 it('preserves upstream expression text so a repeated comparison remains unchanged', () => {
@@ -645,96 +573,86 @@ it('preserves upstream expression text so a repeated comparison remains unchange
   ).toBe(source)
 })
 
-describe('sync price adjustments', () => {
-  it('keeps source prices by default and scales only the base amount of legacy prices', () => {
-    const source = {
-      model_ratio: 3.5,
-      completion_ratio: 4,
-      cache_ratio: 0,
-      audio_ratio: 2,
-      audio_completion_ratio: 3,
-    }
-    expect(adjustSyncPrice(source, 'keep', null)).toEqual({ values: source })
-    expect(adjustSyncPrice(source, 'divide', 7)).toEqual({
-      values: { ...source, model_ratio: 0.5 },
-    })
-    expect(adjustSyncPrice(source, 'multiply', 7)).toEqual({
-      values: { ...source, model_ratio: 24.5 },
-    })
-    expect(source.model_ratio).toBe(3.5)
-    expect(adjustSyncPrice({ model_price: 0 }, 'divide', 7)).toEqual({
-      values: { model_price: 0 },
-    })
-  })
-
-  it('preserves tier thresholds, explicit zero prices, version prefixes and request multipliers', () => {
-    const source =
-      'v1:(len <= 128000 ? tier("short", p * 7 + c * 21 + cr * 0) : tier("long", fixed(0.7))) * (header("speed") == "fast" ? 3 : 1)'
-    expect(
-      adjustSyncPrice(
-        { billing_mode: 'tiered_expr', billing_expr: source },
-        'divide',
-        7
-      )
-    ).toEqual({
-      values: {
-        billing_mode: 'tiered_expr',
-        billing_expr:
-          'v1:(len <= 128000 ? tier("short", p * 1 + c * 3 + cr * 0) : tier("long", fixed(0.09999999999999999))) * (header("speed") == "fast" ? 3 : 1)',
+it('shows immutable vendor links and fetches only official source IDs after a manual check', async () => {
+  const docs = [
+    ...sources,
+    {
+      id: 7,
+      name: 'User channel',
+      base_url: 'https://example.test',
+      status: 1,
+      type: 1,
+    },
+    {
+      id: -100,
+      name: 'Legacy preset',
+      base_url: 'https://example.test',
+      status: 1,
+      type: 0,
+    },
+    {
+      id: -101,
+      name: 'Other preset',
+      base_url: 'https://example.test',
+      status: 1,
+      type: 0,
+    },
+  ]
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/ratio_sync/channels'
+          ? docs
+          : {
+              entries: [],
+              options: pricingOptions({}),
+              empty_version: 'empty',
+            },
+    },
+  }))
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        differences: {},
+        prices: {},
+        test_results: [
+          { name: 'OpenAI(-201)', status: 'success' },
+          { name: 'DeepSeek(-202)', status: 'success' },
+        ],
       },
-    })
+    },
   })
-
-  it('rejects unsupported expressions, invalid rates and overflow without changing source prices', () => {
-    for (const rate of [null, 0, -1, Number.NaN, Infinity]) {
-      expect(
-        adjustSyncPrice({ model_price: 1 }, 'divide', rate)
-      ).toHaveProperty('error')
-    }
-    for (const expr of [
-      'max(p * 7, 10)',
-      'tier("x", p * 7) + 5',
-      'tier("x", p * 7) * max(1, param("factor"))',
-    ]) {
-      expect(
-        adjustSyncPrice(
-          { billing_mode: 'tiered_expr', billing_expr: expr },
-          'divide',
-          7
-        )
-      ).toHaveProperty('error')
-    }
-    expect(
-      adjustSyncPrice({ model_price: Number.MAX_VALUE }, 'multiply', 7)
-    ).toHaveProperty('error')
-    expect(
-      adjustSyncPrice({ model_price: Number.MIN_VALUE }, 'divide', 7)
-    ).toHaveProperty('error')
-  })
+  const { user, client } = renderSync()
+  for (const source of sources) {
+    const link = await screen.findByRole('link', { name: source.name })
+    expect(link).toHaveAttribute('href', source.base_url)
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  }
+  expect(screen.getAllByRole('link')).toHaveLength(2)
+  expect(screen.queryByText(/User channel|preset/)).not.toBeInTheDocument()
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Select price sources' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByText('No price differences found')
+  ).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
+  await user.click(
+    screen.getByRole('button', { name: 'Check official prices' })
+  )
+  expect(await screen.findByText('No price differences found')).toBeVisible()
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    '/api/ratio_sync/fetch',
+    checkRequest
+  )
+  expect(screen.getByRole('button', { name: 'Apply Sync' })).toBeDisabled()
+  client.clear()
 })
 
-async function renderAdjustmentSync(
-  candidates: PricingSyncModels = {
-    a: {
-      current: {},
-      upstreams: {
-        'Upstream(7)': { model_price: 7 },
-        alternative: { model_price: 14 },
-      },
-    },
-    b: {
-      current: {},
-      upstreams: {
-        'Upstream(7)': {
-          model_ratio: 3.5,
-          completion_ratio: 4,
-          cache_ratio: 0,
-        },
-      },
-    },
-    c: { current: {}, upstreams: { 'Upstream(7)': { model_price: 21 } } },
-  }
-) {
+it('keeps the original currency and expression for both known and newly discovered models through confirmation', async () => {
   useSystemConfigStore.getState().setConfig({
     currency: {
       ...DEFAULT_CURRENCY_CONFIG,
@@ -742,22 +660,24 @@ async function renderAdjustmentSync(
       usdExchangeRate: 7,
     },
   })
+  const deepSeek = 'tier("base", p * 2 + cr * 0.2 + c * 3)'
+  const current = 'tier("base", p * 1.5 + c * 2.5)'
   vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: {
       success: true,
       data:
         url === '/api/ratio_sync/channels'
-          ? [
-              {
-                id: 7,
-                name: 'Upstream',
-                base_url: 'https://example.test',
-                type: 1,
-                status: 1,
-              },
-            ]
+          ? sources
           : {
-              entries: [],
+              entries: [
+                {
+                  model_name: 'deepseek-chat',
+                  version: 'd1',
+                  price_currency: 'CNY',
+                  configured: {},
+                  effective: {},
+                },
+              ],
               empty_version: 'empty',
               options: pricingOptions({}),
             },
@@ -767,504 +687,305 @@ async function renderAdjustmentSync(
     data: {
       success: true,
       data: {
-        prices: candidates,
         differences: {},
-        test_results: [{ name: 'Upstream(7)', status: 'success' }],
+        prices: {
+          'gpt-test': {
+            current: {},
+            upstreams: {
+              'OpenAI(-201)': {
+                billing_mode: 'tiered_expr',
+                billing_expr: expression,
+              },
+            },
+          },
+          'deepseek-chat': {
+            current: { billing_mode: 'tiered_expr', billing_expr: current },
+            upstreams: {
+              'DeepSeek(-202)': {
+                billing_mode: 'tiered_expr',
+                billing_expr: deepSeek,
+              },
+            },
+          },
+          'deepseek-new': {
+            current: {},
+            upstreams: {
+              'DeepSeek(-202)': {
+                billing_mode: 'tiered_expr',
+                billing_expr: deepSeek,
+              },
+            },
+          },
+        },
+        test_results: [
+          { name: 'OpenAI(-201)', status: 'success' },
+          { name: 'DeepSeek(-202)', status: 'success' },
+        ],
       },
     },
   })
   const patch = vi
     .spyOn(api, 'patch')
     .mockResolvedValue({ data: { success: true } })
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  })
-  render(
-    <QueryClientProvider client={client}>
-      <UpstreamRatioSync />
-    </QueryClientProvider>
-  )
-  const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: 'Select price sources' }))
+  const { user, client } = renderSync()
   await user.click(
-    await screen.findByRole('checkbox', { name: 'Select Upstream' })
+    await screen.findByRole('button', { name: 'Check official prices' })
   )
-  await user.click(screen.getByRole('button', { name: 'Confirm Selection' }))
-  await waitFor(() =>
-    expect(
-      screen.queryByText('Fetching upstream prices...')
-    ).not.toBeInTheDocument()
-  )
-  return { user, patch }
-}
-
-it('applies bulk changes only to existing selections, allows row overrides and saves the frozen preview', async () => {
-  const { user, patch } = await renderAdjustmentSync()
-  await user.click(
-    await screen.findByRole('checkbox', {
-      name: 'Select price for a from Upstream(7)',
-    })
-  )
-  await user.click(
-    screen.getByRole('checkbox', {
-      name: 'Select price for b from Upstream(7)',
-    })
-  )
+  expect(await screen.findByText('$8')).toBeVisible()
+  expect(screen.getByText('¥1.5')).toBeVisible()
+  expect(screen.getAllByText('¥0.2')).toHaveLength(2)
+  expect(screen.queryByText(/exchange rate/i)).not.toBeInTheDocument()
   expect(
-    screen.getByRole('button', {
-      name: 'Price adjustment for a from Upstream(7)',
-    })
-  ).toHaveAttribute('title', 'Keep source price')
+    screen.queryByRole('button', { name: /Price adjustment/ })
+  ).not.toBeInTheDocument()
   await user.click(
-    screen.getByRole('combobox', { name: 'Set selected prices' })
+    screen.getByRole('checkbox', { name: 'Select all prices from DeepSeek' })
   )
   await user.click(
-    screen.getByRole('option', { name: 'Divide by exchange rate (÷ 7)' })
+    screen.getByRole('checkbox', { name: 'Select all prices from OpenAI' })
   )
-  await user.click(
-    screen.getByRole('checkbox', {
-      name: 'Select price for c from Upstream(7)',
-    })
-  )
-  expect(
-    screen.getByRole('button', {
-      name: 'Price adjustment for c from Upstream(7)',
-    })
-  ).toHaveAttribute('title', 'Keep source price')
-  await user.click(
-    screen.getByRole('button', {
-      name: 'Price adjustment for b from Upstream(7)',
-    })
-  )
-  await user.click(
-    screen.getByRole('menuitemradio', {
-      name: 'Multiply by exchange rate (× 7)',
-    })
-  )
-  await user.type(screen.getByRole('textbox', { name: 'Search models' }), 'a')
-  await waitFor(() =>
-    expect(
-      screen.queryByRole('button', {
-        name: 'Price adjustment for b from Upstream(7)',
-      })
-    ).not.toBeInTheDocument()
-  )
-  await user.clear(screen.getByRole('textbox', { name: 'Search models' }))
-  expect(
-    await screen.findByRole('button', {
-      name: 'Price adjustment for b from Upstream(7)',
-    })
-  ).toHaveAttribute('title', 'Multiply by exchange rate (× 7)')
   await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
-  const dialog = screen.getByRole('alertdialog', {
-    name: 'Preview price changes',
-  })
-  const rowA = within(dialog).getByText('a').closest('tr')
-  expect(rowA).toHaveTextContent('Per-request: $1')
-  expect(rowA).toHaveTextContent('Per-request: ¥7')
-  expect(within(dialog).getByText('b').closest('tr')).toHaveTextContent(
-    'Input: $49'
-  )
-  expect(within(dialog).getByText('c').closest('tr')).toHaveTextContent(
-    'Per-request: $21'
-  )
-  await act(async () =>
-    useSystemConfigStore.getState().setConfig({
-      currency: {
-        ...DEFAULT_CURRENCY_CONFIG,
-        quotaDisplayType: 'CNY',
-        usdExchangeRate: 8,
-      },
-    })
-  )
+  const preview = screen.getByRole('alertdialog')
   expect(
-    within(dialog).getByText('Current exchange rate: 1 USD = 7 CNY')
-  ).toBeVisible()
+    within(preview).getByText('deepseek-chat').closest('tr')
+  ).toHaveTextContent('Input: ¥1.5')
+  expect(
+    within(preview).getByText('deepseek-new').closest('tr')
+  ).toHaveTextContent('CNY / 1M token Input: ¥2')
+  expect(within(preview).getByText('gpt-test').closest('tr')).toHaveTextContent(
+    'USD / 1M token Input: $2'
+  )
+  expect(patch).not.toHaveBeenCalled()
   await user.click(
-    within(dialog).getByRole('button', { name: 'Confirm Changes' })
+    within(preview).getByRole('button', { name: 'Confirm Changes' })
   )
   await waitFor(() =>
     expect(patch).toHaveBeenCalledWith('/api/option/model_pricing', {
       changes: expect.arrayContaining([
         {
-          model_name: 'a',
-          expected_version: 'empty',
-          pricing: { 'billing_setting.billing_mode': 'ratio', ModelPrice: 1 },
-        },
-        {
-          model_name: 'b',
-          expected_version: 'empty',
+          model_name: 'deepseek-chat',
+          expected_version: 'd1',
           pricing: {
-            'billing_setting.billing_mode': 'ratio',
-            ModelRatio: 24.5,
-            CompletionRatio: 4,
-            CacheRatio: 0,
+            'billing_setting.billing_mode': 'tiered_expr',
+            'billing_setting.billing_expr': deepSeek,
           },
         },
         {
-          model_name: 'c',
+          model_name: 'deepseek-new',
           expected_version: 'empty',
-          pricing: { 'billing_setting.billing_mode': 'ratio', ModelPrice: 21 },
+          pricing: {
+            'billing_setting.billing_mode': 'tiered_expr',
+            'billing_setting.billing_expr': deepSeek,
+          },
+        },
+        {
+          model_name: 'gpt-test',
+          expected_version: 'empty',
+          pricing: {
+            'billing_setting.billing_mode': 'tiered_expr',
+            'billing_setting.billing_expr': expression,
+          },
         },
       ]),
     })
   )
-  expect(patch.mock.calls[0][1]).toHaveProperty('changes.length', 3)
+  expect(await screen.findByText('No price differences found')).toBeVisible()
+  client.clear()
 })
 
-it('does not compound repeated bulk conversion and resets adjustments when switching sources or clearing selection', async () => {
-  const { user } = await renderAdjustmentSync()
-  await user.click(
-    await screen.findByRole('checkbox', {
-      name: 'Select price for a from Upstream(7)',
+it('reports partial failures alongside available prices and removes the warning on retry', async () => {
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/ratio_sync/channels'
+          ? sources
+          : {
+              entries: [],
+              empty_version: 'empty',
+              options: pricingOptions({}),
+            },
+    },
+  }))
+  vi.spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          differences: {},
+          prices: {
+            m: {
+              current: {},
+              upstreams: {
+                'OpenAI(-201)': {
+                  billing_mode: 'tiered_expr',
+                  billing_expr: expression,
+                },
+              },
+            },
+          },
+          test_results: [
+            { name: 'OpenAI(-201)', status: 'success' },
+            {
+              name: 'DeepSeek(-202)',
+              status: 'error',
+              error: 'Pricing table missing',
+            },
+          ],
+        },
+      },
     })
+    .mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          prices: {},
+          differences: {},
+          test_results: [
+            { name: 'OpenAI(-201)', status: 'success' },
+            { name: 'DeepSeek(-202)', status: 'success' },
+          ],
+        },
+      },
+    })
+  const { user, client } = renderSync()
+  await user.click(
+    await screen.findByRole('button', { name: 'Check official prices' })
   )
-  for (let i = 0; i < 2; i++) {
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'DeepSeek: Pricing table missing'
+  )
+  await user.click(
+    screen.getByRole('checkbox', { name: 'Select price for m from OpenAI' })
+  )
+  expect(screen.getByRole('button', { name: 'Apply Sync' })).toBeEnabled()
+  await user.click(
+    screen.getByRole('button', { name: 'Check official prices' })
+  )
+  expect(await screen.findByText('No price differences found')).toBeVisible()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Apply Sync' })).toBeDisabled()
+  client.clear()
+})
+
+it.each([
+  { success: false, message: 'Source unavailable' },
+  {
+    success: true,
+    data: {
+      prices: {},
+      differences: {},
+      test_results: [
+        { name: 'OpenAI(-201)', status: 'error', error: 'Source unavailable' },
+        { name: 'DeepSeek(-202)', status: 'error', error: 'Timeout' },
+      ],
+    },
+  },
+])(
+  'shows failure instead of no differences and retries the same documents (API success: $success)',
+  async (failure) => {
+    vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data:
+          url === '/api/ratio_sync/channels'
+            ? sources
+            : {
+                entries: [],
+                empty_version: 'empty',
+                options: pricingOptions({}),
+              },
+      },
+    }))
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValueOnce({ data: failure })
+      .mockResolvedValue({
+        data: {
+          success: true,
+          data: {
+            prices: {},
+            differences: {},
+            test_results: [
+              { name: 'OpenAI(-201)', status: 'success' },
+              { name: 'DeepSeek(-202)', status: 'success' },
+            ],
+          },
+        },
+      })
+    const { user, client } = renderSync()
     await user.click(
-      screen.getByRole('combobox', { name: 'Set selected prices' })
+      await screen.findByRole('button', { name: 'Check official prices' })
     )
-    await user.click(
-      screen.getByRole('option', { name: 'Divide by exchange rate (÷ 7)' })
-    )
+    expect(await screen.findByText(/Source unavailable/)).toBeVisible()
+    expect(
+      screen.queryByText('No price differences found')
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply Sync' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('No price differences found')).toBeVisible()
+    expect(post.mock.calls).toEqual([
+      ['/api/ratio_sync/fetch', checkRequest],
+      ['/api/ratio_sync/fetch', checkRequest],
+    ])
+    client.clear()
   }
-  await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
+)
+
+it('does not fetch prices without official documents and retries the source list', async () => {
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce({ data: { success: true, data: [] } })
+    .mockResolvedValue({ data: { success: true, data: sources } })
+  const post = vi.spyOn(api, 'post')
+  const { user, client } = renderSync()
   expect(
-    within(screen.getByRole('alertdialog')).getByText(/Per-request: \$1/)
+    await screen.findByText('No official model documentation is available')
   ).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Cancel' }))
-  await user.click(
-    screen.getByRole('checkbox', {
-      name: 'Select price for a from alternative',
-    })
-  )
   expect(
-    screen.getByRole('button', {
-      name: 'Price adjustment for a from alternative',
-    })
-  ).toHaveAttribute('title', 'Keep source price')
-  await user.click(
-    screen.getByRole('button', {
-      name: 'Price adjustment for a from alternative',
-    })
-  )
-  await user.click(
-    screen.getByRole('menuitemradio', {
-      name: 'Multiply by exchange rate (× 7)',
-    })
-  )
-  await user.click(screen.getByRole('button', { name: 'Clear selection' }))
+    screen.queryByRole('button', { name: 'Check official prices' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
   expect(
-    screen.getByRole('combobox', { name: 'Set selected prices' })
-  ).toBeDisabled()
-  await user.click(
-    screen.getByRole('checkbox', {
-      name: 'Select price for a from alternative',
-    })
-  )
-  expect(
-    screen.getByRole('button', {
-      name: 'Price adjustment for a from alternative',
-    })
-  ).toHaveAttribute('title', 'Keep source price')
+    await screen.findByRole('button', { name: 'Check official prices' })
+  ).toBeEnabled()
+  expect(post).not.toHaveBeenCalled()
+  client.clear()
 })
 
-it('allows matching prices to be selected and adjusted in the mobile list', async () => {
+it('shows matching prices on mobile without offering to overwrite them', async () => {
   const original = window.matchMedia
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
     ...original(query),
     matches: query === '(max-width: 640px)',
   }))
-  const { user, patch } = await renderAdjustmentSync({
-    same: {
-      current: { model_price: 7 },
-      upstreams: { 'Upstream(7)': { model_price: 7 } },
-    },
-  })
+  const matching = { billing_mode: 'tiered_expr', billing_expr: expression }
+  render(
+    <TableFixture
+      prices={{
+        same: { current: matching, upstreams: { 'OpenAI(-201)': matching } },
+      }}
+    />
+  )
+  expect(screen.queryByText('same')).not.toBeInTheDocument()
+  await userEvent
+    .setup()
+    .click(
+      screen.getByRole('checkbox', { name: 'Show models with matching prices' })
+    )
+  expect(screen.getByText('same')).toBeVisible()
+  expect(screen.getByText('Same as Local')).toBeVisible()
   expect(
     screen.queryByRole('checkbox', {
-      name: 'Select price for same from Upstream(7)',
+      name: 'Select price for same from OpenAI',
     })
   ).not.toBeInTheDocument()
-  await user.click(
-    screen.getByRole('checkbox', { name: 'Show models with matching prices' })
-  )
-  await user.click(
-    screen.getByRole('checkbox', {
-      name: 'Select price for same from Upstream(7)',
-    })
-  )
-  const selector = screen.getByRole('button', {
-    name: 'Price adjustment for same from Upstream(7)',
-  })
-  selector.focus()
-  await user.keyboard('{Enter}')
-  await user.click(
-    screen.getByRole('menuitemradio', { name: 'Divide by exchange rate (÷ 7)' })
-  )
-  await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
-  expect(screen.getByRole('alertdialog')).toHaveTextContent('Per-request: $1')
-  await user.click(screen.getByRole('button', { name: 'Confirm Changes' }))
-  await waitFor(() => expect(patch).toHaveBeenCalled())
-})
-
-it('blocks unsupported expressions until restored and disables conversion for invalid site rates', async () => {
-  const { user } = await renderAdjustmentSync({
-    custom: {
-      current: {},
-      upstreams: {
-        'Upstream(7)': {
-          billing_mode: 'tiered_expr',
-          billing_expr: 'max(p * 7, 10)',
-        },
-      },
-    },
-  })
-  await user.click(
-    await screen.findByRole('checkbox', {
-      name: 'Select price for custom from Upstream(7)',
-    })
-  )
-  await user.click(
-    screen.getByRole('button', {
-      name: 'Price adjustment for custom from Upstream(7)',
-    })
-  )
-  await user.click(
-    screen.getByRole('menuitemradio', { name: 'Divide by exchange rate (÷ 7)' })
-  )
-  expect(screen.getByRole('alert')).toHaveTextContent(
-    'This expression cannot be adjusted automatically.'
-  )
-  expect(screen.getByRole('button', { name: 'Apply Sync' })).toBeDisabled()
-  await user.click(
-    screen.getByRole('button', {
-      name: 'Price adjustment for custom from Upstream(7)',
-    })
-  )
-  await user.click(
-    screen.getByRole('menuitemradio', { name: 'Keep source price' })
-  )
-  expect(screen.getByRole('button', { name: 'Apply Sync' })).toBeEnabled()
-  await act(async () =>
-    useSystemConfigStore.getState().setConfig({
-      currency: {
-        ...DEFAULT_CURRENCY_CONFIG,
-        quotaDisplayType: 'CNY',
-        usdExchangeRate: 0,
-      },
-    })
-  )
-  await user.click(
-    screen.getByRole('combobox', { name: 'Set selected prices' })
-  )
   expect(
-    screen.getByRole('option', { name: /Divide by exchange rate/ })
+    screen.getByRole('checkbox', { name: 'Select all prices from OpenAI' })
   ).toHaveAttribute('aria-disabled', 'true')
-  expect(
-    screen.getByRole('option', { name: 'Keep source price' })
-  ).not.toHaveAttribute('aria-disabled', 'true')
 })
 
-it('uses the custom currency rate and blocks an invalid rate after a conversion is selected', async () => {
-  const { user } = await renderAdjustmentSync()
-  await act(async () =>
-    useSystemConfigStore.getState().setConfig({
-      currency: {
-        ...DEFAULT_CURRENCY_CONFIG,
-        quotaDisplayType: 'CUSTOM',
-        customCurrencySymbol: '€',
-        customCurrencyExchangeRate: 2,
-        usdExchangeRate: 7,
-      },
-    })
-  )
-  await user.click(
-    await screen.findByRole('checkbox', {
-      name: 'Select price for a from Upstream(7)',
-    })
-  )
-  await user.click(
-    screen.getByRole('button', {
-      name: 'Price adjustment for a from Upstream(7)',
-    })
-  )
-  await user.click(
-    screen.getByRole('menuitemradio', { name: 'Divide by exchange rate (÷ 2)' })
-  )
-  await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
-  const dialog = screen.getByRole('alertdialog')
-  expect(dialog).toHaveTextContent('Per-request: $3.5')
-  expect(dialog).toHaveTextContent('Per-request: €7')
-  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
-  await act(async () =>
-    useSystemConfigStore.getState().setConfig({
-      currency: {
-        ...DEFAULT_CURRENCY_CONFIG,
-        quotaDisplayType: 'CUSTOM',
-        customCurrencySymbol: '€',
-        customCurrencyExchangeRate: 0,
-      },
-    })
-  )
-  expect(screen.getByRole('alert')).toHaveTextContent(
-    'A valid site exchange rate is required.'
-  )
-  expect(screen.getByRole('button', { name: 'Apply Sync' })).toBeDisabled()
-  await user.click(
-    screen.getByRole('button', {
-      name: 'Price adjustment for a from Upstream(7)',
-    })
-  )
-  await user.click(
-    screen.getByRole('menuitemradio', { name: 'Keep source price' })
-  )
-  expect(screen.getByRole('button', { name: 'Apply Sync' })).toBeEnabled()
-})
-
-it('shows a positive converted price below display precision without labeling it free', () => {
-  const adjusted = adjustSyncPrice({ model_price: 1e-10 }, 'divide', 1e7)
-  expect(adjusted.values).toBeDefined()
-  expect(getSyncPriceLines(adjusted.values ?? {}, (key) => key)).toEqual([
+it('shows a positive price below display precision without labeling it free', () => {
+  expect(getSyncPriceLines({ model_price: 1e-17 }, (key) => key)).toEqual([
     { label: 'Per-request', value: '$1e-17' },
   ])
-})
-
-it('adjusts a price from its source cell without expanding the model column or requiring prior selection', async () => {
-  const { user } = await renderAdjustmentSync()
-  const button = await screen.findByRole('button', {
-    name: 'Price adjustment for a from Upstream(7)',
-  })
-  const row = button.closest('tr')
-  expect(row).not.toBeNull()
-  expect(button.closest('td')).toHaveTextContent('$7')
-  expect(
-    screen.queryByRole('combobox', { name: /Price adjustment for/ })
-  ).not.toBeInTheDocument()
-  expect(screen.queryByText('Final saved price')).not.toBeInTheDocument()
-  await user.click(button)
-  expect(
-    screen.getByRole('menuitemradio', { name: 'Keep source price' })
-  ).toHaveAttribute('aria-checked', 'true')
-  await user.keyboard('{Escape}')
-  expect(
-    screen.getByRole('checkbox', {
-      name: 'Select price for a from Upstream(7)',
-    })
-  ).not.toBeChecked()
-  expect(button).toHaveFocus()
-  await user.click(button)
-  await user.click(
-    screen.getByRole('menuitemradio', { name: 'Divide by exchange rate (÷ 7)' })
-  )
-  expect(
-    screen.getByRole('checkbox', {
-      name: 'Select price for a from Upstream(7)',
-    })
-  ).toBeChecked()
-  expect(button).toHaveTextContent('÷ 7')
-  expect(button.closest('td')).toHaveTextContent('$1')
-  expect(button.closest('td')).not.toHaveTextContent('$7')
-  expect(screen.getByText('a').closest('td')).not.toHaveTextContent('÷ 7')
-  expect(screen.queryByText('Final saved price')).not.toBeInTheDocument()
-  await user.click(button)
-  expect(
-    screen.getByRole('menuitemradio', { name: 'Divide by exchange rate (÷ 7)' })
-  ).toHaveAttribute('aria-checked', 'true')
-  await user.click(
-    screen.getByRole('menuitemradio', { name: 'Keep source price' })
-  )
-  expect(button.closest('td')).toHaveTextContent('$7')
-  expect(button).toHaveAttribute('title', 'Keep source price')
-})
-
-it('applies multiply and divide shortcuts to selected models across filters without affecting later selections', async () => {
-  const { user } = await renderAdjustmentSync()
-  const multiply = screen.getByRole('button', {
-    name: 'Multiply by exchange rate (× 7)',
-  })
-  const divide = screen.getByRole('button', {
-    name: 'Divide by exchange rate (÷ 7)',
-  })
-  expect(multiply).toBeDisabled()
-  expect(divide).toBeDisabled()
-  await user.click(
-    await screen.findByRole('checkbox', {
-      name: 'Select price for a from Upstream(7)',
-    })
-  )
-  await user.click(
-    screen.getByRole('checkbox', {
-      name: 'Select price for b from Upstream(7)',
-    })
-  )
-  await user.type(screen.getByRole('textbox', { name: 'Search models' }), 'a')
-  await waitFor(() =>
-    expect(
-      screen.queryByRole('checkbox', {
-        name: 'Select price for b from Upstream(7)',
-      })
-    ).not.toBeInTheDocument()
-  )
-  await user.click(multiply)
-  expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
-  expect(
-    screen.getByRole('button', {
-      name: 'Price adjustment for a from Upstream(7)',
-    })
-  ).toHaveAttribute('title', 'Multiply by exchange rate (× 7)')
-  await user.click(divide)
-  await user.click(divide)
-  await user.clear(screen.getByRole('textbox', { name: 'Search models' }))
-  expect(
-    await screen.findByRole('button', {
-      name: 'Price adjustment for b from Upstream(7)',
-    })
-  ).toHaveAttribute('title', 'Divide by exchange rate (÷ 7)')
-  await user.click(
-    screen.getByRole('checkbox', {
-      name: 'Select price for c from Upstream(7)',
-    })
-  )
-  expect(
-    screen.getByRole('button', {
-      name: 'Price adjustment for c from Upstream(7)',
-    })
-  ).toHaveAttribute('title', 'Keep source price')
-  await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
-  const dialog = screen.getByRole('alertdialog')
-  expect(within(dialog).getByText('a').closest('tr')).toHaveTextContent(
-    'Per-request: $1'
-  )
-  expect(within(dialog).getByText('b').closest('tr')).toHaveTextContent(
-    'Input: $1'
-  )
-  expect(within(dialog).getByText('c').closest('tr')).toHaveTextContent(
-    'Per-request: $21'
-  )
-})
-
-it('disables both batch shortcuts when the configured exchange rate becomes invalid', async () => {
-  const { user } = await renderAdjustmentSync()
-  await user.click(
-    await screen.findByRole('checkbox', {
-      name: 'Select price for a from Upstream(7)',
-    })
-  )
-  await act(async () =>
-    useSystemConfigStore
-      .getState()
-      .setConfig({
-        currency: {
-          ...DEFAULT_CURRENCY_CONFIG,
-          quotaDisplayType: 'CNY',
-          usdExchangeRate: 0,
-        },
-      })
-  )
-  expect(
-    screen.getByRole('button', { name: /Multiply by exchange rate/ })
-  ).toBeDisabled()
-  expect(
-    screen.getByRole('button', { name: /Divide by exchange rate/ })
-  ).toBeDisabled()
 })

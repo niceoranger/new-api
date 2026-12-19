@@ -32,8 +32,6 @@ import type {
   MissingModelsResponse,
   ModelSquareUsageResponse,
   PrefillGroupsResponse,
-  SyncLocale,
-  SyncSource,
   MetadataSyncRequest,
   DeploymentSettingsResponse,
   ListDeploymentsResponse,
@@ -197,35 +195,23 @@ export async function deleteVendor(
 // Sync Operations
 // ============================================================================
 
-/**
- * Sync upstream models (missing only or with overwrite)
- */
+// The API still expects a locale, but vendor documents retain their original language.
+const METADATA_SYNC_LOCALE = 'zh'
+
 export async function syncUpstream(
   params: MetadataSyncRequest
 ): Promise<SyncUpstreamResponse> {
-  const res = await api.post('/api/models/sync_upstream', params)
+  const res = await api.post('/api/models/sync_upstream', {
+    ...params,
+    locale: METADATA_SYNC_LOCALE,
+  })
   return res.data
 }
 
-/**
- * Preview upstream diff
- */
-export async function previewUpstreamDiff(params?: {
-  locale?: SyncLocale
-  source?: SyncSource
-}): Promise<PreviewUpstreamDiffResponse> {
-  const searchParams = new URLSearchParams()
-  if (params?.locale) {
-    searchParams.set('locale', params.locale)
-  }
-  if (params?.source) {
-    searchParams.set('source', params.source)
-  }
-  const queryString = searchParams.toString()
-  const url = queryString
-    ? `/api/models/sync_upstream/preview?${queryString}`
-    : '/api/models/sync_upstream/preview'
-  const res = await api.get(url)
+export async function previewUpstreamDiff(): Promise<PreviewUpstreamDiffResponse> {
+  const res = await api.get(
+    `/api/models/sync_upstream/preview?locale=${METADATA_SYNC_LOCALE}`
+  )
   return res.data
 }
 

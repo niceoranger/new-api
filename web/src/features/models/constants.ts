@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import type { NameRule, ModelStatus, SyncSource } from './types'
+import type { NameRule, ModelStatus } from './types'
 
 // ============================================================================
 // Pagination
@@ -167,27 +167,4 @@ export const ENDPOINT_TEMPLATES: Record<
   'jina-rerank': { path: '/rerank', method: 'POST' },
   'image-generation': { path: '/v1/images/generations', method: 'POST' },
   embeddings: { path: '/v1/embeddings', method: 'POST' },
-}
-
-// ============================================================================
-// Sync Locale Options
-// ============================================================================
-
-export function getSyncLocaleOptions(t: TFunction) {
-  return [
-    { label: t('Chinese'), value: 'zh' },
-    { label: t('English'), value: 'en' },
-    { label: t('Japanese'), value: 'ja' },
-  ] as const
-}
-
-export function getSyncSourceOptions(t: TFunction) {
-  return [
-    {
-      label: t('Official Repository'),
-      value: 'official' as SyncSource,
-      description: t('Sync from the public upstream metadata repository.'),
-      disabled: false,
-    },
-  ] as const
 }

@@ -3,30 +3,20 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"math/rand"
-	"net"
+	"maps"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-
 	"github.com/gin-gonic/gin"
 )
 
-// 上游地址
-const (
-	upstreamModelsURL  = "https://basellm.github.io/llm-metadata/api/newapi/models.json"
-	upstreamVendorsURL = "https://basellm.github.io/llm-metadata/api/newapi/vendors.json"
-)
-
+// Retain the locale argument for clients of the original preview endpoint.
+// Vendor pages are always read in their native price currency, not translated.
 func normalizeLocale(locale string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(locale)) {
 	case "", "zh", "zh-cn":
@@ -40,200 +30,11 @@ func normalizeLocale(locale string) (string, bool) {
 	}
 }
 
-func getUpstreamBase() string {
-	return common.GetEnvOrDefaultString("SYNC_UPSTREAM_BASE", "https://basellm.github.io/llm-metadata")
-}
-
-func getUpstreamURLs(locale string) (modelsURL, vendorsURL string) {
-	base := strings.TrimRight(getUpstreamBase(), "/")
-	if l, ok := normalizeLocale(locale); ok && l != "" {
-		return fmt.Sprintf("%s/api/i18n/%s/newapi/models.json", base, l),
-			fmt.Sprintf("%s/api/i18n/%s/newapi/vendors.json", base, l)
-	}
-	return fmt.Sprintf("%s/api/newapi/models.json", base), fmt.Sprintf("%s/api/newapi/vendors.json", base)
-}
-
-type upstreamEnvelope[T any] struct {
-	Success bool   `json:"success"`
-	Message string `json:"message"`
-	Data    []T    `json:"data"`
-}
-
-type upstreamModel struct {
-	Description string          `json:"description"`
-	Endpoints   json.RawMessage `json:"endpoints"`
-	Icon        string          `json:"icon"`
-	ModelName   string          `json:"model_name"`
-	NameRule    int             `json:"name_rule"`
-	Status      int             `json:"status"`
-	Tags        string          `json:"tags"`
-	VendorName  string          `json:"vendor_name"`
-}
-
-type upstreamVendor struct {
-	Description string `json:"description"`
-	Icon        string `json:"icon"`
-	Name        string `json:"name"`
-	Status      int    `json:"status"`
-}
-
-var (
-	etagCache  = make(map[string]string)
-	bodyCache  = make(map[string][]byte)
-	cacheMutex sync.RWMutex
-)
-
-func newHTTPClient() *http.Client {
-	timeoutSec := common.GetEnvOrDefault("SYNC_HTTP_TIMEOUT_SECONDS", 10)
-	dialer := &net.Dialer{Timeout: time.Duration(timeoutSec) * time.Second}
-	transport := &http.Transport{
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   time.Duration(timeoutSec) * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-		ResponseHeaderTimeout: time.Duration(timeoutSec) * time.Second,
-	}
-	if common.TLSInsecureSkipVerify {
-		transport.TLSClientConfig = common.InsecureTLSConfig.Clone()
-	}
-	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, _, err := net.SplitHostPort(addr)
-		if err != nil {
-			host = addr
-		}
-		if strings.HasSuffix(host, "github.io") {
-			if conn, err := dialer.DialContext(ctx, "tcp4", addr); err == nil {
-				return conn, nil
-			}
-			return dialer.DialContext(ctx, "tcp6", addr)
-		}
-		return dialer.DialContext(ctx, network, addr)
-	}
-	return &http.Client{Transport: transport}
-}
-
-var (
-	httpClientOnce sync.Once
-	httpClient     *http.Client
-)
-
-func getHTTPClient() *http.Client {
-	httpClientOnce.Do(func() {
-		httpClient = newHTTPClient()
-	})
-	return httpClient
-}
-
-func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T]) error {
-	var lastErr error
-	attempts := max(common.GetEnvOrDefault("SYNC_HTTP_RETRY", 3), 1)
-	baseDelay := 200 * time.Millisecond
-	maxMB := common.GetEnvOrDefault("SYNC_HTTP_MAX_MB", 10)
-	maxBytes := int64(maxMB) << 20
-	for attempt := 0; attempt < attempts; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return err
-		}
-		// ETag conditional request
-		cacheMutex.RLock()
-		if et := etagCache[url]; et != "" {
-			req.Header.Set("If-None-Match", et)
-		}
-		cacheMutex.RUnlock()
-
-		resp, err := getHTTPClient().Do(req)
-		if err != nil {
-			lastErr = err
-			// backoff with jitter
-			sleep := baseDelay * time.Duration(1<<attempt)
-			jitter := time.Duration(rand.Intn(150)) * time.Millisecond
-			time.Sleep(sleep + jitter)
-			continue
-		}
-		func() {
-			defer resp.Body.Close()
-			switch resp.StatusCode {
-			case http.StatusOK:
-				// read body into buffer for caching and flexible decode
-				limited := io.LimitReader(resp.Body, maxBytes+1)
-				buf, err := io.ReadAll(limited)
-				if err != nil {
-					lastErr = err
-					return
-				}
-				if int64(len(buf)) > maxBytes {
-					lastErr = errors.New("upstream metadata exceeds size limit")
-					return
-				}
-				// cache body and ETag
-				cacheMutex.Lock()
-				if et := resp.Header.Get("ETag"); et != "" {
-					etagCache[url] = et
-				}
-				bodyCache[url] = buf
-				cacheMutex.Unlock()
-
-				// Try decode as envelope first
-				if err := common.Unmarshal(buf, out); err != nil {
-					// Try decode as pure array
-					var arr []T
-					if err2 := common.Unmarshal(buf, &arr); err2 != nil {
-						lastErr = err
-						return
-					}
-					out.Success = true
-					out.Data = arr
-					out.Message = ""
-				} else {
-					if !out.Success && len(out.Data) == 0 && out.Message == "" {
-						out.Success = true
-					}
-				}
-				lastErr = nil
-			case http.StatusNotModified:
-				// use cache
-				cacheMutex.RLock()
-				buf := bodyCache[url]
-				cacheMutex.RUnlock()
-				if len(buf) == 0 {
-					lastErr = errors.New("cache miss for 304 response")
-					return
-				}
-				if err := common.Unmarshal(buf, out); err != nil {
-					var arr []T
-					if err2 := common.Unmarshal(buf, &arr); err2 != nil {
-						lastErr = err
-						return
-					}
-					out.Success = true
-					out.Data = arr
-					out.Message = ""
-				} else {
-					if !out.Success && len(out.Data) == 0 && out.Message == "" {
-						out.Success = true
-					}
-				}
-				lastErr = nil
-			default:
-				lastErr = errors.New(resp.Status)
-			}
-		}()
-		if lastErr == nil {
-			return nil
-		}
-		sleep := baseDelay * time.Duration(1<<attempt)
-		jitter := time.Duration(rand.Intn(150)) * time.Millisecond
-		time.Sleep(sleep + jitter)
-	}
-	return lastErr
-}
-
 type metadataSyncSource struct {
-	Locale     string `json:"locale"`
-	ModelsURL  string `json:"models_url"`
-	VendorsURL string `json:"vendors_url"`
-	Version    string `json:"version"`
+	Locale     string             `json:"locale"`
+	Documents  []officialDocument `json:"documents"`
+	Version    string             `json:"version"`
+	configured map[string][]int
 }
 
 type metadataSyncField struct {
@@ -252,59 +53,39 @@ type metadataSyncCandidate struct {
 	VendorToCreate string                `json:"vendor_to_create,omitempty"`
 }
 
-func fetchMetadataCatalog(c *gin.Context, locale string) (metadataSyncSource, map[string]model.MetadataValues, map[string]model.Vendor, error) {
+func fetchMetadataCatalog(ctx context.Context, locale string) (metadataSyncSource, map[string]model.MetadataValues, map[string]model.Vendor, error) {
 	resolved, valid := normalizeLocale(locale)
 	if !valid {
 		return metadataSyncSource{}, nil, nil, errors.New("unsupported metadata language")
 	}
-	modelsURL, vendorsURL := getUpstreamURLs(resolved)
-	source := metadataSyncSource{Locale: resolved, ModelsURL: modelsURL, VendorsURL: vendorsURL}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Duration(common.GetEnvOrDefault("SYNC_HTTP_TIMEOUT_SECONDS", 15))*time.Second)
-	defer cancel()
-	var modelsEnv upstreamEnvelope[upstreamModel]
-	var vendorsEnv upstreamEnvelope[upstreamVendor]
-	var modelsErr, vendorsErr error
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); modelsErr = fetchJSON(ctx, modelsURL, &modelsEnv) }()
-	go func() { defer wg.Done(); vendorsErr = fetchJSON(ctx, vendorsURL, &vendorsEnv) }()
-	wg.Wait()
-	if modelsErr != nil {
-		return source, nil, nil, fmt.Errorf("fetch models (%s, %s): %w", resolved, modelsURL, modelsErr)
+	configured, err := model.GetConfiguredModelChannels()
+	if err != nil {
+		return metadataSyncSource{}, nil, nil, err
 	}
-	if vendorsErr != nil {
-		return source, nil, nil, fmt.Errorf("fetch vendors (%s, %s): %w", resolved, vendorsURL, vendorsErr)
+	var sources []officialDocument
+	for _, doc := range officialSources {
+		if doc.scope != officialPricesOnly {
+			sources = append(sources, doc)
+		}
 	}
-	if !modelsEnv.Success || !vendorsEnv.Success {
-		return source, nil, nil, errors.New("upstream metadata source reported failure")
-	}
+	source := metadataSyncSource{Locale: resolved, Documents: readOfficialDocuments(ctx, sources), configured: configured}
 	models := make(map[string]model.MetadataValues)
 	vendors := make(map[string]model.Vendor)
-	for _, vendor := range vendorsEnv.Data {
-		vendor.Name = strings.TrimSpace(vendor.Name)
-		if vendor.Name == "" {
+	for _, doc := range source.Documents {
+		if doc.Error != "" {
 			continue
 		}
-		vendors[vendor.Name] = model.Vendor{Name: vendor.Name, Description: vendor.Description, Icon: vendor.Icon, Status: vendor.Status}
-	}
-	for _, item := range modelsEnv.Data {
-		if strings.TrimSpace(item.ModelName) == "" {
-			continue
-		}
-		endpoints := ""
-		if len(item.Endpoints) > 0 && string(item.Endpoints) != "null" {
-			if err := common.Unmarshal(item.Endpoints, &endpoints); err != nil {
-				endpoints = string(item.Endpoints)
+		vendors[doc.Name] = model.Vendor{Name: doc.Name, Icon: doc.icon, Status: 1}
+		model.MatchOfficialVersionLabels(doc.models, configured)
+		for name, item := range doc.models {
+			if _, duplicate := models[name]; duplicate {
+				return source, nil, nil, fmt.Errorf("duplicate upstream model: %s", name)
 			}
+			models[name] = item.Metadata
 		}
-		values := model.MetadataValues{Description: item.Description, Icon: item.Icon, Tags: item.Tags, Vendor: strings.TrimSpace(item.VendorName), Endpoints: endpoints, NameRule: item.NameRule, Status: item.Status}
-		if err := model.ValidateMetadataValues(values); err != nil {
-			return source, nil, nil, fmt.Errorf("model %s: %w", item.ModelName, err)
-		}
-		if _, duplicate := models[item.ModelName]; duplicate {
-			return source, nil, nil, fmt.Errorf("duplicate upstream model: %s", item.ModelName)
-		}
-		models[item.ModelName] = values
+	}
+	if len(models) == 0 {
+		return source, nil, nil, common.NewMessage("No official model documentation is available")
 	}
 	encoded, err := common.Marshal([]any{source.Locale, models, vendors})
 	if err != nil {
@@ -314,8 +95,14 @@ func fetchMetadataCatalog(c *gin.Context, locale string) (metadataSyncSource, ma
 	return source, models, vendors, nil
 }
 
+// Visibility, name rules and routing are site policy. Missing documentation
+// fields must not be presented or accepted as instructions to clear them.
+func publishedMetadata(values model.MetadataValues) map[string]string {
+	return map[string]string{"description": values.Description, "icon": values.Icon, "tags": values.Tags, "vendor": values.Vendor, "endpoints": values.Endpoints}
+}
+
 func SyncUpstreamPreview(c *gin.Context) {
-	source, upstream, upstreamVendors, err := fetchMetadataCatalog(c, c.Query("locale"))
+	source, upstream, _, err := fetchMetadataCatalog(c.Request.Context(), c.Query("locale"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -330,32 +117,29 @@ func SyncUpstreamPreview(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	siteNames := make(map[string]bool)
 	allNames := make(map[string]bool)
 	for name := range locals {
-		siteNames[name] = true
+		allNames[name] = true
+	}
+	for name := range source.configured {
 		allNames[name] = true
 	}
 	for _, name := range missing {
-		siteNames[name] = true
 		allNames[name] = true
 	}
 	for name := range upstream {
-		allNames[name] = true
+		if !allNames[name] {
+			allNames[name] = false
+		}
 	}
-	names := make([]string, 0, len(allNames))
-	for name := range allNames {
-		names = append(names, name)
-	}
-	sort.Strings(names)
 	vendorByID := make(map[int]*model.Vendor)
 	for _, vendor := range vendors {
 		vendorByID[vendor.Id] = vendor
 	}
-	candidates := make([]metadataSyncCandidate, 0, len(names))
-	for _, name := range names {
+	candidates := make([]metadataSyncCandidate, 0, len(allNames))
+	for _, name := range slices.Sorted(maps.Keys(allNames)) {
 		candidate := metadataSyncCandidate{ModelName: name, Scope: "catalog", Kind: "create", Fields: []metadataSyncField{}}
-		if siteNames[name] {
+		if allNames[name] {
 			candidate.Scope = "site"
 		}
 		local := locals[name]
@@ -370,35 +154,27 @@ func SyncUpstreamPreview(c *gin.Context) {
 		if local != nil {
 			localVendor = vendorByID[local.VendorID]
 		}
-		candidate.RecordVersion = model.MetadataRecordVersion(local, localVendor, model.FindMetadataVendor(vendors, up.Vendor))
-		if local != nil && local.SyncOfficial == 0 {
+		upVendor := model.FindMetadataVendor(vendors, up.Vendor)
+		candidate.RecordVersion = model.MetadataRecordVersion(local, localVendor, upVendor)
+		if local != nil && (local.SyncOfficial == 0 || local.NameRule != model.NameRuleExact) {
 			candidate.Kind = "blocked"
 			candidates = append(candidates, candidate)
 			continue
 		}
-		if up.Vendor != "" && model.FindMetadataVendor(vendors, up.Vendor) == nil {
-			if _, exists := upstreamVendors[up.Vendor]; !exists {
-				candidate.Kind = "missing_vendor"
-				candidates = append(candidates, candidate)
-				continue
-			}
+		if upVendor == nil {
 			candidate.VendorToCreate = up.Vendor
 		}
 		localValues := model.MetadataValues{}
 		if local != nil {
 			candidate.Kind = "update"
-			localValues = model.MetadataValues{Description: local.Description, Icon: local.Icon, Tags: local.Tags, Endpoints: local.Endpoints, NameRule: local.NameRule, Status: local.Status}
+			localValues = model.MetadataValues{Description: local.Description, Icon: local.Icon, Tags: local.Tags, Endpoints: local.Endpoints}
 			if localVendor != nil {
 				localValues.Vendor = localVendor.Name
 			}
 		}
-		localRaw, _ := common.Marshal(localValues)
-		upRaw, _ := common.Marshal(up)
-		var localFields, upFields map[string]any
-		_ = common.Unmarshal(localRaw, &localFields)
-		_ = common.Unmarshal(upRaw, &upFields)
+		localFields, upFields := publishedMetadata(localValues), publishedMetadata(up)
 		for _, field := range model.MetadataSyncFields {
-			if local == nil || localFields[field] != upFields[field] {
+			if upFields[field] != "" && localFields[field] != upFields[field] {
 				candidate.Fields = append(candidate.Fields, metadataSyncField{Field: field, Local: localFields[field], Upstream: upFields[field]})
 			}
 		}
@@ -420,7 +196,7 @@ func SyncUpstreamModels(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Preview and select metadata changes before applying"})
 		return
 	}
-	source, upstream, vendors, err := fetchMetadataCatalog(c, request.Locale)
+	source, upstream, vendors, err := fetchMetadataCatalog(c.Request.Context(), request.Locale)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -435,6 +211,13 @@ func SyncUpstreamModels(c *gin.Context) {
 		if !exists {
 			c.JSON(http.StatusConflict, gin.H{"success": false, "message": "Selected upstream model is no longer available"})
 			return
+		}
+		published := publishedMetadata(values)
+		for _, field := range selection.Fields {
+			if published[field] == "" {
+				common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Selected fields are not published by the vendor"))
+				return
+			}
 		}
 		updates = append(updates, model.MetadataSyncUpdate{MetadataSyncSelection: selection, Values: values})
 	}

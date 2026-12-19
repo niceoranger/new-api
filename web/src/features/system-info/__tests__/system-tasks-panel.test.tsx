@@ -120,6 +120,100 @@ it('filters history on the server and resets pagination without hiding active ta
   client.clear()
 })
 
+it('shows official documentation checks in history and filters by their task type', async () => {
+  const get = vi
+    .spyOn(api, 'get')
+    .mockImplementation(async (_url, config?: ApiRequestConfig) => ({
+      data: {
+        success: true,
+        data:
+          config?.params?.scope === 'active'
+            ? []
+            : [
+                {
+                  ...task,
+                  type: 'official_model_docs',
+                  result: {
+                    auto_apply: false,
+                    applied: false,
+                    price_changes: ['deepseek-flash'],
+                  },
+                },
+              ],
+        total: 1,
+      },
+    }))
+  const client = renderPanel()
+  const label = 'Official model documentation check'
+  expect(
+    await screen.findByRole('cell', { name: new RegExp(label) })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('cell', { name: 'Preview · Metadata 0 · Pricing 1' })
+  ).toHaveAttribute('title', 'Pricing: deepseek-flash')
+  await userEvent.selectOptions(
+    screen.getByRole('combobox', { name: 'Type' }),
+    screen.getByRole('option', { name: label })
+  )
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith('/api/system-task/list', {
+      params: expect.objectContaining({
+        scope: 'history',
+        type: 'official_model_docs',
+      }),
+    })
+  )
+  client.clear()
+})
+
+it('keeps applied changes visible alongside failed documents and skipped models', async () => {
+  const partial = {
+    ...task,
+    type: 'official_model_docs',
+    status: 'failed',
+    error: 'Partial check failure',
+    result: {
+      auto_apply: true,
+      applied: true,
+      metadata_changes: ['gpt-a'],
+      price_changes: ['gpt-a', 'gpt-b'],
+      changed_sources: ['OpenAI'],
+      incomplete_prices: ['gpt-c'],
+      unmatched: ['unlisted-model'],
+      protected: ['custom-model'],
+      documents: [{ name: 'DeepSeek', error: 'Document timeout' }],
+    },
+  }
+  vi.spyOn(api, 'get').mockImplementation(
+    async (_url, config?: ApiRequestConfig) => ({
+      data: {
+        success: true,
+        data: config?.params?.scope === 'active' ? [] : [partial],
+        total: 1,
+      },
+    })
+  )
+  const client = renderPanel()
+  const detail = await screen.findByRole('cell', {
+    name: /Applied · Metadata 1 · Pricing 2/,
+  })
+  expect(detail).toHaveTextContent('Partial check failure')
+  const title = detail.getAttribute('title')
+  for (const text of [
+    'Metadata: gpt-a',
+    'Pricing: gpt-a, gpt-b',
+    'Changed sources: OpenAI',
+    'Incomplete prices: gpt-c',
+    'Not matched: unlisted-model',
+    'Protected models: custom-model',
+    'DeepSeek: Document timeout',
+    'Partial check failure',
+  ]) {
+    expect(title).toContain(text)
+  }
+  client.clear()
+})
+
 it('keeps filters available and disables cleanup when history is empty', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: [], total: 0 },

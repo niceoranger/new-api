@@ -729,6 +729,14 @@ func mutateModelPricingOptions(mutate func(*gorm.DB, map[string]map[string]any) 
 				return err
 			}
 		}
+		// Another master may have won the first insert. Never evaluate an
+		// expected version or an automatic update against pre-insert defaults.
+		if len(existing) != len(modelPricingOptionKeys) {
+			values, _, _, err = readModelPricingMaps(lockForUpdate(tx))
+			if err != nil {
+				return err
+			}
+		}
 		if err := mutate(tx, values); err != nil {
 			return err
 		}

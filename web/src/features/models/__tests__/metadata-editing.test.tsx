@@ -500,6 +500,11 @@ describe('metadata editing', () => {
     expect(screen.getByRole('combobox', { name: 'Vendor' })).toHaveValue(
       'Existing vendor'
     )
+    expect(
+      screen.getByRole('switch', { name: 'Allow metadata sync' })
+    ).toHaveAccessibleDescription(
+      /Scheduled checks only monitor changes by default.*until you edit them/
+    )
     const user = userEvent.setup()
     expect(screen.getByText('Gemini.Color')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Custom model icon' }))

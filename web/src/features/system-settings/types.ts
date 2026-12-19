@@ -451,12 +451,12 @@ export type SecuritySettings = {
   'token_setting.max_user_tokens': number
 }
 
-export type UpstreamChannel = {
+export type OfficialPricingSource = {
   id: number
   name: string
   base_url: string
   status: number
-  type?: number
+  type: number
 }
 
 export type RatioType =
@@ -491,20 +491,7 @@ export type PricingSyncModels = Record<
 export type UpstreamChannelsResponse = {
   success: boolean
   message: string
-  data: UpstreamChannel[]
-}
-
-export type UpstreamConfig = {
-  id: number
-  name: string
-  base_url: string
-  endpoint: string
-}
-
-export type FetchUpstreamRatiosRequest = {
-  include_unchanged?: boolean
-  upstreams: UpstreamConfig[]
-  timeout: number
+  data: OfficialPricingSource[]
 }
 
 export type TestResult = {

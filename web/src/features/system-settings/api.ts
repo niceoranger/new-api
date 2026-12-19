@@ -20,7 +20,6 @@ import { api } from '@/lib/api'
 
 import type {
   ConfirmPaymentComplianceResponse,
-  FetchUpstreamRatiosRequest,
   LogCleanupTask,
   SystemOptionsResponse,
   SystemTaskListResponse,
@@ -111,17 +110,17 @@ export async function resetModelRatios() {
   return res.data
 }
 
-export async function getUpstreamChannels() {
+export async function getOfficialPricingSources() {
   const res = await api.get<UpstreamChannelsResponse>(
     '/api/ratio_sync/channels'
   )
   return res.data
 }
 
-export async function fetchUpstreamRatios(request: FetchUpstreamRatiosRequest) {
-  const res = await api.post<UpstreamRatiosResponse>(
-    '/api/ratio_sync/fetch',
-    request
-  )
+export async function fetchOfficialPrices(channelIds: number[]) {
+  const res = await api.post<UpstreamRatiosResponse>('/api/ratio_sync/fetch', {
+    channel_ids: channelIds,
+    include_unchanged: true,
+  })
   return res.data
 }

@@ -192,8 +192,13 @@ export const STATIC_I18N_KEYS = [
   'Metadata changes',
   'No changes',
   'Metadata sync disabled',
-  'Not found upstream',
-  'Upstream vendor missing',
+  'Not found in vendor documentation',
+  'Vendor information missing',
+  'Official price sync',
+  'Official model documentation check',
+  'Select official vendor documentation only',
+  'No official model documentation is available',
+  'Selected fields are not published by the vendor',
   'Custom endpoints',
   'Catalog visibility',
 
@@ -410,9 +415,7 @@ export const STATIC_I18N_KEYS = [
   'Chinese',
   'English',
   'Japanese',
-  'Official Repository',
   'Configuration File',
-  'Sync from the public upstream metadata repository.',
   'Upload or reference a local configuration file.',
 
   // Subscription constants (dynamic labelKey)

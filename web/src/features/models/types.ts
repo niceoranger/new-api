@@ -203,10 +203,14 @@ export type MetadataSyncCandidate = {
   upstream?: MetadataSyncValues
   vendor_to_create?: string
 }
+export type OfficialVendorDocument = {
+  name: string
+  url: string
+  error?: string
+}
 export type MetadataSyncSource = {
-  locale: SyncLocale
-  models_url: string
-  vendors_url: string
+  locale: 'zh'
+  documents: OfficialVendorDocument[]
   version: string
 }
 export type MetadataSyncPreview = {
@@ -220,7 +224,6 @@ export type MetadataSyncSelection = {
   fields: MetadataSyncField[]
 }
 export type MetadataSyncRequest = {
-  locale: SyncLocale
   source_version: string
   selections: MetadataSyncSelection[]
 }
@@ -346,16 +349,6 @@ export type ModelStatus = 0 | 1 // disabled, enabled
  * Quota type
  */
 export type QuotaType = 0 | 1 // usage-based, per-call
-
-/**
- * Sync locale
- */
-export type SyncLocale = 'zh' | 'zh-CN' | 'en' | 'ja'
-
-/**
- * Sync upstream source
- */
-export type SyncSource = 'official'
 
 // ============================================================================
 // Model Deployments Types

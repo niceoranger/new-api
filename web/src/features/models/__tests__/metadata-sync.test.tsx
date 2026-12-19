@@ -28,9 +28,14 @@ import type { MetadataSyncCandidate, MetadataSyncPreview } from '../types'
 
 const preview: MetadataSyncPreview = {
   source: {
-    locale: 'en',
-    models_url: 'https://example.test/models.json',
-    vendors_url: 'https://example.test/vendors.json',
+    locale: 'zh',
+    documents: [
+      {
+        name: 'OpenAI',
+        url: 'https://developers.openai.com/api/docs/models.md',
+      },
+      { name: 'DeepSeek', url: 'https://api-docs.deepseek.com/zh-cn/' },
+    ],
     version: 'source-v1',
   },
   candidates: [
@@ -64,7 +69,7 @@ const preview: MetadataSyncPreview = {
 
 describe('metadata sync preview', () => {
   it('shows additions and field effects and writes only after explicit confirmation', async () => {
-    vi.spyOn(api, 'get').mockResolvedValue({
+    const get = vi.spyOn(api, 'get').mockResolvedValue({
       data: { success: true, data: preview },
     })
     const post = vi.spyOn(api, 'post').mockResolvedValue({
@@ -97,6 +102,18 @@ describe('metadata sync preview', () => {
     await user.click(
       await screen.findByRole('checkbox', { name: 'Select new-model' })
     )
+    expect(get).toHaveBeenCalledWith(
+      '/api/models/sync_upstream/preview?locale=zh'
+    )
+    for (const document of preview.source.documents) {
+      expect(screen.getByRole('link', { name: document.name })).toHaveAttribute(
+        'href',
+        document.url
+      )
+    }
+    expect(
+      screen.queryByRole('combobox', { name: 'Metadata language' })
+    ).not.toBeInTheDocument()
     await user.click(
       screen.getByRole('checkbox', { name: 'Select existing-model' })
     )
@@ -132,7 +149,7 @@ describe('metadata sync preview', () => {
     )
     await screen.findByText('Metadata sync completed')
     expect(post).toHaveBeenCalledWith('/api/models/sync_upstream', {
-      locale: 'en',
+      locale: 'zh',
       source_version: 'source-v1',
       selections: [
         {
@@ -223,7 +240,7 @@ describe('metadata sync preview', () => {
     expect(pageSelection).toBePartiallyChecked()
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(screen.getByText('z-sync-21')).toBeVisible()
-    expect(screen.getByText('Not found upstream')).toBeVisible()
+    expect(screen.getByText('Not found in vendor documentation')).toBeVisible()
     for (const item of skipped) {
       expect(
         screen.queryByRole('checkbox', { name: `Select ${item.model_name}` })
@@ -267,7 +284,7 @@ describe('metadata sync preview', () => {
     )
     await screen.findByText('Metadata sync completed')
     expect(post).toHaveBeenCalledWith('/api/models/sync_upstream', {
-      locale: 'en',
+      locale: 'zh',
       source_version: 'source-v1',
       selections: syncable.map((item) => ({
         model_name: item.model_name,
@@ -324,7 +341,7 @@ describe('metadata sync preview', () => {
     await screen.findByRole('checkbox', { name: 'Select existing-model' })
     await user.click(screen.getByRole('combobox', { name: 'Sync scope' }))
     await user.click(
-      screen.getByRole('option', { name: 'Upstream model list' })
+      screen.getByRole('option', { name: 'Models in vendor documentation' })
     )
     await user.click(
       screen.getByRole('button', {
@@ -397,7 +414,7 @@ describe('metadata sync preview', () => {
     )
     await screen.findByText('Metadata sync completed')
     expect(post).toHaveBeenCalledWith('/api/models/sync_upstream', {
-      locale: 'en',
+      locale: 'zh',
       source_version: 'source-v1',
       selections: [
         {
@@ -524,7 +541,7 @@ describe('metadata sync preview', () => {
     expect(screen.queryByText('protected-model')).not.toBeInTheDocument()
     await user.click(screen.getByRole('combobox', { name: 'Sync scope' }))
     await user.click(
-      screen.getByRole('option', { name: 'Upstream model list' })
+      screen.getByRole('option', { name: 'Models in vendor documentation' })
     )
     await user.click(
       screen.getByRole('button', {
@@ -622,7 +639,7 @@ describe('metadata sync preview', () => {
     client.clear()
   })
 
-  it('clears old selections when reloading fails and when the metadata language changes', async () => {
+  it('clears old selections after a failed refresh and allows a fresh preview', async () => {
     vi.spyOn(api, 'get')
       .mockResolvedValueOnce({ data: { success: true, data: preview } })
       .mockResolvedValueOnce({
@@ -662,14 +679,73 @@ describe('metadata sync preview', () => {
     await user.click(
       await screen.findByRole('checkbox', { name: 'Select new-model' })
     )
-    await user.click(
-      screen.getByRole('combobox', { name: 'Metadata language' })
+    expect(screen.getByText('1 selected models')).toBeVisible()
+    client.clear()
+  })
+
+  it('reports unavailable vendor documents while allowing review of other models', async () => {
+    const [openAI, deepSeek] = preview.source.documents
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          ...preview,
+          source: {
+            ...preview.source,
+            documents: [openAI, { ...deepSeek, error: 'Document timeout' }],
+          },
+        },
+      },
+    })
+    const client = new QueryClient()
+    render(
+      <QueryClientProvider client={client}>
+        <SyncWizardDialog open onOpenChange={() => {}} />
+      </QueryClientProvider>
     )
-    await user.click(screen.getByRole('option', { name: 'English' }))
-    expect(screen.getByText('0 selected models')).toBeVisible()
+    const user = userEvent.setup()
+    await user.click(
+      screen.getByRole('button', { name: 'Load metadata preview' })
+    )
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'DeepSeek: Document timeout'
+    )
+    expect(screen.getByRole('link', { name: 'OpenAI' })).toHaveAttribute(
+      'href',
+      openAI.url
+    )
+    await user.click(screen.getByRole('checkbox', { name: 'Select new-model' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Preview selected changes' })
+    )
     expect(
-      screen.queryByRole('checkbox', { name: 'Select new-model' })
-    ).not.toBeInTheDocument()
+      screen.getByRole('button', { name: 'Review confirmation' })
+    ).toBeEnabled()
+    client.clear()
+  })
+
+  it('does not offer changes without official source documents', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: { ...preview, source: { ...preview.source, documents: [] } },
+      },
+    })
+    const client = new QueryClient()
+    render(
+      <QueryClientProvider client={client}>
+        <SyncWizardDialog open onOpenChange={() => {}} />
+      </QueryClientProvider>
+    )
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Load metadata preview' }))
+    expect(
+      await screen.findByText('No official model documentation is available')
+    ).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Preview selected changes' })
+    ).toBeDisabled()
     client.clear()
   })
 

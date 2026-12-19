@@ -19,13 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 /* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useContext, useState } from 'react'
 
-import type {
-  Model,
-  ModelTabCategory,
-  Vendor,
-  SyncLocale,
-  SyncSource,
-} from '../types'
+import type { Model, ModelTabCategory, Vendor } from '../types'
 
 // ============================================================================
 // Types
@@ -59,10 +53,6 @@ type ModelsContextType = {
   setDescriptionData: (
     data: { modelName: string; description: string } | null
   ) => void
-  syncWizardOptions: { locale: SyncLocale; source: SyncSource }
-  setSyncWizardOptions: React.Dispatch<
-    React.SetStateAction<{ locale: SyncLocale; source: SyncSource }>
-  >
   tabCategory: ModelTabCategory
   setTabCategory: (category: ModelTabCategory) => void
 }
@@ -86,13 +76,6 @@ export function ModelsProvider({ children }: { children: React.ReactNode }) {
     modelName: string
     description: string
   } | null>(null)
-  const [syncWizardOptions, setSyncWizardOptions] = useState<{
-    locale: SyncLocale
-    source: SyncSource
-  }>({
-    locale: 'zh',
-    source: 'official',
-  })
   const [tabCategory, setTabCategory] = useState<ModelTabCategory>('metadata')
 
   return (
@@ -108,8 +91,6 @@ export function ModelsProvider({ children }: { children: React.ReactNode }) {
         setSelectedVendor,
         descriptionData,
         setDescriptionData,
-        syncWizardOptions,
-        setSyncWizardOptions,
         tabCategory,
         setTabCategory,
       }}

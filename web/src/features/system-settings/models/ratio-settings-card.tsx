@@ -460,7 +460,7 @@ export function RatioSettingsCard({
     'unset-models': 'Unset price models',
     groups: 'Group ratios',
     'tool-prices': 'Tool prices',
-    'upstream-sync': 'Upstream price sync',
+    'upstream-sync': 'Official price sync',
   }
   const tabsGridClass =
     {

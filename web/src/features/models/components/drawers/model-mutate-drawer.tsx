@@ -571,7 +571,7 @@ export function ModelMutateDrawer(props: {
                               </FormLabel>
                               <FormDescription>
                                 {t(
-                                  'Allows selected fields to be overwritten after a sync preview. No automatic synchronization.'
+                                  'Review and apply selected fields from official vendor documentation. Scheduled checks only monitor changes by default. If automatic updates are enabled on the server, the scheduled task updates models it created until you edit them.'
                                 )}
                               </FormDescription>
                             </div>

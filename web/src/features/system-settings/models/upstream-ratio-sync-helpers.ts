@@ -21,6 +21,7 @@ import { createContext, useContext } from 'react'
 
 import {
   formatPricingAmount,
+  getModelPriceCurrency,
   USD_PRICING_CURRENCY,
   type PricingCurrency,
 } from '@/features/model-pricing/currency'
@@ -32,40 +33,32 @@ import {
 import { formatBillingCondition } from '@/features/pricing/lib/billing-expression/condition-display'
 import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
 import { toIntlLocale } from '@/i18n/languages'
+import type { PriceCurrency } from '@/lib/currency'
 
-import type { PricingSyncValues } from '../types'
-import {
-  OFFICIAL_CHANNEL_ID,
-  OFFICIAL_CHANNEL_NAME,
-  MODELS_DEV_PRESET_ID,
-  MODELS_DEV_PRESET_NAME,
-} from './constants'
+import type { PricingSyncModels, PricingSyncValues } from '../types'
 import { formatPricingNumber } from './pricing-format'
-import type {
-  PriceAdjustment,
-  AdjustedSyncPrice,
-} from './upstream-price-adjustment'
 
 export type PricingSourceSelection = { model: string; source: string }
 export type PricingSourceSelections = Record<string, string>
 
-export function getUpstreamDisplayName(
-  sourceName: string,
-  t: (key: string) => string
-): string {
+export function getUpstreamDisplayName(sourceName: string): string {
+  return sourceName.replace(/\(-\d+\)$/, '')
+}
+
+export function getSyncPriceCurrency(
+  row: PricingSyncModels[string],
+  priceCurrency?: PriceCurrency
+): PricingCurrency {
+  // New models may not yet have an entry in the local pricing snapshot.
   if (
-    sourceName === OFFICIAL_CHANNEL_NAME ||
-    sourceName === `${OFFICIAL_CHANNEL_NAME}(${OFFICIAL_CHANNEL_ID})`
+    !priceCurrency &&
+    Object.keys(row.upstreams).some(
+      (source) => getUpstreamDisplayName(source) === 'DeepSeek'
+    )
   ) {
-    return t('Official pricing preset')
+    return getModelPriceCurrency('CNY')
   }
-  if (
-    sourceName === MODELS_DEV_PRESET_NAME ||
-    sourceName === `${MODELS_DEV_PRESET_NAME}(${MODELS_DEV_PRESET_ID})`
-  ) {
-    return t('models.dev pricing preset')
-  }
-  return sourceName
+  return getModelPriceCurrency(priceCurrency)
 }
 
 export function getSyncPriceKind(
@@ -110,8 +103,7 @@ function formatSyncPriceAmount(
   return formatted
 }
 
-// Prices are USD before group or recharge adjustments. Audio output uses
-// the audio input price as its base, matching realtime quota calculation.
+// Legacy audio output uses the audio input price as its base.
 export function getSyncPriceLines(
   values: PricingSyncValues,
   t: (key: string) => string,
@@ -171,7 +163,7 @@ export function getSyncExpressionPricing(
   const { billingExpr, requestRuleExpr } =
     splitBillingExprAndRequestRules(expression)
   const tiers = parseTiersFromExpr(billingExpr)
-  // Sync metrics quote prices per million tokens, including the currency preview.
+  // Sync metrics quote prices per million tokens.
   if (
     tiers.length === 0 ||
     tiers.some((tier) => tier.billingUnit === 'request' || tier.imageCount)
@@ -238,7 +230,7 @@ export function describeSyncPrice(
           : []),
       ].join('\n')
     }
-    return `${t('Expression pricing')}\n${values.billing_expr}`
+    return `${t('Expression pricing')} (${currency.label})\n${values.billing_expr}`
   }
   if (kind === 'unset') return t('Unset price')
   const unit =
@@ -259,11 +251,6 @@ export type SyncPriceSelectionContext = {
     { selections: PricingSourceSelection[]; selectedModels: string[] }
   >
   selectedSources: PricingSourceSelections
-  adjustments: Record<string, PriceAdjustment>
-  adjustedPrices: Record<string, AdjustedSyncPrice>
-  currency: PricingCurrency | null
-  showUnchanged: boolean
-  onAdjustPrices?: (models: string[], mode: PriceAdjustment) => void
   isDisabled: boolean
   onSelectPrices: (selections: PricingSourceSelection[]) => void
   onUnselectPrices: (models: string[]) => void

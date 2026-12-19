@@ -28,7 +28,6 @@ import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -41,14 +40,13 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
 
 import { previewUpstreamDiff, syncUpstream } from '../../api'
-import { getSyncLocaleOptions } from '../../constants'
 import type {
   MetadataSyncCandidate,
   MetadataSyncField,
   MetadataSyncPreview,
   MetadataSyncSelection,
-  SyncLocale,
 } from '../../types'
+import { OfficialVendorDocuments } from '../official-vendor-documents'
 
 const FIELD_LABELS: Record<MetadataSyncField, string> = {
   description: 'Description',
@@ -64,8 +62,8 @@ const REASON_LABELS = {
   update: 'Metadata changes',
   unchanged: 'No changes',
   blocked: 'Metadata sync disabled',
-  missing_upstream: 'Not found upstream',
-  missing_vendor: 'Upstream vendor missing',
+  missing_upstream: 'Not found in vendor documentation',
+  missing_vendor: 'Vendor information missing',
 }
 const STEPS = [
   'Select models',
@@ -85,7 +83,6 @@ export function SyncWizardDialog(props: {
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const [locale, setLocale] = useState<SyncLocale>('zh')
   const [preview, setPreview] = useState<MetadataSyncPreview | null>(null)
   const [scope, setScope] = useState('site')
   const [search, setSearch] = useState('')
@@ -103,9 +100,16 @@ export function SyncWizardDialog(props: {
       setPage(0)
     },
     mutationFn: async () => {
-      const response = await previewUpstreamDiff({ locale })
+      const response = await previewUpstreamDiff()
       if (!response.success || !response.data) {
         throw createServerError(response, t('Failed to preview metadata'))
+      }
+      const { documents, version } = response.data.source
+      if (
+        !version ||
+        !documents?.some((doc) => !doc.error && doc.url.startsWith('https://'))
+      ) {
+        throw new Error(t('No official model documentation is available'))
       }
       return response.data
     },
@@ -119,7 +123,6 @@ export function SyncWizardDialog(props: {
     mutationFn: async (selections: MetadataSyncSelection[]) => {
       if (!preview) throw new Error(t('Preview metadata first'))
       const response = await syncUpstream({
-        locale: preview.source.locale,
         source_version: preview.source.version,
         selections,
       })
@@ -318,7 +321,7 @@ export function SyncWizardDialog(props: {
       onOpenChange={(open) => !busy && props.onOpenChange(open)}
       title={t('Sync model metadata')}
       description={t(
-        'Review every addition and overwrite before applying. Pricing, channels, and group access are not changed.'
+        'Review changes from official vendor documentation in the original language. Prices, channels, and group access stay unchanged.'
       )}
       contentClassName='sm:max-w-5xl'
       contentHeight='min(68vh, 720px)'
@@ -398,44 +401,13 @@ export function SyncWizardDialog(props: {
       </ol>
       {step === 0 && (
         <div className='space-y-4'>
-          <div className='flex flex-wrap items-end gap-3'>
-            <div className='space-y-1'>
-              <Label>{t('Metadata language')}</Label>
-              <Select
-                value={locale}
-                disabled={busy}
-                items={getSyncLocaleOptions(t)}
-                onValueChange={(value) => {
-                  if (value) setLocale(value as SyncLocale)
-                  setPreview(null)
-                  setSelection({})
-                  setPage(0)
-                  load.reset()
-                }}
-              >
-                <SelectTrigger
-                  className='w-44'
-                  aria-label={t('Metadata language')}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {getSyncLocaleOptions(t).map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <Button
-              variant='outline'
-              disabled={busy}
-              onClick={() => load.mutate()}
-            >
-              {t('Load metadata preview')}
-            </Button>
-          </div>
+          <Button
+            variant='outline'
+            disabled={busy}
+            onClick={() => load.mutate()}
+          >
+            {t('Load metadata preview')}
+          </Button>
           {load.isPending && <LoadingState />}
           {load.isError && (
             <ErrorState
@@ -449,17 +421,7 @@ export function SyncWizardDialog(props: {
           )}
           {preview && (
             <>
-              <div className='text-muted-foreground space-y-1 text-xs break-all'>
-                <p>
-                  {t('Models source')}: {preview.source.models_url}
-                </p>
-                <p>
-                  {t('Vendors source')}: {preview.source.vendors_url}
-                </p>
-                <p>
-                  {t('Metadata language')}: {preview.source.locale}
-                </p>
-              </div>
+              <OfficialVendorDocuments documents={preview.source.documents} />
               <div className='flex flex-wrap gap-3'>
                 <Select
                   value={scope}
@@ -469,7 +431,10 @@ export function SyncWizardDialog(props: {
                   }}
                   items={[
                     { value: 'site', label: t('Models used on this site') },
-                    { value: 'catalog', label: t('Upstream model list') },
+                    {
+                      value: 'catalog',
+                      label: t('Models in vendor documentation'),
+                    },
                   ]}
                 >
                   <SelectTrigger
@@ -484,7 +449,7 @@ export function SyncWizardDialog(props: {
                         {t('Models used on this site')}
                       </SelectItem>
                       <SelectItem value='catalog'>
-                        {t('Upstream model list')}
+                        {t('Models in vendor documentation')}
                       </SelectItem>
                     </SelectGroup>
                   </SelectContent>

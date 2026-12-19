@@ -5174,9 +5174,9 @@
     },
     "/api/models/sync_upstream/preview": {
       "get": {
-        "summary": "预览上游模型同步",
+        "summary": "预览厂商官方模型资料",
         "deprecated": false,
-        "description": "👨‍💼 需要管理员权限（Admin）",
+        "description": "👨‍💼 需要管理员权限（Admin）。source.documents 列出各厂商的官方文档地址、提取版本和错误，source.version 用于确认时校验。部分来源失败时只返回成功来源的资料，不从其他站点回填。",
         "tags": [
           "模型管理"
         ],
@@ -5199,9 +5199,9 @@
     },
     "/api/models/sync_upstream": {
       "post": {
-        "summary": "同步上游模型",
+        "summary": "应用厂商官方模型资料",
         "deprecated": false,
-        "description": "👨‍💼 需要管理员权限（Admin）",
+        "description": "👨‍💼 需要管理员权限（Admin）。提交预览返回的 source_version 和 selections；服务端重新读取官方文档并校验记录版本，仅允许选择已发布的字段。此操作不改价格。",
         "tags": [
           "模型管理"
         ],
@@ -5322,9 +5322,9 @@
     },
     "/api/ratio_sync/channels": {
       "get": {
-        "summary": "获取可同步渠道",
+        "summary": "获取厂商官方定价文档列表",
         "deprecated": false,
-        "description": "👑 需要超级管理员权限（Root）",
+        "description": "👑 需要超级管理员权限（Root）。仅返回服务端内置的文档 ID、厂商名和只读文档地址，不返回站点渠道。",
         "tags": [
           "系统设置"
         ],
@@ -5347,9 +5347,24 @@
     },
     "/api/ratio_sync/fetch": {
       "post": {
-        "summary": "获取上游倍率",
+        "summary": "对比厂商官方文档中的价格",
         "deprecated": false,
-        "description": "👑 需要超级管理员权限（Root）",
+        "description": "👑 需要超级管理员权限（Root）。channel_ids 仅接受 /api/ratio_sync/channels 返回的文档 ID，不再支持渠道 ID、自定义 URL 或 upstreams。返回 prices、differences 和各厂商的 test_results，不写入价格。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["channel_ids"],
+                "properties": {
+                  "channel_ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1, "uniqueItems": true},
+                  "include_unchanged": {"type": "boolean", "default": false}
+                }
+              }
+            }
+          }
+        },
         "tags": [
           "系统设置"
         ],

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -961,31 +962,26 @@ export function parseTaskResult() { return {}; }
 				require.NoError(t, blocked.Insert())
 				require.NoError(t, db.Create(&model.Ability{Model: "matrix-new", Group: "default", ChannelId: 1, Enabled: true}).Error)
 				var revision atomic.Int32
-				var failVendors atomic.Bool
-				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					assert.Contains(t, r.URL.Path, "/api/i18n/zh/newapi/")
-					var payload any
-					if strings.HasSuffix(r.URL.Path, "vendors.json") {
-						if failVendors.Load() {
-							w.WriteHeader(http.StatusServiceUnavailable)
-							return
-						}
-						payload = []upstreamVendor{{Name: "Matrix vendor", Status: 1}}
-					} else {
-						payload = []upstreamModel{
-							{ModelName: "matrix-existing", Description: fmt.Sprintf("Upstream %d", revision.Load()), VendorName: "Matrix vendor", Tags: "changed", Status: 0, Endpoints: []byte(`{"openai":{"path":"/v1/chat/completions","method":"POST"}}`)},
-							{ModelName: "matrix-new", Description: "New model", VendorName: "Matrix vendor", Status: 0, Endpoints: []byte(`{"openai":"/v1/chat/completions"}`)},
-							{ModelName: "matrix-blocked", Description: "Do not overwrite", Status: 1},
-							{ModelName: "matrix-catalog", Description: "Catalog only", Status: 1},
-						}
+				var unavailable atomic.Bool
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if unavailable.Load() {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
 					}
-					encoded, err := common.Marshal(payload)
-					require.NoError(t, err)
-					_, _ = w.Write(encoded)
+					_, _ = fmt.Fprintf(w, "Upstream %d", revision.Load())
 				}))
-				defer upstream.Close()
-				t.Setenv("SYNC_UPSTREAM_BASE", upstream.URL)
-				t.Setenv("SYNC_HTTP_RETRY", "1")
+				defer server.Close()
+				client, sources := officialDocsClient, officialSources
+				t.Cleanup(func() { officialDocsClient, officialSources = client, sources })
+				officialDocsClient = server.Client()
+				officialSources = []officialDocument{{Name: "Matrix vendor", URL: server.URL, currency: model.PricingCurrencyUSD, extract: func(page []byte) (map[string]officialModel, error) {
+					return map[string]officialModel{
+						"matrix-existing": {Metadata: model.MetadataValues{Description: string(page), Tags: "changed", Endpoints: `{"openai":{"path":"/v1/chat/completions","method":"POST"}}`}},
+						"matrix-new":      {Metadata: model.MetadataValues{Description: "New model", Endpoints: `{"openai":"/v1/chat/completions"}`}},
+						"matrix-blocked":  {Metadata: model.MetadataValues{Description: "Do not overwrite"}},
+						"matrix-catalog":  {Metadata: model.MetadataValues{Description: "Catalog only"}},
+					}, nil
+				}}}
 				var preview struct {
 					Success bool
 					Data    struct {
@@ -1045,7 +1041,7 @@ export function parseTaskResult() { return {}; }
 				var created model.Model
 				require.NoError(t, db.Where("model_name = ?", "matrix-new").First(&created).Error)
 				assert.Equal(t, 1, created.SyncOfficial)
-				assert.Zero(t, created.Status)
+				assert.Equal(t, 1, created.Status)
 				afterPricing, err := model.GetModelPricingSnapshot([]string{"matrix-priced"})
 				require.NoError(t, err)
 				assert.Equal(t, beforePricing.Entries, afterPricing.Entries)
@@ -1056,13 +1052,159 @@ export function parseTaskResult() { return {}; }
 				body["selections"] = []model.MetadataSyncSelection{{ModelName: "matrix-blocked", RecordVersion: byName["matrix-blocked"].RecordVersion, Fields: []string{"description"}}}
 				response = modelManagementRequest(t, SyncUpstreamModels, "POST", "/api/models/sync_upstream", body, nil)
 				assert.Equal(t, http.StatusBadRequest, response.Code)
+				body["selections"] = []model.MetadataSyncSelection{{ModelName: "matrix-catalog", RecordVersion: byName["matrix-catalog"].RecordVersion, Fields: []string{"status"}}}
+				response = modelManagementRequest(t, SyncUpstreamModels, "POST", "/api/models/sync_upstream", body, nil)
+				assert.Equal(t, http.StatusBadRequest, response.Code)
 				revision.Add(1)
 				response = modelManagementRequest(t, SyncUpstreamModels, "POST", "/api/models/sync_upstream", body, nil)
 				assert.Equal(t, http.StatusConflict, response.Code)
-				failVendors.Store(true)
+				unavailable.Store(true)
 				modelManagementRequest(t, SyncUpstreamPreview, "GET", "/api/models/sync_upstream/preview?locale=zh", nil, &preview)
 				assert.False(t, preview.Success)
 			})
+		})
+	}
+}
+
+func TestOfficialModelDocsDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.SystemTaskLock{}))
+			const name = "DeepSeek-v4.1-flash-1214"
+			const astra = "gpt-6.3-astra"
+			channel := model.Channel{Name: "configured", Type: 1, Key: "fixture", Models: name + ",deepseek-flash,deepseek-v4-pro,DeepSeek-V4-Pro-0813,gpt-image 2.5," + astra, Group: "default", Status: common.ChannelStatusEnabled}
+			require.NoError(t, channel.Insert())
+			blocked := model.Model{ModelName: "deepseek-v4-pro", Description: "Local only", Status: 1, SyncOfficial: 0}
+			require.NoError(t, blocked.Insert())
+			rule := model.Model{ModelName: "DeepSeek-V4-Pro-", NameRule: model.NameRulePrefix, Status: 0}
+			require.NoError(t, rule.Insert())
+			explicit := model.Model{ModelName: "deepseek-flash", Description: "Operator text", Status: 0, SyncOfficial: 1}
+			require.NoError(t, explicit.Insert())
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{{
+				ModelName:       explicit.ModelName,
+				ExpectedVersion: model.ModelPricingVersion(model.PricingValues{}),
+				Pricing:         model.PricingValues{"ModelPrice": float64(0)},
+			}}))
+			page, openAIPage := deepSeekPricingPage, openAIStandardPage
+			openAIAvailable := true
+			useOfficialDocsTransport(t, func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "developers.openai.com" {
+					if req.URL.Path == "/api/docs/models.md" {
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(openAICatalogPage))}, nil
+					}
+					if !openAIAvailable {
+						return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Body: http.NoBody}, nil
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(openAIPage))}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(page))}, nil
+			})
+			_, metadata, _, err := fetchMetadataCatalog(t.Context(), "zh")
+			require.NoError(t, err)
+			assert.Contains(t, metadata[name].Description, "DeepSeek-V4.1-Flash-1214")
+			assert.NotContains(t, metadata, "gpt-image 2.5")
+			var comparison struct {
+				Data struct{ Prices map[string]any }
+			}
+			modelManagementRequest(t, FetchUpstreamRatios, http.MethodPost, "/api/ratio_sync/fetch", map[string]any{"channel_ids": []int{-202}}, &comparison)
+			assert.Contains(t, comparison.Data.Prices, name)
+			assert.NotContains(t, comparison.Data.Prices, "DeepSeek-V4.1-Flash-1214")
+			handler := officialModelDocsHandler{}
+			run := func() officialModelDocsResult {
+				t.Helper()
+				task, err := model.CreateSystemTask(handler.Type(), nil, nil)
+				require.NoError(t, err)
+				claimed, ok, err := model.ClaimSystemTask(task.ID, handler.Type(), "docs-runner", common.GetTimestamp()+120)
+				require.NoError(t, err)
+				require.True(t, ok)
+				handler.Run(t.Context(), claimed, "docs-runner")
+				completed, err := model.GetSystemTaskByTaskID(task.TaskID)
+				require.NoError(t, err)
+				if openAIAvailable {
+					require.Equal(t, model.SystemTaskStatusSucceeded, completed.Status, completed.Error)
+				} else {
+					require.Equal(t, model.SystemTaskStatusFailed, completed.Status)
+					require.Equal(t, "OpenAI: 403 Forbidden", completed.Error)
+				}
+				var report officialModelDocsResult
+				require.NoError(t, common.UnmarshalJsonStr(completed.Result, &report))
+				return report
+			}
+			t.Setenv("OFFICIAL_MODEL_DOCS_AUTO_APPLY", "")
+			preview := run()
+			assert.False(t, preview.Applied)
+			assert.Equal(t, []string{name, astra}, preview.MetadataChanges)
+			assert.Equal(t, []string{name}, preview.PriceChanges, "do not materialize an identical built-in price")
+			assert.Empty(t, preview.Unpriced)
+			assert.Equal(t, []string{"gpt-image 2.5"}, preview.Unmatched)
+			assert.ElementsMatch(t, []string{blocked.ModelName, explicit.ModelName, "DeepSeek-V4-Pro-0813"}, preview.Protected)
+			var count int64
+			require.NoError(t, db.Model(&model.Model{}).Count(&count).Error)
+			assert.EqualValues(t, 3, count)
+			t.Setenv("OFFICIAL_MODEL_DOCS_AUTO_APPLY", "true")
+			require.NoError(t, db.Callback().Create().Before("gorm:create").Register("reject_official_metadata", func(tx *gorm.DB) {
+				if tx.Statement.Table == "models" {
+					tx.AddError(errors.New("reject official metadata"))
+				}
+			}))
+			failed, err := handler.check(t.Context())
+			require.ErrorContains(t, err, "reject official metadata")
+			assert.False(t, failed.Applied)
+			require.NoError(t, db.Callback().Create().Remove("reject_official_metadata"))
+			snapshot, err := model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			assert.Empty(t, snapshot.Entries[0].Configured)
+			first := run()
+			require.True(t, first.Applied)
+			assert.NotEmpty(t, first.Managed[name].Metadata)
+			assert.NotEmpty(t, first.Managed[name].Pricing)
+			assert.False(t, run().Applied, "no new prices or records on a repeat run")
+			page = strings.NewReplacer("1M", "2M", ">8元", ">10元", ">4元", ">5元").Replace(page)
+			openAIAvailable = false
+			second := run()
+			openAIAvailable = true
+			assert.True(t, second.Applied, "the available vendor can still update during an outage")
+			assert.Equal(t, []string{"DeepSeek"}, second.ChangedSources)
+			assert.Equal(t, []string{name}, second.PriceChanges)
+			assert.Equal(t, []string{name}, second.MetadataChanges)
+			assert.Equal(t, []string{astra}, second.Unpriced)
+			openAIPage = strings.Replace(openAIStandardPage, "$60.00", "$65.00", 1)
+			recovered := run()
+			assert.Equal(t, []string{"OpenAI"}, recovered.ChangedSources)
+			assert.Equal(t, []string{astra}, recovered.PriceChanges)
+			assert.Empty(t, recovered.MetadataChanges)
+			require.True(t, recovered.Applied)
+			astraPrice, err := model.GetModelPricingSnapshot([]string{astra})
+			require.NoError(t, err)
+			assert.Equal(t, "USD", astraPrice.Entries[0].PriceCurrency)
+			assert.Contains(t, astraPrice.Entries[0].Configured["billing_setting.billing_expr"], "c * 65")
+			var saved model.Model
+			require.NoError(t, db.Where("model_name = ?", name).First(&saved).Error)
+			assert.Contains(t, saved.Description, "2M")
+			assert.Positive(t, saved.VendorID)
+			snapshot, err = model.GetModelPricingSnapshot([]string{name, explicit.ModelName})
+			require.NoError(t, err)
+			assert.Equal(t, "CNY", snapshot.Entries[0].PriceCurrency)
+			assert.Contains(t, snapshot.Entries[0].Configured["billing_setting.billing_expr"], "c * 10")
+			assert.Equal(t, float64(0), snapshot.Entries[1].Configured["ModelPrice"])
+			saved.Description = "Site override"
+			require.NoError(t, saved.Update())
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{{ModelName: name, ExpectedVersion: snapshot.Entries[0].Version, Pricing: model.PricingValues{"ModelPrice": 0.1}}}))
+			page = deepSeekPricingPage
+			assert.False(t, run().Applied)
+			require.NoError(t, db.First(&saved, saved.Id).Error)
+			assert.Equal(t, "Site override", saved.Description)
+			snapshot, err = model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			assert.Equal(t, model.PricingValues{"ModelPrice": 0.1}, snapshot.Entries[0].Configured)
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{{ModelName: name, ExpectedVersion: snapshot.Entries[0].Version, Reset: true}}))
+			assert.False(t, run().Applied, "a manual pricing reset is not an invitation to reimport")
+			require.NoError(t, saved.Delete())
+			assert.False(t, run().Applied, "a deleted managed record must not be recreated")
 		})
 	}
 }
