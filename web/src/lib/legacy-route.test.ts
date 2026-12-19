@@ -38,6 +38,7 @@ describe('legacy frontend route migration', () => {
       '/console/log': '/dashboard/models',
       '/console/midjourney': '/dashboard/models',
       '/console/task': '/dashboard/models',
+      '/dashboard/flow': '/dashboard/models',
       '/usage-logs/common': '/dashboard/models',
       '/usage-logs/drawing': '/dashboard/models',
       '/usage-logs/task': '/dashboard/models',

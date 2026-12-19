@@ -18,6 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import {
   act,
   cleanup,
   render,
@@ -32,6 +39,7 @@ import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ThemeProvider } from '@/context/theme-provider'
+import { Dashboard } from '@/features/dashboard'
 import {
   getFlowQuotaDates,
   getModelUsageSummary,
@@ -49,6 +57,7 @@ import type {
   FlowQuotaDataItem,
   QuotaDataItem,
 } from '@/features/dashboard/types'
+import { api } from '@/lib/api'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -277,6 +286,58 @@ describe('dashboard usage calculations', () => {
 })
 
 describe('model usage dashboard', () => {
+  it.each([ROLE.USER, ROLE.ADMIN])(
+    'omits Flow for role %i and keeps the analytics switcher only for admins',
+    async (role) => {
+      useAuthStore.getState().auth.setUser({ id: 42, username: 'alice', role })
+      vi.spyOn(api, 'get').mockResolvedValue({
+        data: { success: true, data: { models: [] } },
+      })
+      const root = createRootRoute()
+      const auth = createRoute({
+        getParentRoute: () => root,
+        id: '_authenticated',
+      })
+      const dashboard = createRoute({
+        getParentRoute: () => auth,
+        path: 'dashboard/$section',
+        component: Dashboard,
+      })
+      const router = createRouter({
+        routeTree: root.addChildren([auth.addChildren([dashboard])]),
+        history: createMemoryHistory({ initialEntries: ['/dashboard/models'] }),
+      })
+      client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      })
+      render(
+        <QueryClientProvider client={client}>
+          <ThemeProvider defaultTheme='light'>
+            <RouterProvider router={router} />
+          </ThemeProvider>
+        </QueryClientProvider>
+      )
+
+      expect(
+        await screen.findByRole('button', { name: 'Preferences' })
+      ).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Filter' })).toBeVisible()
+      expect(
+        screen.queryByRole('tab', { name: 'Flow' })
+      ).not.toBeInTheDocument()
+      if (role === ROLE.ADMIN) {
+        expect(
+          screen.getByRole('tab', { name: 'Model Call Analytics' })
+        ).toHaveAttribute('aria-selected', 'true')
+        expect(
+          screen.getByRole('tab', { name: 'User Analytics' })
+        ).toBeVisible()
+      } else {
+        expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+      }
+    }
+  )
+
   it('renders period totals and switches range, granularity and ranking together', async () => {
     const user = userEvent.setup()
     const changes: DashboardFilters[] = []
@@ -418,7 +479,7 @@ describe('model usage dashboard', () => {
     }
   })
 
-  it('opens the exact read/write breakdown from the keyboard and explains overlapping counts', async () => {
+  it('opens token details by keyboard and shows the cache total and reads without a write row', async () => {
     vi.mocked(getModelUsageSummary).mockResolvedValue({
       success: true,
       data: { ...summary, cache_tokens: 55 },
@@ -440,9 +501,8 @@ describe('model usage dashboard', () => {
     expect(dialog.getByText('Cache Read').nextElementSibling).toHaveTextContent(
       '50'
     )
-    expect(
-      dialog.getByText('Cache Write').nextElementSibling
-    ).toHaveTextContent('10')
+    expect(dialog.getByText('Cache').nextElementSibling).toHaveTextContent('55')
+    expect(dialog.queryByText('Cache Write')).not.toBeInTheDocument()
     expect(dialog.getByText(/Overlapping cache/)).toBeVisible()
     await user.keyboard('{Escape}')
     await waitFor(() =>

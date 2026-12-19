@@ -58,7 +58,6 @@ function TokenBreakdown(props: { summary: ModelUsageSummary }) {
     ...counts,
     { label: t('Cache'), tokens: summary.cache_tokens },
     { label: t('Cache Read'), tokens: summary.cache_read_tokens },
-    { label: t('Cache Write'), tokens: summary.cache_write_tokens },
   ]
   return (
     <div className='flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5'>

@@ -85,7 +85,7 @@ export function resolveLegacyRoute(rawHref: string): string | null {
   if (pathname === '/usage-logs') {
     return buildTargetHref('/orders', source)
   }
-  if (pathname.startsWith('/usage-logs/')) {
+  if (pathname === '/dashboard/flow' || pathname.startsWith('/usage-logs/')) {
     return '/dashboard/models'
   }
   if (pathname === '/console/setting') {
