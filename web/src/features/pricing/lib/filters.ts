@@ -20,19 +20,13 @@ import {
   SORT_OPTIONS,
   MODEL_ORDER_SORTS,
   FILTER_ALL,
-  QUOTA_TYPES,
-  QUOTA_TYPE_VALUES,
-  ENDPOINT_TYPES,
-  type QuotaTypeOption,
+  type PricingModelType,
   type SortOption,
 } from '../constants'
 import type { ModelOrder, PricingModel } from '../types'
-import { compileBillingExpression } from './billing-expression/parser'
-import { visitExpression } from './billing-expression/types'
 import {
   getCardExamplePrice,
   getDynamicPricingSummary,
-  hasTaskUsageSchema,
   isUnconfiguredTaskUsageModel,
 } from './dynamic-price'
 import { isTokenBasedModel } from './model-helpers'
@@ -84,62 +78,34 @@ export function filterByGroup(
   return models.filter((m) => m.enable_groups?.includes(group))
 }
 
-/** Pricing category of the active configuration, shared by filters and counts. */
-export function getModelQuotaType(
-  listedModel: PricingModel
-): Exclude<QuotaTypeOption, 'all'> | undefined {
-  const model = withBasePricing(listedModel)
-  // Task-usage models retain their own category.
-  if (hasTaskUsageSchema(model)) return QUOTA_TYPES.TASK
+const CHAT_ENDPOINTS = new Set([
+  'openai',
+  'openai-response',
+  'openai-response-compact',
+  'anthropic',
+  'gemini',
+])
 
-  if (model.billing_mode === 'tiered_expr' && model.billing_expr) {
-    const compiled = compileBillingExpression(model.billing_expr)
-    if (compiled.status === 'ready') {
-      if (!compiled.functions.has('fixed')) return QUOTA_TYPES.TOKEN
-
-      // Only models whose pricing leaves are all fixed count as per-request.
-      let hasTokenPricing = false
-      visitExpression(compiled.ast, (node) => {
-        if (node.kind !== 'call' || node.name !== 'tier') return
-        const price = node.args[1]
-        if (price.kind !== 'call' || price.name !== 'fixed') {
-          hasTokenPricing = true
-        }
-      })
-      return hasTokenPricing ? QUOTA_TYPES.TOKEN : QUOTA_TYPES.REQUEST
-    }
+/** Generation endpoints can coexist with a generic chat endpoint. Count each model once. */
+export function getModelType(
+  model: PricingModel
+): PricingModelType | undefined {
+  const endpoints = model.supported_endpoint_types ?? []
+  const outputs = model.output_modalities ?? []
+  if (outputs.includes('video') || endpoints.includes('openai-video')) {
+    return 'video'
   }
-
-  // Preserve legacy classification when the expression cannot be parsed.
-  if (model.quota_type === QUOTA_TYPE_VALUES.TOKEN) return QUOTA_TYPES.TOKEN
-  if (model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
-    return QUOTA_TYPES.REQUEST
+  if (outputs.includes('image') || endpoints.includes('image-generation')) {
+    return 'image'
   }
+  if (
+    outputs.includes('text') ||
+    endpoints.some((key) => CHAT_ENDPOINTS.has(key))
+  ) {
+    return 'chat'
+  }
+  // Embeddings, rerankers and models without metadata remain available in All.
   return undefined
-}
-
-/**
- * Filter models by quota type
- */
-export function filterByQuotaType(
-  models: PricingModel[],
-  quotaType: string
-): PricingModel[] {
-  if (quotaType === QUOTA_TYPES.ALL) return models
-  return models.filter((model) => getModelQuotaType(model) === quotaType)
-}
-
-/**
- * Filter models by endpoint type
- */
-export function filterByEndpointType(
-  models: PricingModel[],
-  endpointType: string
-): PricingModel[] {
-  if (endpointType === ENDPOINT_TYPES.ALL) return models
-  return models.filter((m) =>
-    m.supported_endpoint_types?.includes(endpointType)
-  )
 }
 
 type SortPriceKind = 'input' | 'output' | 'request'
@@ -267,8 +233,7 @@ export function filterAndSortModels(
     search: string
     vendor: string
     group: string
-    quotaType: string
-    endpointType: string
+    modelType: PricingModelType | typeof FILTER_ALL
     tag: string
     sortBy: string
     modelOrder?: ModelOrder
@@ -277,12 +242,11 @@ export function filterAndSortModels(
   let result = filterBySearch(models, filters.search)
   result = filterByVendor(result, filters.vendor)
   result = filterByGroup(result, filters.group)
-  result = filterByQuotaType(result, filters.quotaType)
-  result = filterByEndpointType(result, filters.endpointType)
+  if (filters.modelType !== FILTER_ALL) {
+    result = result.filter((model) => getModelType(model) === filters.modelType)
+  }
   result = filterByTag(result, filters.tag)
-  result = sortModels(result, filters.sortBy, filters.modelOrder)
-
-  return result
+  return sortModels(result, filters.sortBy, filters.modelOrder)
 }
 
 /**
@@ -294,24 +258,6 @@ export function parseTags(tagsString?: string): string[] {
     .split(/[,;|\s]+/)
     .map((t) => t.trim())
     .filter(Boolean)
-}
-
-/**
- * Extract all unique tags from models
- */
-export function extractAllTags(models: PricingModel[]): string[] {
-  const tagSet = new Set<string>()
-
-  models.forEach((model) => {
-    if (model.tags) {
-      const tags = parseTags(model.tags)
-      tags.forEach((tag) => {
-        tagSet.add(tag.toLowerCase())
-      })
-    }
-  })
-
-  return [...tagSet].sort((a, b) => a.localeCompare(b))
 }
 
 /**

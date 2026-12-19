@@ -59,8 +59,7 @@ export function Pricing() {
     sortBy,
     vendorFilter,
     groupFilter,
-    quotaTypeFilter,
-    endpointTypeFilter,
+    modelTypeFilter,
     tagFilter,
     tokenUnit,
     viewMode,
@@ -69,8 +68,7 @@ export function Pricing() {
     setSortBy,
     setVendorFilter,
     setGroupFilter,
-    setQuotaTypeFilter,
-    setEndpointTypeFilter,
+    setModelTypeFilter,
     setTagFilter,
     setTokenUnit,
     setViewMode,
@@ -78,7 +76,6 @@ export function Pricing() {
     filteredModels,
     hasActiveFilters,
     activeFilterCount,
-    availableTags,
     clearFilters,
     clearSearch,
   } = useFilters(models || [], modelOrder)
@@ -109,6 +106,23 @@ export function Pricing() {
     clearFilters()
     clearSearch()
   }, [clearFilters, clearSearch])
+
+  const sidebarProps = {
+    vendorFilter,
+    groupFilter,
+    modelTypeFilter,
+    tagFilter,
+    onVendorChange: setVendorFilter,
+    onGroupChange: setGroupFilter,
+    onModelTypeChange: setModelTypeFilter,
+    onTagChange: setTagFilter,
+    vendors,
+    groups: availableGroups,
+    groupRatios: groupRatio,
+    models,
+    hasActiveFilters,
+    onClearFilters: clearFilters,
+  }
 
   let content
   if (filteredModels.length === 0) {
@@ -164,24 +178,8 @@ export function Pricing() {
           <>
             <div className='grid h-full gap-4 xl:grid-cols-[280px_minmax(0,1fr)]'>
               <PricingSidebar
-                quotaTypeFilter={quotaTypeFilter}
-                endpointTypeFilter={endpointTypeFilter}
-                vendorFilter={vendorFilter}
-                groupFilter={groupFilter}
-                tagFilter={tagFilter}
-                onQuotaTypeChange={setQuotaTypeFilter}
-                onEndpointTypeChange={setEndpointTypeFilter}
-                onVendorChange={setVendorFilter}
-                onGroupChange={setGroupFilter}
-                onTagChange={setTagFilter}
-                vendors={vendors || []}
-                groups={availableGroups}
-                groupRatios={groupRatio}
-                tags={availableTags}
-                models={models || []}
-                hasActiveFilters={hasActiveFilters}
-                onClearFilters={clearFilters}
-                className='hover-scrollbar hidden overflow-y-auto xl:block'
+                {...sidebarProps}
+                className='hover-scrollbar hidden xl:block'
               />
 
               <div className='min-w-0 space-y-4 overflow-y-auto'>
@@ -189,9 +187,6 @@ export function Pricing() {
                   value={searchInput}
                   onChange={setSearchInput}
                   onClear={clearSearch}
-                  placeholder={t(
-                    'Search model name, provider, endpoint, or tag...'
-                  )}
                 />
                 <PricingToolbar
                   filteredCount={filteredModels.length}
@@ -204,24 +199,8 @@ export function Pricing() {
                   onRechargePriceChange={setShowRechargePrice}
                   viewMode={viewMode}
                   onViewModeChange={setViewMode}
-                  quotaTypeFilter={quotaTypeFilter}
-                  endpointTypeFilter={endpointTypeFilter}
-                  vendorFilter={vendorFilter}
-                  groupFilter={groupFilter}
-                  tagFilter={tagFilter}
-                  onQuotaTypeChange={setQuotaTypeFilter}
-                  onEndpointTypeChange={setEndpointTypeFilter}
-                  onVendorChange={setVendorFilter}
-                  onGroupChange={setGroupFilter}
-                  onTagChange={setTagFilter}
-                  vendors={vendors || []}
-                  groups={availableGroups}
-                  groupRatios={groupRatio}
-                  tags={availableTags}
-                  models={models || []}
-                  hasActiveFilters={hasActiveFilters}
+                  filters={sidebarProps}
                   activeFilterCount={activeFilterCount}
-                  onClearFilters={clearFilters}
                 />
                 {content}
               </div>

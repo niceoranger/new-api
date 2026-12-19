@@ -16,63 +16,54 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ChevronDown, RotateCcw } from 'lucide-react'
-import { memo, useMemo, type ReactNode } from 'react'
+import {
+  ChevronDown,
+  Image,
+  Layers,
+  LayoutGrid,
+  MessageSquareText,
+  RotateCcw,
+  Sparkles,
+  Video,
+} from 'lucide-react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import { SheetTitle } from '@/components/ui/sheet'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
-import {
-  ENDPOINT_TYPES,
-  FILTER_ALL,
-  QUOTA_TYPES,
-  getEndpointTypeLabels,
-  getQuotaTypeLabels,
-} from '../constants'
-import { getModelQuotaType, parseTags } from '../lib/filters'
+import { FILTER_ALL, MODEL_TYPES, type PricingModelType } from '../constants'
+import { getModelType, parseTags } from '../lib/filters'
 import type { PricingModel, PricingVendor } from '../types'
 
-type FilterOption = {
-  value: string
-  label: string
-  count?: number
-  suffix?: string
-  icon?: ReactNode
-}
-
-type FilterSectionProps = {
-  title: string
-  value: string
-  options: FilterOption[]
-  onChange: (value: string) => void
-}
+const GROUP_PREVIEW_LIMIT = 6
+const MODEL_TYPE_ICONS = { chat: MessageSquareText, image: Image, video: Video }
 
 export interface PricingSidebarProps {
-  quotaTypeFilter: string
-  endpointTypeFilter: string
   vendorFilter: string
   groupFilter: string
+  modelTypeFilter: PricingModelType | typeof FILTER_ALL
   tagFilter: string
-  onQuotaTypeChange: (value: string) => void
-  onEndpointTypeChange: (value: string) => void
   onVendorChange: (value: string) => void
   onGroupChange: (value: string) => void
+  onModelTypeChange: (value: PricingModelType | typeof FILTER_ALL) => void
   onTagChange: (value: string) => void
   vendors: PricingVendor[]
   groups: string[]
   groupRatios?: Record<string, number>
-  tags: string[]
   models: PricingModel[]
   hasActiveFilters: boolean
   onClearFilters: () => void
+  inDrawer?: boolean
   className?: string
 }
 
@@ -81,243 +72,254 @@ function formatGroupRatio(ratio: number | undefined): string | undefined {
   const formatted = Number.isInteger(ratio)
     ? ratio.toString()
     : ratio.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
-  return `x${formatted}`
+  return `×${formatted}`
 }
 
-function FilterChip(props: {
-  option: FilterOption
-  active: boolean
-  onClick: () => void
-}) {
+function FilterSection(props: { title: string; children: ReactNode }) {
   return (
-    <Button
-      type='button'
-      variant={props.active ? 'secondary' : 'outline'}
-      size='sm'
-      onClick={props.onClick}
-      aria-pressed={props.active}
-      className='h-auto max-w-full gap-1.5 px-2 py-1 text-xs'
-      title={props.option.label}
-    >
-      {props.option.icon && (
-        <span className='shrink-0'>{props.option.icon}</span>
-      )}
-      <span className='truncate'>{props.option.label}</span>
-      {(props.option.suffix || props.option.count != null) && (
-        <span
-          className={cn(
-            'rounded-md px-1.5 py-0.5 text-[12px]',
-            props.active
-              ? 'bg-background text-foreground'
-              : 'bg-muted text-muted-foreground'
-          )}
-        >
-          {props.option.suffix ?? props.option.count}
-        </span>
-      )}
-    </Button>
-  )
-}
-
-function FilterSection(props: FilterSectionProps) {
-  return (
-    <Collapsible
-      defaultOpen
-      className='border-border/70 border-b pb-3 last:border-b-0'
-    >
-      <CollapsibleTrigger className='group flex w-full items-center justify-between py-2.5 text-left'>
-        <span className='text-foreground text-sm font-semibold'>
-          {props.title}
-        </span>
-        <ChevronDown className='text-muted-foreground size-4 transition-transform group-data-[panel-open]:rotate-180' />
+    <Collapsible defaultOpen className='border-b px-1.5 py-2 last:border-b-0'>
+      <CollapsibleTrigger className='group text-muted-foreground hover:text-foreground flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-xs font-semibold'>
+        {props.title}
+        <ChevronDown
+          aria-hidden='true'
+          className='size-3.5 -rotate-90 transition-transform group-aria-expanded:rotate-0'
+        />
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <div className='flex flex-wrap gap-1.5'>
-          {props.options.map((option) => (
-            <FilterChip
-              key={option.value}
-              option={option}
-              active={props.value === option.value}
-              onClick={() => props.onChange(option.value)}
-            />
-          ))}
+        <div role='group' aria-label={props.title} className='space-y-0.5'>
+          {props.children}
         </div>
       </CollapsibleContent>
     </Collapsible>
   )
 }
 
+function FilterRow(props: {
+  label: string
+  icon: ReactNode
+  detail?: string
+  active: boolean
+  disabled?: boolean
+  onClick: () => void
+}) {
+  return (
+    <Button
+      type='button'
+      variant='ghost'
+      onClick={props.onClick}
+      aria-pressed={props.active}
+      disabled={props.disabled}
+      className={cn(
+        'text-foreground/80 h-8 w-full min-w-0 justify-start gap-3 px-3 font-normal',
+        props.active &&
+          'bg-foreground/6 text-foreground hover:bg-foreground/8 dark:hover:bg-foreground/8 font-semibold'
+      )}
+      title={props.label}
+    >
+      <span
+        aria-hidden='true'
+        className={cn(
+          'flex size-4 shrink-0 items-center justify-center',
+          props.active && 'text-primary'
+        )}
+      >
+        {props.icon}
+      </span>
+      <span className='min-w-0 flex-1 truncate text-start'>{props.label}</span>
+      {props.detail && (
+        <span className='text-muted-foreground shrink-0 text-xs font-normal tabular-nums'>
+          {props.detail}
+        </span>
+      )}
+    </Button>
+  )
+}
+
 export const PricingSidebar = memo(function PricingSidebar(
   props: PricingSidebarProps
 ) {
-  const { t } = useTranslation()
-  const counts = useMemo(() => {
-    const vendors = new Map<string, number>()
-    const tags = new Map<string, number>()
-    const endpoints = new Map<string, number>()
-    const quotas = { token: 0, request: 0, task: 0 }
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const [showAllGroups, setShowAllGroups] = useState(false)
+  const { vendorNames, typeCounts, tags } = useMemo(() => {
+    const vendorNames = new Set<string>()
+    const typeCounts = { chat: 0, image: 0, video: 0 }
+    const tags = new Map<string, { label: string; count: number }>()
     for (const model of props.models) {
-      if (model.vendor_name) {
-        vendors.set(
-          model.vendor_name,
-          (vendors.get(model.vendor_name) ?? 0) + 1
-        )
+      if (model.vendor_name) vendorNames.add(model.vendor_name)
+      const type = getModelType(model)
+      if (type) typeCounts[type]++
+      const seen = new Set<string>()
+      for (const label of parseTags(model.tags)) {
+        const key = label.toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+        const tag = tags.get(key)
+        if (tag) tag.count++
+        else tags.set(key, { label, count: 1 })
       }
-      for (const tag of new Set(
-        parseTags(model.tags).map((tag) => tag.toLowerCase())
-      )) {
-        tags.set(tag, (tags.get(tag) ?? 0) + 1)
-      }
-      for (const endpoint of new Set(model.supported_endpoint_types ?? [])) {
-        endpoints.set(endpoint, (endpoints.get(endpoint) ?? 0) + 1)
-      }
-      const quotaType = getModelQuotaType(model)
-      if (quotaType) quotas[quotaType]++
     }
-    return { vendors, tags, endpoints, quotas }
+    return { vendorNames, typeCounts, tags: [...tags] }
   }, [props.models])
-  const quotaTypeLabels = getQuotaTypeLabels(t)
-  const endpointTypeLabels = getEndpointTypeLabels(t)
 
-  const vendorOptions: FilterOption[] = [
-    {
-      value: FILTER_ALL,
-      label: t('All Vendors'),
-      count: props.models.length,
-    },
-    ...props.vendors
-      .map((vendor) => ({
-        value: vendor.name,
-        label: vendor.name,
-        count: counts.vendors.get(vendor.name) ?? 0,
-        icon: vendor.icon ? getLobeIcon(vendor.icon, 14) : undefined,
-      }))
-      .filter((vendor) => vendor.count > 0),
-  ]
-
-  const groupOptions: FilterOption[] = [
-    {
-      value: FILTER_ALL,
-      label: t('All Groups'),
-    },
-    ...props.groups.map((group) => ({
-      value: group,
-      label: group,
-      suffix: formatGroupRatio(props.groupRatios?.[group]),
-    })),
-  ]
-
-  const quotaOptions: FilterOption[] = [
-    {
-      value: QUOTA_TYPES.ALL,
-      label: quotaTypeLabels[QUOTA_TYPES.ALL],
-      count: props.models.length,
-    },
-    {
-      value: QUOTA_TYPES.TOKEN,
-      label: quotaTypeLabels[QUOTA_TYPES.TOKEN],
-      count: counts.quotas.token,
-    },
-    {
-      value: QUOTA_TYPES.REQUEST,
-      label: quotaTypeLabels[QUOTA_TYPES.REQUEST],
-      count: counts.quotas.request,
-    },
-    {
-      value: QUOTA_TYPES.TASK,
-      label: quotaTypeLabels[QUOTA_TYPES.TASK],
-      count: counts.quotas.task,
-    },
-  ]
-
-  const tagOptions: FilterOption[] = [
-    {
-      value: FILTER_ALL,
-      label: t('All Tags'),
-      count: props.models.length,
-    },
-    ...props.tags.map((tag) => ({
-      value: tag,
-      label: tag,
-      count: counts.tags.get(tag.toLowerCase()) ?? 0,
-    })),
-  ]
-
-  const endpointOptions: FilterOption[] = [
-    {
-      value: ENDPOINT_TYPES.ALL,
-      label: endpointTypeLabels[ENDPOINT_TYPES.ALL],
-      count: props.models.length,
-    },
-    ...Object.entries(endpointTypeLabels)
-      .filter(([value]) => value !== ENDPOINT_TYPES.ALL)
-      .map(([value, label]) => ({
-        value,
-        label,
-        count: counts.endpoints.get(value) ?? 0,
-      })),
-  ]
+  const groups = useMemo(
+    () =>
+      [...props.groups].sort(
+        (a, b) =>
+          (props.groupRatios?.[a] ?? Infinity) -
+          (props.groupRatios?.[b] ?? Infinity)
+      ),
+    [props.groups, props.groupRatios]
+  )
+  const visibleGroups = showAllGroups
+    ? groups
+    : groups.slice(0, GROUP_PREVIEW_LIMIT)
+  if (
+    !showAllGroups &&
+    groups.indexOf(props.groupFilter) >= GROUP_PREVIEW_LIMIT
+  ) {
+    visibleGroups[GROUP_PREVIEW_LIMIT - 1] = props.groupFilter
+  }
 
   return (
-    <aside className={cn('bg-card rounded-xl border p-3', props.className)}>
-      <div className='mb-2.5 flex items-center justify-between gap-2'>
-        <div>
-          <h2 className='text-foreground text-sm font-bold'>{t('Filter')}</h2>
-          <p className='text-muted-foreground mt-1 text-xs'>
-            {t('Refine models by provider, group, type, and tags.')}
-          </p>
-        </div>
+    <aside
+      className={cn(
+        'bg-card min-h-0 overflow-y-auto',
+        !props.inDrawer && 'rounded-xl border',
+        props.className
+      )}
+    >
+      <div
+        className={cn(
+          'bg-card sticky top-0 flex items-center justify-between border-b px-4 py-4',
+          props.inDrawer && 'pe-12 py-3'
+        )}
+      >
+        {props.inDrawer ? (
+          <SheetTitle className='text-sm font-semibold'>
+            {t('Filter')}
+          </SheetTitle>
+        ) : (
+          <h2 className='text-sm font-semibold'>{t('Filter')}</h2>
+        )}
         <Button
           type='button'
           variant='ghost'
           size='sm'
           onClick={props.onClearFilters}
           disabled={!props.hasActiveFilters}
-          className='h-7 gap-1.5 px-2 text-xs'
+          className='text-muted-foreground gap-1.5 px-1 text-xs'
         >
-          <RotateCcw className='size-3.5' />
+          <RotateCcw aria-hidden='true' />
           {t('Reset')}
         </Button>
       </div>
 
-      {props.hasActiveFilters && (
-        <Badge variant='secondary' className='mb-3'>
-          {t('Filters active')}
-        </Badge>
-      )}
+      <FilterSection title={t('Model vendors')}>
+        <FilterRow
+          label={t('All')}
+          icon={<Sparkles />}
+          active={props.vendorFilter === FILTER_ALL}
+          onClick={() => props.onVendorChange(FILTER_ALL)}
+        />
+        {props.vendors
+          .filter((vendor) => vendorNames.has(vendor.name))
+          .map((vendor) => (
+            <FilterRow
+              key={vendor.id}
+              label={vendor.name}
+              icon={getLobeIcon(vendor.icon || vendor.name, 16)}
+              active={props.vendorFilter === vendor.name}
+              onClick={() => props.onVendorChange(vendor.name)}
+            />
+          ))}
+      </FilterSection>
 
-      <div className='space-y-1'>
-        <FilterSection
-          title={t('Groups')}
-          value={props.groupFilter}
-          options={groupOptions}
-          onChange={props.onGroupChange}
+      <FilterSection title={t('Groups')}>
+        <FilterRow
+          label={t('All groups')}
+          icon={<Layers />}
+          active={props.groupFilter === FILTER_ALL}
+          onClick={() => props.onGroupChange(FILTER_ALL)}
         />
-        <FilterSection
-          title={t('All Vendors')}
-          value={props.vendorFilter}
-          options={vendorOptions}
-          onChange={props.onVendorChange}
+        {visibleGroups.map((group) => (
+          <FilterRow
+            key={group}
+            label={group}
+            detail={formatGroupRatio(props.groupRatios?.[group])}
+            icon={<Layers />}
+            active={props.groupFilter === group}
+            onClick={() => props.onGroupChange(group)}
+          />
+        ))}
+        {groups.length > GROUP_PREVIEW_LIMIT && (
+          <Button
+            type='button'
+            variant='ghost'
+            className='text-muted-foreground w-full text-xs'
+            aria-expanded={showAllGroups}
+            onClick={() => setShowAllGroups((expanded) => !expanded)}
+          >
+            {showAllGroups
+              ? t('Show less')
+              : t('Show all {{total}} groups', {
+                  total: formatNumber(groups.length, locale),
+                })}
+          </Button>
+        )}
+      </FilterSection>
+
+      <FilterSection title={t('Type')}>
+        <FilterRow
+          label={t('All')}
+          icon={<LayoutGrid />}
+          active={props.modelTypeFilter === FILTER_ALL}
+          onClick={() => props.onModelTypeChange(FILTER_ALL)}
         />
-        <FilterSection
-          title={t('Model Tags')}
-          value={props.tagFilter}
-          options={tagOptions}
-          onChange={props.onTagChange}
-        />
-        <FilterSection
-          title={t('Pricing Type')}
-          value={props.quotaTypeFilter}
-          options={quotaOptions}
-          onChange={props.onQuotaTypeChange}
-        />
-        <FilterSection
-          title={t('Endpoint Type')}
-          value={props.endpointTypeFilter}
-          options={endpointOptions}
-          onChange={props.onEndpointTypeChange}
-        />
-      </div>
+        {MODEL_TYPES.map((type) => {
+          const Icon = MODEL_TYPE_ICONS[type]
+          return (
+            <FilterRow
+              key={type}
+              label={type.toUpperCase()}
+              detail={formatNumber(typeCounts[type], locale)}
+              icon={<Icon />}
+              active={props.modelTypeFilter === type}
+              disabled={typeCounts[type] === 0}
+              onClick={() => props.onModelTypeChange(type)}
+            />
+          )
+        })}
+      </FilterSection>
+
+      <FilterSection title={t('Tags')}>
+        <div className='flex flex-wrap gap-1.5 px-1 pb-2'>
+          {tags.length === 0 && (
+            <span className='text-muted-foreground px-1.5 text-xs'>
+              {t('No tags')}
+            </span>
+          )}
+          {tags.map(([key, tag]) => (
+            <Button
+              key={key}
+              type='button'
+              variant='secondary'
+              size='sm'
+              aria-pressed={props.tagFilter === key}
+              title={tag.label}
+              className='aria-pressed:bg-primary aria-pressed:text-primary-foreground max-w-full rounded-full text-xs font-normal'
+              onClick={() =>
+                props.onTagChange(props.tagFilter === key ? FILTER_ALL : key)
+              }
+            >
+              <span className='truncate'>{tag.label}</span>
+              <span className='tabular-nums opacity-70'>
+                {formatNumber(tag.count, locale)}
+              </span>
+            </Button>
+          ))}
+        </div>
+      </FilterSection>
     </aside>
   )
 })

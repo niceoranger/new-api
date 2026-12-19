@@ -21,6 +21,7 @@ import z from 'zod'
 
 import { AuthenticatedLayout, PublicLayout } from '@/components/layout'
 import { Pricing } from '@/features/pricing'
+import { MODEL_TYPES } from '@/features/pricing/constants'
 import { resolveAuthentication } from '@/lib/auth-session'
 import { getModuleAccessForGuard } from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
@@ -30,8 +31,7 @@ const pricingSearchSchema = z.object({
   sort: z.string().optional(),
   vendor: z.string().optional(),
   group: z.string().optional(),
-  quotaType: z.string().optional(),
-  endpointType: z.string().optional(),
+  modelType: z.enum(MODEL_TYPES).optional().catch(undefined),
   tag: z.string().optional(),
   tokenUnit: z.enum(['M', 'K']).optional(),
   view: z.enum(['card', 'table']).optional().catch(undefined),

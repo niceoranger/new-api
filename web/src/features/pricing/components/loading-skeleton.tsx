@@ -31,17 +31,11 @@ export function LoadingSkeleton(props: LoadingSkeletonProps) {
       <div className='grid gap-4 xl:grid-cols-[280px_minmax(0,1fr)]'>
         <div className='hidden self-start rounded-xl border p-3 xl:block'>
           <Skeleton className='mb-4 h-5 w-24' />
-          {Array.from({ length: 5 }, (_, index) => (
-            <div
-              key={index}
-              className='flex flex-col gap-3 border-b py-4 last:border-0'
-            >
-              <Skeleton className='h-4 w-28' />
-              <div className='flex flex-wrap gap-2'>
-                <Skeleton className='h-7 w-24' />
-                <Skeleton className='h-7 w-20' />
-                <Skeleton className='h-7 w-28' />
-              </div>
+          {['vendors', 'groups', 'types', 'tags'].map((section) => (
+            <div key={section} className='flex flex-col gap-2 border-t py-3'>
+              <Skeleton className='h-4 w-16' />
+              <Skeleton className='h-8 w-full rounded-lg' />
+              {section !== 'tags' && <Skeleton className='h-8 w-2/3' />}
             </div>
           ))}
         </div>
@@ -95,10 +89,6 @@ export function LoadingSkeleton(props: LoadingSkeletonProps) {
                         <Skeleton className='h-10' />
                         <Skeleton className='h-10' />
                       </div>
-                    </div>
-                    <div className='mt-auto grid grid-cols-2 gap-3'>
-                      <Skeleton className='h-4 w-28 max-w-full' />
-                      <Skeleton className='h-4 w-28 max-w-full' />
                     </div>
                   </CardContent>
                 </Card>

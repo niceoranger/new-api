@@ -65,69 +65,8 @@ export function getSortLabels(t: TFunction): Record<SortOption, string> {
 /** Filter values */
 export const FILTER_ALL = 'all'
 
-/** Quota type options */
-export const QUOTA_TYPES = {
-  ALL: 'all',
-  TOKEN: 'token',
-  REQUEST: 'request',
-  TASK: 'task',
-} as const
-
-export type QuotaTypeOption = (typeof QUOTA_TYPES)[keyof typeof QUOTA_TYPES]
-
-/** Quota type labels */
-export function getQuotaTypeLabels(
-  t: TFunction
-): Record<QuotaTypeOption, string> {
-  return {
-    [QUOTA_TYPES.ALL]: t('All Models'),
-    [QUOTA_TYPES.TOKEN]: t('Token-based'),
-    [QUOTA_TYPES.REQUEST]: t('Per Request'),
-    [QUOTA_TYPES.TASK]: t('Task billing'),
-  }
-}
-
-/** Endpoint type options */
-export const ENDPOINT_TYPES = {
-  ALL: 'all',
-  OPENAI: 'openai',
-  OPENAI_RESPONSE: 'openai-response',
-  ANTHROPIC: 'anthropic',
-  GEMINI: 'gemini',
-  JINA_RERANK: 'jina-rerank',
-  IMAGE_GENERATION: 'image-generation',
-  EMBEDDINGS: 'embeddings',
-  OPENAI_VIDEO: 'openai-video',
-} as const
-
-export type EndpointTypeOption =
-  (typeof ENDPOINT_TYPES)[keyof typeof ENDPOINT_TYPES]
-
-/** Endpoint type labels */
-export function getEndpointTypeLabels(
-  t: TFunction
-): Record<EndpointTypeOption, string> {
-  return {
-    [ENDPOINT_TYPES.ALL]: t('All Types'),
-    [ENDPOINT_TYPES.OPENAI]: 'Chat',
-    [ENDPOINT_TYPES.OPENAI_RESPONSE]: 'Response',
-    [ENDPOINT_TYPES.ANTHROPIC]: 'Anthropic',
-    [ENDPOINT_TYPES.GEMINI]: 'Gemini',
-    [ENDPOINT_TYPES.JINA_RERANK]: 'Rerank',
-    [ENDPOINT_TYPES.IMAGE_GENERATION]: t('Image'),
-    [ENDPOINT_TYPES.EMBEDDINGS]: t('Embeddings'),
-    [ENDPOINT_TYPES.OPENAI_VIDEO]: t('Video'),
-  }
-}
-
-/** Filter section keys */
-export const FILTER_SECTIONS = {
-  PRICING_TYPE: 'pricingType',
-  ENDPOINT_TYPE: 'endpointType',
-  VENDOR: 'vendor',
-  GROUP: 'group',
-  TAG: 'tag',
-} as const
+export const MODEL_TYPES = ['chat', 'image', 'video'] as const
+export type PricingModelType = (typeof MODEL_TYPES)[number]
 
 /** Maximum number of tags to display in model row */
 export const MAX_TAGS_DISPLAY = 5

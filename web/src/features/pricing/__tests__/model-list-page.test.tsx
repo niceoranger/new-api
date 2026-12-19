@@ -63,8 +63,24 @@ const STATUS = { version: 'v1.0.0', price: 1, usd_exchange_rate: 7 }
 function catalogData() {
   return {
     success: true,
-    data: [pricingModel(1, ALPHA), pricingModel(2, BETA)],
-    vendors: [],
+    data: [
+      {
+        ...pricingModel(1, ALPHA),
+        vendor_id: 1,
+        supported_endpoint_types: ['openai-response', 'anthropic'],
+        tags: 'Fast,fast',
+      },
+      {
+        ...pricingModel(2, BETA),
+        vendor_id: 2,
+        supported_endpoint_types: ['image-generation', 'openai'],
+        tags: 'Vision',
+      },
+    ],
+    vendors: [
+      { id: 1, name: 'Vendor A' },
+      { id: 2, name: 'Vendor B' },
+    ],
     group_ratio: { default: 1 },
     usable_group: { default: 'Pay as you go' },
     supported_endpoint: {},
@@ -150,6 +166,33 @@ describe('model list page', () => {
     expect(
       screen.getByText('This site currently has 2 models enabled')
     ).toBeVisible()
+    expect(screen.getByRole('heading', { name: ALPHA })).toBeVisible()
+    expect(screen.getByRole('heading', { name: BETA })).toBeVisible()
+  })
+
+  it('combines vendor, group, model type and tag selections and resets them together', async () => {
+    const user = userEvent.setup()
+    await renderAt('/pricing?quotaType=request&endpointType=embeddings', {
+      catalog: true,
+    })
+
+    const reset = screen.getByRole('button', { name: 'Reset' })
+    expect(reset).toBeDisabled()
+    expect(screen.getByRole('heading', { name: ALPHA })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: /^IMAGE\s*1$/ }))
+    expect(screen.queryByRole('heading', { name: ALPHA })).toBeNull()
+    expect(screen.getByRole('heading', { name: BETA })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: /^default/ }))
+    const tag = screen.getByRole('button', { name: /^Vision\s*1$/ })
+    await user.click(tag)
+    expect(tag).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByRole('button', { name: 'Vendor A' }))
+    expect(screen.queryByRole('heading', { name: BETA })).toBeNull()
+    expect(screen.getByRole('button', { name: /^Filter\s*4$/ })).toBeVisible()
+    await user.click(tag)
+    expect(tag).toHaveAttribute('aria-pressed', 'false')
+    await user.click(reset)
+    expect(reset).toBeDisabled()
     expect(screen.getByRole('heading', { name: ALPHA })).toBeVisible()
     expect(screen.getByRole('heading', { name: BETA })).toBeVisible()
   })
