@@ -43,7 +43,7 @@ import { formatPrice, formatRequestPrice } from '../lib/price'
 import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, PriceType, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
-import { ModelDiscountBadge, PriceValue } from './model-price-cell'
+import { ModelDiscountBadge } from './model-price-cell'
 
 export interface ModelCardProps {
   model: PricingModel
@@ -147,6 +147,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                 i18n.language
               )
             }
+            const value = entry.formattedRange ?? entry.formatted
             return (
               <div
                 key={entry.key}
@@ -162,17 +163,22 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                 )}
                 <span className='flex flex-wrap items-baseline gap-x-1 font-mono text-sm font-semibold tabular-nums'>
                   <span>
-                    <PriceValue
-                      value={entry.formattedRange ?? entry.formatted}
-                      original={entry.originalFormatted}
-                      isStartingPrice={entry.isStartingPrice}
-                    />
+                    {entry.isStartingPrice
+                      ? t('Minimum {{amount}}', { amount: value })
+                      : value}
                   </span>
                   <span className='text-muted-foreground text-xs font-normal whitespace-nowrap'>
                     {' '}
                     / {unitLabel}
                   </span>
                 </span>
+                {/* The original price sits on a muted line under the current
+                    price instead of an inline strikethrough. */}
+                {entry.originalFormatted && (
+                  <span className='text-muted-foreground font-mono text-xs font-normal tabular-nums'>
+                    {t('Original price')} · {entry.originalFormatted}
+                  </span>
+                )}
               </div>
             )
           })}

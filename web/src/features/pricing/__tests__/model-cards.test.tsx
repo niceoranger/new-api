@@ -414,7 +414,39 @@ describe('model cards', () => {
     expect(labels).toHaveClass('items-center')
     expect(labels).toContainElement(prices.getByText('85% off'))
     expect(prices.getByText('$1.2')).toBeVisible()
-    expect(prices.getByText('$8')).toHaveClass('line-through')
+    expect(prices.getByText('Original price · $8')).toBeVisible()
+  })
+
+  it('lists the original price on a muted line under the current price instead of an inline strikethrough', () => {
+    const model = pricingModel({
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("base", p * 8 + c * 40 + cr * 0.4)',
+      channel_ratios: { default: [0.15] },
+    })
+    render(<ModelCard model={model} onClick={vi.fn()} tokenUnit='M' />)
+    const pricing = screen.getByRole('group', { name: 'Pricing' })
+    const prices = within(pricing)
+    const cells = ['Input', 'Output', 'Cache Read'].map((name) => {
+      const cell = prices.getByText(name).parentElement
+      expect(cell).toHaveClass('flex-col')
+      return cell
+    })
+    expect(
+      cells.map((cell) =>
+        Array.from(cell?.children ?? [], (line) => line.textContent)
+      )
+    ).toEqual([
+      ['Input', '$1.2 / 1M', 'Original price · $8'],
+      ['Output', '$6 / 1M', 'Original price · $40'],
+      ['Cache Read', '$0.06 / 1M', 'Original price · $0.4'],
+    ])
+    const originals = prices.getAllByText(/^Original price · /)
+    expect(originals).toHaveLength(3)
+    for (const original of originals) {
+      expect(original).toHaveClass('text-muted-foreground', 'text-xs')
+      expect(original).not.toHaveClass('line-through')
+    }
+    expect(pricing.querySelector('s')).toBeNull()
   })
 
   it('keeps fractional discounts on per-image prices independent of the token unit', () => {
@@ -426,7 +458,7 @@ describe('model cards', () => {
     render(<ModelCard model={model} onClick={vi.fn()} tokenUnit='K' />)
     expect(screen.getByText('81.5% off')).toBeVisible()
     expect(screen.getByText('$0.0148')).toBeVisible()
-    expect(screen.getByText('$0.08')).toHaveClass('line-through')
+    expect(screen.getByText('Original price · $0.08')).toBeVisible()
   })
 
   it.each([
@@ -451,7 +483,7 @@ describe('model cards', () => {
           tokenUnit='M'
         />
       )
-      expect(screen.queryByTitle('Original price')).not.toBeInTheDocument()
+      expect(screen.queryByText(/Original price/)).not.toBeInTheDocument()
       expect(screen.queryByText(/% off/)).not.toBeInTheDocument()
     }
   )
@@ -471,17 +503,21 @@ describe('model cards', () => {
     expect(screen.getByText('Minimum $7.2')).toBeVisible()
     expect(screen.getByText('Minimum $0.18')).toBeVisible()
     expect(
-      screen.getAllByTitle('Original price').map((el) => el.textContent)
-    ).toEqual(['$12', '$48', '$1.2'])
+      screen.getAllByText(/^Original price · /).map((el) => el.textContent)
+    ).toEqual([
+      'Original price · $12',
+      'Original price · $48',
+      'Original price · $1.2',
+    ])
     rerender(<ModelCard {...props} selectedGroup='default' />)
     expect(screen.getByText('$4')).toBeVisible()
     expect(screen.queryByText(/Minimum/)).not.toBeInTheDocument()
     expect(screen.queryByText(/% off/)).not.toBeInTheDocument()
-    expect(screen.queryByTitle('Original price')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Original price/)).not.toBeInTheDocument()
     rerender(<ModelCard {...props} selectedGroup='premium' />)
     expect(screen.getByText('Up to 85% off')).toBeVisible()
     expect(screen.getByText('Minimum $1.8')).toBeVisible()
-    expect(screen.getByText('$12')).toHaveClass('line-through')
+    expect(screen.getByText('Original price · $12')).toBeVisible()
   })
 
   it('applies a single channel discount once to table and cache prices with recharge and unit conversion', () => {
