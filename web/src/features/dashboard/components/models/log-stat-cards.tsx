@@ -116,9 +116,6 @@ export function LogStatCards(props: LogStatCardsProps) {
   const quota = summary?.quota ?? fallback?.totalQuota ?? 0
   const cost = formatLogQuota(quota)
   const duration = summary?.average_use_time
-  const standard = summary?.standard_quota
-  const standardCost =
-    standard != null && standard > quota ? formatLogQuota(standard) : null
   const status = {
     centered: true,
     loading: props.loading,
@@ -135,16 +132,15 @@ export function LogStatCards(props: LogStatCardsProps) {
   }
   let costHint = null
   if (ready && count > 0) {
-    costHint =
-      standardCost && standardCost !== cost ? (
-        <>
-          {t('Standard')} <s>{standardCost}</s>
-        </>
-      ) : (
-        <>
-          {t('Per request')} {formatLogQuota(quota / count)}
-        </>
-      )
+    const standard = summary?.standard_quota
+    const standardCost = standard == null ? '—' : formatLogQuota(standard)
+    const discounted =
+      standard != null && standard > quota && standardCost !== cost
+    costHint = (
+      <>
+        {t('Standard')} {discounted ? <s>{standardCost}</s> : standardCost}
+      </>
+    )
   }
 
   return (

@@ -457,22 +457,48 @@ describe('model usage dashboard', () => {
     expect(await tokens.findByText('250')).toBeVisible()
     expect(tokens.queryByText(/Input:/)).toBeNull()
     const spend = screen.getByRole('group', { name: 'Total spent' })
-    expect(spend).toHaveTextContent('Per request')
-    expect(spend).not.toHaveTextContent('Standard')
+    expect(spend).toHaveTextContent('$4')
+    expect(spend).toHaveTextContent('Standard —')
+    expect(spend).not.toHaveTextContent('Per request')
     expect(
       screen.getByRole('group', { name: 'Average duration' })
     ).toHaveTextContent('—')
   })
 
-  it('does not show a crossed-out price when standard and settled totals display the same amount', async () => {
+  it.each([
+    [2_000_000, '$4'],
+    [2_000_001, '$4'],
+    [1_000_000, '$2'],
+    [0, '$0'],
+  ] as const)(
+    'shows standard quota %i without implying a discount when the displayed amount is not higher',
+    async (standardQuota, amount) => {
+      vi.mocked(getModelUsageSummary).mockResolvedValue({
+        success: true,
+        data: { ...summary, standard_quota: standardQuota },
+      })
+      client = renderDashboard(defaultFilters)
+      const spend = screen.getByRole('group', { name: 'Total spent' })
+      expect(await within(spend).findByTitle('$4')).toBeVisible()
+      expect(spend).toHaveTextContent(`Standard ${amount}`)
+      expect(within(spend).queryByText(amount, { selector: 's' })).toBeNull()
+      expect(spend).not.toHaveTextContent('Per request')
+    }
+  )
+
+  it('marks an incomplete standard total as unavailable without hiding the measured duration', async () => {
     vi.mocked(getModelUsageSummary).mockResolvedValue({
       success: true,
-      data: { ...summary, standard_quota: 2_000_001 },
+      data: { ...summary, standard_quota: null, average_use_time: 15.789 },
     })
     client = renderDashboard(defaultFilters)
-    const spend = within(screen.getByRole('group', { name: 'Total spent' }))
-    expect(await spend.findByText('$4')).toBeVisible()
-    expect(spend.queryByText('Standard')).toBeNull()
+    const spend = screen.getByRole('group', { name: 'Total spent' })
+    expect(await within(spend).findByText('$4')).toBeVisible()
+    expect(spend).toHaveTextContent('Standard —')
+    expect(spend).not.toHaveTextContent('Per request')
+    expect(
+      screen.getByRole('group', { name: 'Average duration' })
+    ).toHaveTextContent('15.79s')
   })
 
   it('keeps zero usage distinct from an unavailable average and does not imply a discount', async () => {
