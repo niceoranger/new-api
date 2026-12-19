@@ -30,6 +30,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -381,6 +382,60 @@ describe('account information group', () => {
 
     expect(allEntryTitles(result.current)).not.toContain('Dashboard Overview')
     expect(allEntryTitles(result.current)).toContain('API Keys')
+  })
+})
+
+describe('admin group placement', () => {
+  /** Lists the sections of the main navigation from top to bottom. */
+  function SidebarSections() {
+    const { navGroups } = useSidebarView()
+    return (
+      <ul aria-label='Sidebar sections'>
+        {navGroups.map((group) => (
+          <li key={group.id}>{group.title}</li>
+        ))}
+      </ul>
+    )
+  }
+
+  async function renderSidebarSections(
+    role: number
+  ): Promise<(string | null)[]> {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    client.setQueryData(['status'], { SidebarModulesAdmin: '' })
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'alice', role })
+    const router = createRouter({
+      routeTree: createRootRoute({ component: SidebarSections }),
+      history: createMemoryHistory({ initialEntries: ['/dashboard/overview'] }),
+    })
+    await router.load()
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    )
+    return within(screen.getByRole('list', { name: 'Sidebar sections' }))
+      .getAllByRole('listitem')
+      .map((item) => item.textContent)
+  }
+
+  it('administrators find the admin section at the top of the main navigation', async () => {
+    expect(await renderSidebarSections(ROLE.ADMIN)).toEqual([
+      'Admin',
+      'Account information',
+      'General',
+      'Personal',
+    ])
+  })
+
+  it('regular users, who have no admin section, still start with the account information', async () => {
+    expect(await renderSidebarSections(ROLE.USER)).toEqual([
+      'Account information',
+      'General',
+      'Personal',
+    ])
   })
 })
 
