@@ -42,10 +42,10 @@ export const CACHE_PRICING_MODES: Record<
   },
   gpt: {
     label: 'GPT',
-    hint: '30 minutes / 12 hours',
+    hint: '30 minutes',
     description:
-      'For GPT models that report cache writes, set separate prices for 30-minute and 12-hour writes.',
-    variables: ['cr', 'cc', 'cc12h'],
+      'For GPT models that report cache writes, set the 30-minute write price.',
+    variables: ['cr', 'cc'],
   },
   claude: {
     label: 'Claude',
@@ -70,18 +70,20 @@ export function getCachePricingMode(
 ): CachePricingMode {
   const used = new Set(variables)
   const claudeWrite = used.has('cc1h')
-  const gptWrite = used.has('cc12h')
+  const legacyGptWrite = used.has('cc12h')
   const model = modelName?.toLowerCase() ?? ''
   let modelMode: CachePricingMode | undefined
   if (model.includes('claude')) modelMode = 'claude'
   else if (model.includes('gpt')) modelMode = 'gpt'
   else if (model.includes('gemini')) modelMode = 'generic'
 
-  if (claudeWrite && gptWrite) return 'custom'
+  // The GPT preset lists only the 30m write; a 12h write stays editable in
+  // the custom mode for prices saved before it was removed.
+  if (claudeWrite && legacyGptWrite) return 'custom'
   if (claudeWrite) {
     return modelMode && modelMode !== 'claude' ? 'custom' : 'claude'
   }
-  if (gptWrite) return modelMode && modelMode !== 'gpt' ? 'custom' : 'gpt'
+  if (legacyGptWrite) return 'custom'
   if (used.has('cc')) {
     return modelMode === 'gpt' || modelMode === 'claude' ? modelMode : 'custom'
   }

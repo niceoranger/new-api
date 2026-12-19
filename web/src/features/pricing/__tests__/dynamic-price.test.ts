@@ -58,10 +58,12 @@ const summaryOptions = {
 }
 
 test.each([
+  // The GPT preset lists only the 30m write; a saved 12h write price drops
+  // back to the custom labels.
   [
     'gpt-model',
     ' + cc * 5 + cc12h * 10',
-    ['Cache Write (30m)', 'Cache Write (12h)'],
+    ['Cache Write', 'Cache Write (GPT 12h)'],
   ],
   [
     'claude-model',

@@ -30,7 +30,6 @@ import type {
 } from '@/features/model-pricing/pricing'
 import {
   CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
-  OPENAI_CACHE_CREATION_12H_MULTIPLIER,
   combineBillingExpr,
 } from '@/features/pricing/lib/billing-expr'
 import { formatBillingCondition } from '@/features/pricing/lib/billing-expression/condition-display'
@@ -389,20 +388,6 @@ export function buildPreviewRows(
       label: t('Cache create (1h) price'),
       value: formatPricingAmount(
         Number(lanePrices.createCache) * CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
-        currency
-      ),
-    })
-  }
-  if (
-    cacheWriteMode === 'openai_ttl' &&
-    laneEnabled.createCache &&
-    lanePrices.createCache
-  ) {
-    rows.splice(4, 0, {
-      key: 'createCache12h',
-      label: t('Cache create (12h) price'),
-      value: formatPricingAmount(
-        Number(lanePrices.createCache) * OPENAI_CACHE_CREATION_12H_MULTIPLIER,
         currency
       ),
     })

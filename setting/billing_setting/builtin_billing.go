@@ -22,14 +22,16 @@ var builtinBillingExpr = map[string]string{
 	"gpt-image-2.5-flare":    `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`,
 	// https://developers.openai.com/api/docs/pricing (Standard, 2026-12-18).
 	// Cached input counts toward 272K; the long rate covers the entire request.
-	"gpt-6.3-astra": `len <= 272000 ? tier("standard", p * 8 + c * 40 + cr * 0.4 + cc * 10 + cc12h * 20) : tier("long_context", p * 16 + c * 60 + cr * 0.8 + cc * 20 + cc12h * 40)`,
+	// Only the 30m cache write is listed: the unchanged 12h write is twice its
+	// price and the engine bills it at that fixed multiple without a separate term.
+	"gpt-6.3-astra": `len <= 272000 ? tier("standard", p * 8 + c * 40 + cr * 0.4 + cc * 10) : tier("long_context", p * 16 + c * 60 + cr * 0.8 + cc * 20)`,
 	// https://developers.openai.com/api/docs/models/gpt-6-astra
 	// https://developers.openai.com/api/docs/pricing (Standard, 2026-10-22):
-	// cc is the 30m cache write and cc12h the 12h write. The long-context
-	// rates apply to the whole request.
+	// cc is the 30m cache write. The long-context rates apply to the whole
+	// request.
 	// Do not infer service-tier discounts from incoming request parameters:
 	// channels filter service_tier by default, so it may not reach the upstream.
-	"gpt-6-astra": `len <= 272000 ? tier("standard", p * 10 + c * 50 + cr * 1 + cc * 12.5 + cc12h * 25) : tier("long_context", p * 20 + c * 75 + cr * 2 + cc * 25 + cc12h * 50)`,
+	"gpt-6-astra": `len <= 272000 ? tier("standard", p * 10 + c * 50 + cr * 1 + cc * 12.5) : tier("long_context", p * 20 + c * 75 + cr * 2 + cc * 25)`,
 	// https://api-docs.deepseek.com/zh-cn/quick_start/pricing (2026-12-18), in
 	// CNY: peak ¥2 cache miss, ¥0.04 cache hit, ¥8 output; off-peak is half.
 	// deepseek-v4-flash and deepseek-v4-flash-vision-exp run on V4.1 Flash and

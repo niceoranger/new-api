@@ -34,66 +34,88 @@ const expression =
 const chainedExpression =
   'len <= 32000 && c <= 200 ? tier("discount", p * 0.8 + c * 2 + cr * 0.16 + cc * 0.17) : len <= 32000 ? tier("short", p * 0.8 + c * 8 + cr * 0.16 + cc * 0.17) : len <= 128000 ? tier("mid", p * 1.2 + c * 16 + cr * 0.16 + cc * 0.17) : tier("long", p * 2.4 + c * 24 + cr * 0.16 + cc * 0.17)'
 
-test.each([
-  [
-    'gpt-6-sol',
-    'GPT',
-    'Cache create (30m) price',
-    'Cache create (12h) price',
-    'cc12h',
-  ],
-  [
-    'claude-sonnet',
-    'Claude',
-    'Cache create (5m) price',
-    'Cache create (1h) price',
-    'cc1h',
-  ],
-])(
-  'offers matching cache durations for %s and emits their own variables',
-  async (modelName, mode, shortLabel, longLabel, longVariable) => {
-    const onBillingExprChange = vi.fn()
-    render(
-      <TieredPricingEditor
-        modelName={modelName}
-        billingExpr='tier("base", p * 4 + c * 20 + cr * 0.4)'
-        requestRuleExpr=''
-        onBillingExprChange={onBillingExprChange}
-        onRequestRuleExprChange={vi.fn()}
-      />
-    )
-    expect(screen.getByRole('button', { name: mode })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-    expect(screen.getByRole('textbox', { name: shortLabel })).toBeDisabled()
-    expect(screen.getByRole('textbox', { name: longLabel })).toBeDisabled()
-    expect(onBillingExprChange).not.toHaveBeenCalled()
-    const user = userEvent.setup()
-    await user.click(
-      screen.getByRole('checkbox', { name: `Include ${shortLabel}` })
-    )
-    fireEvent.change(screen.getByRole('textbox', { name: shortLabel }), {
-      target: { value: '5' },
-    })
-    await user.click(
-      screen.getByRole('checkbox', { name: `Include ${longLabel}` })
-    )
-    fireEvent.change(screen.getByRole('textbox', { name: longLabel }), {
-      target: { value: '10' },
-    })
-    expect(onBillingExprChange).toHaveBeenLastCalledWith(
-      `tier("base", p * 4 + c * 20 + cr * 0.4 + cc * 5 + ${longVariable} * 10)`
-    )
-    const opposite =
-      longVariable === 'cc1h'
-        ? 'Cache create (12h) price'
-        : 'Cache create (1h) price'
-    expect(
-      screen.queryByRole('textbox', { name: opposite })
-    ).not.toBeInTheDocument()
-  }
-)
+test('offers only the 30-minute write for GPT models and emits cc', async () => {
+  const onBillingExprChange = vi.fn()
+  render(
+    <TieredPricingEditor
+      modelName='gpt-6-sol'
+      billingExpr='tier("base", p * 4 + c * 20 + cr * 0.4)'
+      requestRuleExpr=''
+      onBillingExprChange={onBillingExprChange}
+      onRequestRuleExprChange={vi.fn()}
+    />
+  )
+  expect(screen.getByRole('button', { name: 'GPT' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  expect(
+    screen.getByRole('textbox', { name: 'Cache create (30m) price' })
+  ).toBeDisabled()
+  expect(
+    screen.queryByRole('textbox', { name: 'Cache create (12h) price' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('checkbox', { name: 'Include Cache create (12h) price' })
+  ).not.toBeInTheDocument()
+  expect(onBillingExprChange).not.toHaveBeenCalled()
+  const user = userEvent.setup()
+  await user.click(
+    screen.getByRole('checkbox', { name: 'Include Cache create (30m) price' })
+  )
+  fireEvent.change(
+    screen.getByRole('textbox', { name: 'Cache create (30m) price' }),
+    { target: { value: '5' } }
+  )
+  expect(onBillingExprChange).toHaveBeenLastCalledWith(
+    'tier("base", p * 4 + c * 20 + cr * 0.4 + cc * 5)'
+  )
+})
+
+test('offers matching cache durations for claude-sonnet and emits their own variables', async () => {
+  const onBillingExprChange = vi.fn()
+  render(
+    <TieredPricingEditor
+      modelName='claude-sonnet'
+      billingExpr='tier("base", p * 4 + c * 20 + cr * 0.4)'
+      requestRuleExpr=''
+      onBillingExprChange={onBillingExprChange}
+      onRequestRuleExprChange={vi.fn()}
+    />
+  )
+  expect(screen.getByRole('button', { name: 'Claude' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  expect(
+    screen.getByRole('textbox', { name: 'Cache create (5m) price' })
+  ).toBeDisabled()
+  expect(
+    screen.getByRole('textbox', { name: 'Cache create (1h) price' })
+  ).toBeDisabled()
+  expect(onBillingExprChange).not.toHaveBeenCalled()
+  const user = userEvent.setup()
+  await user.click(
+    screen.getByRole('checkbox', { name: 'Include Cache create (5m) price' })
+  )
+  fireEvent.change(
+    screen.getByRole('textbox', { name: 'Cache create (5m) price' }),
+    { target: { value: '5' } }
+  )
+  await user.click(
+    screen.getByRole('checkbox', { name: 'Include Cache create (1h) price' })
+  )
+  fireEvent.change(
+    screen.getByRole('textbox', { name: 'Cache create (1h) price' }),
+    { target: { value: '10' } }
+  )
+  expect(onBillingExprChange).toHaveBeenLastCalledWith(
+    'tier("base", p * 4 + c * 20 + cr * 0.4 + cc * 5 + cc1h * 10)'
+  )
+  expect(
+    screen.queryByRole('textbox', { name: 'Cache create (12h) price' })
+  ).not.toBeInTheDocument()
+})
 
 test('keeps Gemini cache reading separate from storage charges', () => {
   const onBillingExprChange = vi.fn()
@@ -123,7 +145,7 @@ test('keeps Gemini cache reading separate from storage charges', () => {
   expect(onBillingExprChange).not.toHaveBeenCalled()
 })
 
-test('estimates GPT cache writes with matching durations and excludes hidden values after changing models', () => {
+test('estimates the GPT 30-minute write and drops the duration when switching models', () => {
   const props = {
     billingExpr: 'tier("base", p * 4 + c * 20 + cr * 0.4 + cc * 5)',
     requestRuleExpr: '',
@@ -134,20 +156,17 @@ test('estimates GPT cache writes with matching durations and excludes hidden val
   const estimator = within(
     screen.getByRole('group', { name: 'Token estimator' })
   )
+  expect(
+    estimator.queryByLabelText('Cache Write (12h)')
+  ).not.toBeInTheDocument()
+  expect(estimator.queryByLabelText('Cache Write (1h)')).not.toBeInTheDocument()
   fireEvent.change(
     estimator.getByRole('spinbutton', { name: 'Cache Write (30m)' }),
     {
       target: { value: '1000' },
     }
   )
-  fireEvent.change(
-    estimator.getByRole('spinbutton', { name: 'Cache Write (12h)' }),
-    {
-      target: { value: '1000' },
-    }
-  )
-  expect(estimator.getByText(/Estimated cost/)).toHaveTextContent('$0.015')
-  expect(estimator.queryByLabelText('Cache Write (1h)')).not.toBeInTheDocument()
+  expect(estimator.getByText(/Estimated cost/)).toHaveTextContent('$0.005')
 
   view.rerender(<TieredPricingEditor {...props} modelName='claude-model' />)
   expect(screen.getByRole('button', { name: 'Claude' })).toHaveAttribute(
@@ -226,7 +245,7 @@ test('opens mixed cache prices as custom and confirms removal before switching t
     })
   )
   expect(onBillingExprChange).toHaveBeenLastCalledWith(
-    'tier("base", p * 4 + c * 20 + cr * 0.4 + cc12h * 10 + img * 8)'
+    'tier("base", p * 4 + c * 20 + cr * 0.4 + img * 8)'
   )
   await user.click(
     screen.getByRole('checkbox', { name: 'Include Cache create (30m) price' })
@@ -237,6 +256,7 @@ test('opens mixed cache prices as custom and confirms removal before switching t
   )
   expect(onBillingExprChange.mock.lastCall?.[0]).toContain('cc * 5')
   expect(onBillingExprChange.mock.lastCall?.[0]).not.toContain('cc1h')
+  expect(onBillingExprChange.mock.lastCall?.[0]).not.toContain('cc12h')
 })
 
 test.each([
@@ -657,7 +677,7 @@ test('edits image cache pricing and preserves an explicitly free cache lane', ()
   ).toBeChecked()
 })
 
-test('keeps an OpenAI 12-hour cache write price through edits and labels the default write as 30 minutes', async () => {
+test('keeps a saved OpenAI 12-hour cache write price editable in Custom until it is removed', async () => {
   const source =
     'tier("base", p * 10 + c * 40 + cr * 1 + cc * 12.5 + cc12h * 25)'
   const onBillingExprChange = vi.fn()
@@ -671,14 +691,18 @@ test('keeps an OpenAI 12-hour cache write price through edits and labels the def
   )
   const user = userEvent.setup()
   const tier = within(screen.getByRole('group', { name: 'Pricing tier base' }))
+  expect(screen.getByRole('button', { name: 'Custom' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
   expect(
-    tier.getByRole('textbox', { name: 'Cache create (30m) price' })
+    tier.getByRole('textbox', { name: 'Standard cache write price' })
   ).toHaveValue('12.5')
   expect(
-    tier.getByRole('textbox', { name: 'Cache create (12h) price' })
+    tier.getByRole('textbox', { name: 'GPT cache write (12h) price' })
   ).toHaveValue('25')
   expect(
-    tier.queryByRole('checkbox', { name: 'Include Cache create (1h) price' })
+    tier.queryByRole('textbox', { name: 'Cache create (12h) price' })
   ).not.toBeInTheDocument()
   expect(onBillingExprChange).not.toHaveBeenCalled()
 
@@ -690,13 +714,13 @@ test('keeps an OpenAI 12-hour cache write price through edits and labels the def
   )
 
   await user.click(
-    tier.getByRole('checkbox', { name: 'Include Cache create (12h) price' })
+    tier.getByRole('checkbox', { name: 'Include GPT cache write (12h) price' })
   )
   expect(onBillingExprChange).toHaveBeenLastCalledWith(
     'tier("base", p * 11 + c * 40 + cr * 1 + cc * 12.5)'
   )
   expect(
-    tier.getByRole('textbox', { name: 'Cache create (30m) price' })
+    tier.getByRole('textbox', { name: 'Standard cache write price' })
   ).toHaveValue('12.5')
 })
 

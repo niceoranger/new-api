@@ -147,7 +147,7 @@ func TestOfficialDocumentationPrices(t *testing.T) {
 	models, err := openAIPrices([]byte(openAIStandardPage))
 	require.NoError(t, err)
 	assert.NotContains(t, models, "gpt-image 2.5")
-	assert.Equal(t, `len <= 272000 ? tier("standard", p * 8 + c * 40 + cr * 0.4 + cc * 10 + cc12h * 20) : tier("long_context", p * 16 + c * 60 + cr * 0.8 + cc * 20 + cc12h * 40)`, models["gpt-6.3-astra"].Expression)
+	assert.Equal(t, `len <= 272000 ? tier("standard", p * 8 + c * 40 + cr * 0.4 + cc * 10) : tier("long_context", p * 16 + c * 60 + cr * 0.8 + cc * 20)`, models["gpt-6.3-astra"].Expression)
 	assert.Equal(t, `tier("standard", p * 1.75 + c * 14 + cr * 0.175)`, models["gpt-5.2"].Expression)
 	assert.Empty(t, models["gpt-5.2-pro"].Expression)
 	for _, name := range []string{"gpt-image-2.5-sunburst", "gpt-image-2.5-flare"} {

@@ -35,6 +35,14 @@ func TestGPT6AstraBuiltinBilling(t *testing.T) {
 	assert.Equal(t, billing_setting.BillingModeTieredExpr, billing_setting.GetBillingMode("gpt-6-astra"))
 	expression, ok := billing_setting.GetBillingExpr("gpt-6-astra")
 	require.True(t, ok)
+	// GPT pricing lists only the 30m cache write; 12h writes are billed at the
+	// engine's fixed double of that price without a separate term.
+	assert.NotContains(t, expression, "cc12h")
+	assert.Contains(t, expression, "cc * 12.5")
+	astra, ok := billing_setting.GetBillingExpr("gpt-6.3-astra")
+	require.True(t, ok)
+	assert.NotContains(t, astra, "cc12h")
+	assert.Contains(t, astra, "cc * 10")
 
 	for _, tc := range []struct {
 		name                                       string

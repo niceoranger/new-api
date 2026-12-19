@@ -132,7 +132,10 @@ func openAIPrices(body []byte) (map[string]officialModel, error) {
 			var expression string
 			switch {
 			case len(rates) == 10:
-				expression = fmt.Sprintf(`len <= %d ? tier("standard", p * %s + c * %s + cr * %s + cc * %s + cc12h * %s) : tier("long_context", p * %s + c * %s + cr * %s + cc * %s + cc12h * %s)`, threshold, rates[0], rates[1], rates[2], rates[3], rates[4], rates[5], rates[6], rates[7], rates[8], rates[9])
+				// The 12h write is twice the 30m write and the engine bills that
+				// fixed multiple without a separate cc12h term, so only the 30m
+				// write is listed. The 12h columns stay parsed for validation.
+				expression = fmt.Sprintf(`len <= %d ? tier("standard", p * %s + c * %s + cr * %s + cc * %s) : tier("long_context", p * %s + c * %s + cr * %s + cc * %s)`, threshold, rates[0], rates[1], rates[2], rates[3], rates[5], rates[6], rates[7], rates[8])
 			case len(rates) == 3 && !strings.Contains(name, "astra"):
 				expression = fmt.Sprintf(`tier("standard", p * %s + c * %s + cr * %s)`, rates[0], rates[1], rates[2])
 			}

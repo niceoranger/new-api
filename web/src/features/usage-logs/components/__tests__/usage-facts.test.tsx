@@ -160,7 +160,7 @@ test('keeps one cache write row and no cache prices for OpenAI logs without 12-h
   queryClient.clear()
 })
 
-test('shows matching GPT cache duration labels in billing details and the tier table', () => {
+test('labels a saved GPT 12h cache write expression as custom in billing details and the tier table', () => {
   const queryClient = renderDetails(
     {
       billing_mode: 'tiered_expr',
@@ -176,24 +176,26 @@ test('shows matching GPT cache duration labels in billing details and the tier t
     3554
   )
   expect(
-    screen.getByRole('columnheader', { name: 'Cache Write (30m)' })
+    screen.getByRole('columnheader', { name: 'Cache Write' })
   ).toBeVisible()
   expect(
-    screen.getByRole('columnheader', { name: 'Cache Write (12h)' })
+    screen.getByRole('columnheader', { name: 'Cache Write (GPT 12h)' })
   ).toBeVisible()
   expect(screen.getByText('$5/M').previousElementSibling).toHaveTextContent(
-    'Cache Write (30m)'
+    'Cache Write'
   )
   expect(screen.getByText('$10/M').previousElementSibling).toHaveTextContent(
-    'Cache Write (12h)'
+    'Cache Write (GPT 12h)'
   )
   const billable = within(
     screen.getByRole('group', { name: 'Billable token breakdown' })
   )
   expect(
-    billable.getByText('Cache Write (30m)').nextElementSibling
+    billable.getByText('Cache Write').nextElementSibling
   ).toHaveTextContent('2,133')
-  expect(billable.queryByText('Cache Write')).not.toBeInTheDocument()
+  expect(
+    billable.getByText('Cache Write (GPT 12h)').nextElementSibling
+  ).toHaveTextContent('0')
   queryClient.clear()
 })
 
@@ -208,11 +210,9 @@ test('shows explicitly free cache writes as zero in the tier table', () => {
     200
   )
   const table = within(screen.getByRole('table'))
+  expect(table.getByRole('columnheader', { name: 'Cache Write' })).toBeVisible()
   expect(
-    table.getByRole('columnheader', { name: 'Cache Write (30m)' })
-  ).toBeVisible()
-  expect(
-    table.getByRole('columnheader', { name: 'Cache Write (12h)' })
+    table.getByRole('columnheader', { name: 'Cache Write (GPT 12h)' })
   ).toBeVisible()
   expect(table.getAllByRole('cell').slice(-2)).toEqual([
     expect.objectContaining({ textContent: '$0.0000' }),

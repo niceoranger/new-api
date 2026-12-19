@@ -132,8 +132,9 @@ const (
 
 // ResolveCacheWriteMode describes display and migration only. A generic engine
 // fallback is not configured cache-write pricing. Only Claude names inherit the
-// legacy dual-TTL rule; a configured write price on a GPT name also prices the
-// OpenAI 12h write, and other models retain their configured write price.
+// legacy dual-TTL rule; a configured write price on a GPT name is the 30-minute
+// write (the engine bills the 12-hour write at its fixed double), and other
+// models retain their configured write price.
 func ResolveCacheWriteMode(name string, configured PricingValues) CacheWriteMode {
 	if strings.Contains(strings.ToLower(name), "claude") {
 		return CacheWriteClaudeTTL
@@ -351,8 +352,8 @@ func PreviewModelPricingConversion(name string, draft PricingValues) (*ModelPric
 		expressionBody.WriteString(`tier("base", p * `)
 		expressionBody.WriteString(base.String())
 		// Retain explicit zero coefficients for included categories. Claude
-		// names inherit the relay's 1h / 5m factor and GPT names its 12h / 30m
-		// factor.
+		// names inherit the relay's 1h / 5m factor; GPT names list only the 30m
+		// write because the engine prices the 12h write at twice that price.
 		for _, lane := range []struct {
 			variable, key string
 			multiplier    float64
@@ -361,15 +362,13 @@ func PreviewModelPricingConversion(name string, draft PricingValues) (*ModelPric
 			{"cr", "CacheRatio", 1},
 			{"cc", "CreateCacheRatio", 1},
 			{"cc1h", "CreateCacheRatio", types.ClaudeCacheCreation1hMultiplier},
-			{"cc12h", "CreateCacheRatio", types.OpenAICacheCreation12hMultiplier},
 			{"img", "ImageRatio", 1},
 		} {
 			if ordinaryAudio && !preview.BillingDetails.AudioTextBranches && lane.variable != "c" {
 				continue
 			}
 			if lane.variable == "cc" && preview.CacheWriteMode == CacheWriteNone ||
-				lane.variable == "cc1h" && preview.CacheWriteMode != CacheWriteClaudeTTL ||
-				lane.variable == "cc12h" && preview.CacheWriteMode != CacheWriteOpenAITTL {
+				lane.variable == "cc1h" && preview.CacheWriteMode != CacheWriteClaudeTTL {
 				continue
 			}
 			multiplier := effective[lane.key].(float64)

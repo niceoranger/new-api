@@ -308,7 +308,7 @@ func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
 						vars := billingexpr.UsedVars(response.Data.Expression)
 						assert.Equal(t, tc.mode != model.CacheWriteNone, vars["cc"])
 						assert.Equal(t, tc.mode == model.CacheWriteClaudeTTL, vars["cc1h"])
-						assert.Equal(t, tc.mode == model.CacheWriteOpenAITTL, vars["cc12h"])
+						assert.False(t, vars["cc12h"])
 						if tc.configured != nil && *tc.configured == 0 {
 							cost, _, err := billingexpr.RunExpr(response.Data.Expression, billingexpr.TokenParams{CC: 100, CC1h: 100, CC12h: 100})
 							require.NoError(t, err)
@@ -316,11 +316,11 @@ func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
 						}
 					})
 				}
-				// GPT names price the 12h write at twice the configured write price.
+				// GPT names list only the 30m write; the engine prices any 12h write at twice that price.
 				openai, err := model.PreviewModelPricingConversion("gpt-5.6-terra", model.PricingValues{"ModelRatio": 5.0, "CompletionRatio": 5.0, "CacheRatio": 0.1, "CreateCacheRatio": 1.25})
 				require.NoError(t, err)
 				assert.Equal(t, model.CacheWriteOpenAITTL, openai.CacheWriteMode)
-				assert.Equal(t, `tier("base", p * 10 + c * 50 + cr * 1 + cc * 12.5 + cc12h * 25)`, openai.Expression)
+				assert.Equal(t, `tier("base", p * 10 + c * 50 + cr * 1 + cc * 12.5)`, openai.Expression)
 				// The billing name remains authoritative for cache terms.
 				require.NoError(t, (&model.Channel{Name: "Cache alias", Type: 1, Models: "opaque-cache-alias", ModelMapping: common.GetPointer(`{"opaque-cache-alias":"claude-sonnet-4-6"}`)}).Insert())
 				alias, err := model.PreviewModelPricingConversion("opaque-cache-alias", model.PricingValues{"ModelRatio": 2.0})

@@ -267,7 +267,7 @@ it.each([
     name: 'custom-gpt',
     ratio: 1.5,
     mode: 'openai_ttl',
-    expression: 'tier("base", p * 2 + c * 4 + cr * 1 + cc * 3 + cc12h * 6)',
+    expression: 'tier("base", p * 2 + c * 4 + cr * 1 + cc * 3)',
   },
 ])(
   'keeps configured cache prices visible on both sides for $name',
@@ -318,15 +318,9 @@ it.each([
           within(panel).queryByText('Cache create (1h) price')
         ).not.toBeInTheDocument()
       }
-      if (fixture.mode === 'openai_ttl') {
-        expect(
-          within(panel).getByText('Cache create (12h) price').nextElementSibling
-        ).toHaveTextContent('$6 / 1M token')
-      } else {
-        expect(
-          within(panel).queryByText('Cache create (12h) price')
-        ).not.toBeInTheDocument()
-      }
+      expect(
+        within(panel).queryByText('Cache create (12h) price')
+      ).not.toBeInTheDocument()
     }
     await userEvent
       .setup()

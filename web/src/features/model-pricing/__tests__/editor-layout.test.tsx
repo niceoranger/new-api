@@ -154,16 +154,9 @@ it.each(['none', 'standard', 'claude_ttl', 'openai_ttl'] as const)(
             within(panel).queryByText('Cache create (1h) price')
           ).not.toBeInTheDocument()
         }
-        if (mode === 'openai_ttl') {
-          expect(
-            within(panel).getByText('Cache create (12h) price')
-              .nextElementSibling
-          ).toHaveTextContent('$10')
-        } else {
-          expect(
-            within(panel).queryByText('Cache create (12h) price')
-          ).not.toBeInTheDocument()
-        }
+        expect(
+          within(panel).queryByText('Cache create (12h) price')
+        ).not.toBeInTheDocument()
       }
     }
     expect(
