@@ -114,6 +114,9 @@ export type TaskPluginOption = {
   refresh?: boolean
   /** The plugin can import pasted credentials in batches. */
   import?: boolean
+  /** The gateway signs in to the plugin's accounts itself, with an email and
+   * a password, so no browser is needed. */
+  account_login?: boolean
   /** The plugin processes requests; a plugin with only this part has no channel. */
   transform?: boolean
   /** A failure of the plugin is skipped instead of refusing the request. */
@@ -499,18 +502,23 @@ export async function resetCodexUsage(
 /**
  * keyIndex null adds a credential; an index logs in again on that line. `add`
  * keeps the account of a single-key channel and adds the new one next to it.
+ * `server` signs in from the gateway instead of walking the plugin's login.
  */
 export async function startPluginLogin(
   channelId: number,
   keyIndex: number | null,
-  add = false
+  add = false,
+  server = false
 ): Promise<{ flow: string; step: PluginLoginStep }> {
   const res = await api.post<{
     success: boolean
     data: { flow: string; step: PluginLoginStep }
   }>(
     `/api/channel/${channelId}/plugin_login`,
-    add ? { add: true } : { key_index: keyIndex },
+    {
+      ...(add ? { add: true } : { key_index: keyIndex }),
+      ...(server ? { server: true } : {}),
+    },
     channelActionConfig()
   )
   return requireServerSuccess(res.data).data

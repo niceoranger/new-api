@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -175,37 +176,22 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 	}
 }
 
-func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.BillingSnapshot, error) {
+// PrepareTieredBillingForSelectedGroup runs after channel selection. Context
+// holds the new route even when ChannelMeta still refers to the prior attempt.
+func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
 	if relayInfo == nil {
-		return nil, nil
+		return nil
 	}
 	snap := relayInfo.TieredBillingSnapshot
 	if snap == nil || snap.BillingMode != "tiered_expr" {
-		return nil, nil
+		return nil
 	}
-
-	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
-	if snap.GroupRatio == groupRatio {
-		return snap, nil
+	channelID := relayInfo.GetChannelID()
+	if c != nil {
+		channelID = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 	}
-
-	estimatedQuotaAfterGroup := snap.EstimatedQuotaBeforeGroup * groupRatio
-	estimatedQuota, err := billingexpr.QuotaRoundStrict(estimatedQuotaAfterGroup)
-	if err != nil {
-		return nil, err
-	}
-	snap.GroupRatio = groupRatio
-	snap.EstimatedQuotaAfterGroup = estimatedQuota
-	return snap, nil
-}
-
-// PrepareTieredBillingForSelectedGroup refreshes routing-dependent billing
-// state before an upstream attempt. An existing session reserves any higher
-// estimate before sending. If the initial group was free and skipped
-// pre-consume, switching to a paid group creates the session at that point.
-func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
-	snap, err := refreshTieredBillingGroup(relayInfo)
-	if err != nil {
+	previousQuota := snap.EstimatedQuotaAfterGroup
+	if err := snap.SelectRoute(relayInfo.PriceData.GroupRatioInfo.GroupRatio, channelID); err != nil {
 		return types.NewErrorWithStatusCode(
 			err,
 			types.ErrorCodeModelPriceError,
@@ -213,9 +199,7 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 			types.ErrOptionWithSkipRetry(),
 		)
 	}
-	if snap == nil {
-		return nil
-	}
+	relayInfo.PriceData.QuotaToPreConsume = snap.EstimatedQuotaAfterGroup
 	if snap.GroupRatio == 0 {
 		// Paid-to-free keeps FreeModel as-is: FreeModel means "pre-consume was
 		// skipped", which is not true once a session exists, and settlement
@@ -230,7 +214,15 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 	if relayInfo.Billing == nil {
 		return PreConsumeBilling(c, snap.EstimatedQuotaAfterGroup, relayInfo)
 	}
-	if err := relayInfo.Billing.Reserve(snap.EstimatedQuotaAfterGroup); err != nil {
+	reserve := relayInfo.Billing.Reserve
+	if len(snap.ChannelRatios) > 0 && snap.EstimatedQuotaAfterGroup > previousQuota {
+		// A more expensive fallback must be affordable before we send it.
+		reserve = relayInfo.Billing.ReserveBeforeSubmit
+	}
+	if err := reserve(snap.EstimatedQuotaAfterGroup); err != nil {
+		if apiErr, ok := err.(*types.NewAPIError); ok {
+			return apiErr
+		}
 		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 	}
 	relayInfo.FinalPreConsumedQuota = relayInfo.Billing.GetPreConsumedQuota()

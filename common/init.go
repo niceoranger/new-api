@@ -47,6 +47,9 @@ func InitEnv() {
 
 	DefaultLanguage = os.Getenv("DEFAULT_LANGUAGE")
 	SetLogLanguage(DefaultLanguage)
+	if err := InitResponsesFailoverRoutes(); err != nil {
+		log.Fatal(LogText("Invalid configuration: %s", err))
+	}
 	if err := InitPublicAPIBaseURL(); err != nil {
 		log.Fatal(LogText("Invalid configuration: %s", err))
 	}

@@ -58,10 +58,8 @@ type TraceResult struct {
 	Cost         float64            `json:"cost"`
 }
 
-// BillingSnapshot captures billing state at pre-consume time. Expression and
-// request fields stay frozen; group-dependent fields are refreshed before an
-// auto-group retry and settlement. It is fully serializable and contains no
-// compiled program pointers.
+// BillingSnapshot freezes the price and request at pre-consume time. Only the
+// selected route's multiplier is persisted; retry choices stay in memory.
 type BillingSnapshot struct {
 	EstimatedImageCount       *int           `json:"estimated_image_count,omitempty"`
 	BillingMode               string         `json:"billing_mode"`
@@ -69,6 +67,7 @@ type BillingSnapshot struct {
 	ExprString                string         `json:"expr_string"`
 	ExprHash                  string         `json:"expr_hash"`
 	GroupRatio                float64        `json:"group_ratio"`
+	ChannelRatio              float64        `json:"channel_ratio,omitempty"` // Zero means no discount on this attempt.
 	EstimatedPromptTokens     int            `json:"estimated_prompt_tokens"`
 	EstimatedCompletionTokens int            `json:"estimated_completion_tokens"`
 	PreConsumeMultiplier      float64        `json:"pre_consume_multiplier,omitempty"` // Reservation only; zero in older snapshots means 1.
@@ -81,6 +80,8 @@ type BillingSnapshot struct {
 	ExprVersion               int            `json:"expr_version"`
 	TaskUsageBilling          bool           `json:"task_usage_billing,omitempty"`
 	UsageFacts                map[string]any `json:"usage_facts,omitempty"`
+
+	ChannelRatios map[int]float64 `json:"-"`
 }
 
 // TieredResult holds everything needed after running tiered settlement.

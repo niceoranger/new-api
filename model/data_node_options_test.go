@@ -23,6 +23,8 @@ func TestDataNodeOptionsSnapshotAndApply(t *testing.T) {
 	})
 	InitOptionMap()
 	previousModelRatio := ratio_setting.ModelRatio2JSONString()
+	previousDiscounts := ratio_setting.ChannelModelRatioJSON()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.LoadChannelModelRatios(previousDiscounts)) })
 	previousGroupRatio := ratio_setting.GroupRatio2JSONString()
 	previousGroupGroupRatio := ratio_setting.GroupGroupRatio2JSONString()
 	previousGroupSpecial := common.OptionMap["group_ratio_setting.group_special_usable_group"]
@@ -55,6 +57,7 @@ func TestDataNodeOptionsSnapshotAndApply(t *testing.T) {
 	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"vip": {"data-node": 0.75}}`))
 	require.NoError(t, updateOptionMap("group_ratio_setting.group_special_usable_group", `{"vip": {"data-node": "special"}}`))
 	require.NoError(t, updateOptionMap(operation_setting.ToolPriceOptionKey, `{"data-node-search":12.5,"data-node-audio":4.5}`))
+	require.NoError(t, updateOptionMap(ratio_setting.ChannelModelRatioOption, `{"data-node-test":{"5":0.15}}`))
 	require.NoError(t, updateOptionMap("billing_setting.billing_mode", `{"data-node-test": "tiered_expr", "u-only": "tiered_expr"}`))
 	require.NoError(t, updateOptionMap("billing_setting.billing_expr", `{"data-node-test":"len <= 32 ? tier(\"short\", p * 1 + c * 2 + cr * 0.5 + img * 4 + ai * 3 + ao * 6) : tier(\"long\", p * 2 + c * 8)","u-only":"tier(\"base\", u(\"seconds\") * 1)"}`))
 	// Stale raw strings and sensitive settings must not leak into the export.
@@ -76,6 +79,7 @@ func TestDataNodeOptionsSnapshotAndApply(t *testing.T) {
 	require.NoError(t, common.UnmarshalJsonStr(options["GroupRatio"], &groupRatio))
 	assert.Equal(t, map[string]float64{"default": 1, "data-node": 2}, groupRatio)
 	assert.Equal(t, `{"vip":{"data-node":0.75}}`, options["GroupGroupRatio"])
+	assert.JSONEq(t, `{"data-node-test":{"5":0.15}}`, options[ratio_setting.ChannelModelRatioOption])
 	var modes, expressions map[string]string
 	require.NoError(t, common.UnmarshalJsonStr(options["billing_setting.billing_mode"], &modes))
 	require.NoError(t, common.UnmarshalJsonStr(options["billing_setting.billing_expr"], &expressions))
@@ -106,12 +110,13 @@ func TestDataNodeOptionsSnapshotAndApply(t *testing.T) {
 	assert.NotEqual(t, "1", common.OptionMap["QuotaPerUnit"])
 	before := maps.Clone(common.OptionMap)
 	for key, value := range map[string]string{
-		"SMTPServer":                   "external.example",
-		"QuotaPerUnit":                 "not-a-number",
-		"ModelRatio":                   `{"model": -1}`,
-		"GroupRatio":                   `{"g": "bad"}`,
-		"billing_setting.billing_expr": `{"model": "tier(\"base\", u(\"seconds\") * 1)"}`,
-		"RetryTimes":                   "-1",
+		"SMTPServer":                          "external.example",
+		"QuotaPerUnit":                        "not-a-number",
+		"ModelRatio":                          `{"model": -1}`,
+		"GroupRatio":                          `{"g": "bad"}`,
+		ratio_setting.ChannelModelRatioOption: `{"data-node-test":{"5":0}}`,
+		"billing_setting.billing_expr":        `{"model": "tier(\"base\", u(\"seconds\") * 1)"}`,
+		"RetryTimes":                          "-1",
 	} {
 		options = DataNodeOptions()
 		options[key] = value
@@ -132,6 +137,7 @@ func TestDataNodeOptionsSnapshotAndApply(t *testing.T) {
 	options["group_ratio_setting.group_special_usable_group"] = `{}`
 	options["billing_setting.billing_mode"] = `{}`
 	options["billing_setting.billing_expr"] = `{}`
+	options[ratio_setting.ChannelModelRatioOption] = `{}`
 	options["tool_price_setting.prices"] = `{}`
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap = nil
@@ -142,6 +148,7 @@ func TestDataNodeOptionsSnapshotAndApply(t *testing.T) {
 	assert.False(t, exists)
 	_, found := ratio_setting.GetGroupGroupRatio("vip", "data-node")
 	assert.False(t, found)
+	assert.Empty(t, ratio_setting.ChannelRatiosForModel("data-node-test"))
 	assert.Equal(t, billing_setting.BillingModeRatio, billing_setting.GetBillingMode("data-node-test"))
 	assert.Equal(t, float64(0), operation_setting.GetToolPrice("data-node-search"))
 }

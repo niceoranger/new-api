@@ -33,6 +33,13 @@ var (
 	pluginAccountLoginProxyCounter atomic.Uint64
 )
 
+// SupportsAccountLogin reports whether the gateway signs in to the accounts
+// of the plugin itself, with an email and a password: the batch import does
+// for an account line, and a pool line can log in again without a browser.
+func SupportsAccountLogin(pluginKey string) bool {
+	return pluginKey == "codex"
+}
+
 // PluginImportItem is one imported credential entry in the result. Error is a
 // safe message for the administrator; it never contains credential data.
 type PluginImportItem struct {
@@ -58,6 +65,9 @@ type pluginImportOutcome struct {
 	result jsplugin.CredentialResult
 	label  string
 	err    string
+	// login is the account an account line was signed in with; it is stored
+	// with the credential.
+	login *jsplugin.AccountLogin
 }
 
 // ImportPluginCredentials splits content into credential entries, asks the
@@ -100,13 +110,10 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 				return
 			}
 			loginLabel := ""
+			var login *jsplugin.AccountLogin
 			if isAccountLogin {
 				loginLabel = credential.Email
-				loginResult, loginErr := loginPluginAccount(ctx, credential, accountlogin.Options{
-					ProxyURL: nextPluginAccountLoginProxy(proxy),
-					Headed:   pluginAccountLoginHeaded(),
-					Timeout:  pluginAccountLoginTimeout,
-				})
+				loginResult, loginErr := loginPluginAccount(ctx, credential, pluginAccountLoginOptions(channel))
 				if loginErr != nil {
 					outcomes[index] = pluginImportOutcome{label: loginLabel, err: pluginAccountLoginErrorMessage(loginErr)}
 					return
@@ -116,6 +123,8 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 					outcomes[index] = pluginImportOutcome{label: loginLabel, err: credentialErr.Error()}
 					return
 				}
+				// The account stays with the credential, to sign in again from the gateway.
+				login = &jsplugin.AccountLogin{Email: credential.Email, Password: credential.Password, TOTPSecret: credential.TOTPSecret}
 			}
 			callCtx, cancel := context.WithTimeout(ctx, pluginCredentialHookTimeout)
 			defer cancel()
@@ -125,7 +134,7 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 				outcomes[index] = pluginImportOutcome{label: loginLabel, err: pluginImportErrorMessage(importErr)}
 				return
 			}
-			outcomes[index] = pluginImportOutcome{result: result, label: loginLabel}
+			outcomes[index] = pluginImportOutcome{result: result, label: loginLabel, login: login}
 		}(index, entry)
 	}
 	wg.Wait()
@@ -137,6 +146,7 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 		Total:       len(entries),
 		Items:       make([]PluginImportItem, 0, len(entries)),
 	}
+	var stored []int
 	for index := range outcomes {
 		outcome := outcomes[index]
 		item := PluginImportItem{Index: index + 1, Label: outcome.label}
@@ -146,7 +156,7 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 			result.Items = append(result.Items, item)
 			continue
 		}
-		view, storeErr := StorePluginLoginCredential(channelID, plugin.Meta.Key, nil, true, outcome.result)
+		view, storeErr := StorePluginLoginCredential(channelID, plugin.Meta.Key, nil, true, outcome.result, outcome.login)
 		if storeErr != nil {
 			if outcome.result.AccountID == "" || !pluginAccountLoggedIn(plugin.Meta.Key, outcome.result.AccountID) {
 				revokePluginCredentialData(plugin.Meta.Key, baseURL, proxy, channelID, config, []json.RawMessage{outcome.result.Credential})
@@ -160,6 +170,17 @@ func ImportPluginCredentials(ctx context.Context, channelID int, content string)
 		item.AccountID = view.AccountID
 		result.Created++
 		result.Items = append(result.Items, item)
+		stored = append(stored, view.Index)
+	}
+	// A stored account has its quota before the response returns; the timer
+	// covers what the budget leaves.
+	checkCtx, cancel := context.WithTimeout(context.Background(), pluginImportCheckBudget)
+	defer cancel()
+	for _, index := range stored {
+		if checkCtx.Err() != nil {
+			break
+		}
+		scheduledPlugins.checkNow(checkCtx, channelID, index)
 	}
 	return result, nil
 }
@@ -218,11 +239,43 @@ func pluginAccountLoginProxyPool() []string {
 	return pool
 }
 
+// pluginAccountLoginOptions is how the gateway signs in to an account of the
+// channel.
+func pluginAccountLoginOptions(channel *model.Channel) accountlogin.Options {
+	return accountlogin.Options{
+		ProxyURL: nextPluginAccountLoginProxy(channel.GetSetting().Proxy),
+		Headed:   pluginAccountLoginHeaded(),
+		Timeout:  pluginAccountLoginTimeout,
+	}
+}
+
+// signInPluginAccount signs in to an account from the gateway, as the batch
+// import does for an account line, and has the plugin turn the sign-in's
+// credential into its own, for a login on a line instead of an import.
+func signInPluginAccount(ctx context.Context, channel *model.Channel, plugin *jsplugin.LoadedPlugin, credential accountlogin.Credential) (jsplugin.CredentialResult, error) {
+	loginResult, err := loginPluginAccount(ctx, credential, pluginAccountLoginOptions(channel))
+	if err != nil {
+		return jsplugin.CredentialResult{}, err
+	}
+	entry, err := pluginAccountLoginEntry(loginResult)
+	if err != nil {
+		return jsplugin.CredentialResult{}, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, pluginCredentialHookTimeout)
+	defer cancel()
+	hookCtx := PluginCredentialHookContext(callCtx, plugin, channel.GetBaseURL(), channel.GetSetting().Proxy)
+	result, err := plugin.CallImportCredential(hookCtx, channel.GetBaseURL(), plugin.ChannelConfigFor(channel.GetOtherSettings().PluginConfig), entry)
+	if err != nil {
+		return jsplugin.CredentialResult{}, errors.New(pluginImportErrorMessage(err))
+	}
+	return result, nil
+}
+
 // pluginImportAccountCredential recognizes an account-password-2FA line for
-// the Codex plugin. Other strings stay raw plugin credentials, such as tokens
-// or auth.json values.
+// a plugin the gateway signs in itself. Other strings stay raw plugin
+// credentials, such as tokens or auth.json values.
 func pluginImportAccountCredential(pluginKey string, entry any) (accountlogin.Credential, bool, error) {
-	if pluginKey != "codex" {
+	if !SupportsAccountLogin(pluginKey) {
 		return accountlogin.Credential{}, false, nil
 	}
 	text, credentialObject := pluginImportAccountText(entry)
@@ -271,15 +324,27 @@ func pluginAccountLoginEntry(result *accountlogin.CodexLoginResult) (any, error)
 	return entry, nil
 }
 
-func pluginAccountLoginErrorMessage(err error) string {
+// pluginAccountLoginFailure is why a sign-in stopped, for the administrator:
+// the message, which carries no credential, or that it timed out.
+func pluginAccountLoginFailure(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return "Sign-in timed out"
+		return "timed out"
 	}
-	message := strings.TrimSpace(err.Error())
-	if message == "" {
+	if message := strings.TrimSpace(err.Error()); message != "" {
+		return message
+	}
+	return "failed"
+}
+
+func pluginAccountLoginErrorMessage(err error) string {
+	failure := pluginAccountLoginFailure(err)
+	switch failure {
+	case "timed out":
+		return "Sign-in timed out"
+	case "failed":
 		return "Sign-in failed"
 	}
-	return truncateText("Sign-in failed: "+message, 512)
+	return truncateText("Sign-in failed: "+failure, 512)
 }
 
 func pluginImportErrorMessage(err error) string {

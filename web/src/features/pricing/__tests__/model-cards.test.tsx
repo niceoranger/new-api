@@ -39,6 +39,7 @@ import { CachedPriceCell } from '../components/cached-price-cell'
 import { ModelCard } from '../components/model-card'
 import { ModelCardGrid } from '../components/model-card-grid'
 import { ModelDetailsApi } from '../components/model-details-api'
+import { PricingTable } from '../components/pricing-table'
 import type { PricingModel } from '../types'
 
 function pricingModel(overrides: Partial<PricingModel> = {}): PricingModel {
@@ -151,6 +152,31 @@ describe('model cards', () => {
     rerender(<ModelCard model={model} onClick={vi.fn()} tokenUnit='M' />)
     expect(screen.getByText('$0.01')).toBeVisible()
     expect(screen.queryByText('/ 1M')).not.toBeInTheDocument()
+  })
+  it('shows a CNY-priced model in CNY while other models keep the console currency', () => {
+    const model = pricingModel({
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("peak", p * 2 + c * 8)',
+      enable_groups: ['default'],
+      group_ratio: { default: 1 },
+    })
+    const { rerender } = render(
+      <ModelCard model={model} onClick={vi.fn()} tokenUnit='M' />
+    )
+    expect(screen.getByText('$2')).toBeVisible()
+    expect(screen.getByText('$8')).toBeVisible()
+
+    rerender(
+      <ModelCard
+        model={{ ...model, price_currency: 'CNY' }}
+        onClick={vi.fn()}
+        tokenUnit='M'
+      />
+    )
+    expect(screen.getByText('¥2')).toBeVisible()
+    expect(screen.getByText('¥8')).toBeVisible()
+    expect(screen.queryByText('$2')).not.toBeInTheDocument()
+    expect(screen.queryByText('$8')).not.toBeInTheDocument()
   })
   it('updates the current time tier at a minute boundary and after returning to the page', () => {
     vi.useFakeTimers()
@@ -488,6 +514,62 @@ describe('model cards', () => {
       />
     )
     expect(screen.getAllByText('Cache Read')).toHaveLength(1)
+  })
+
+  it('compares whole group offers and restores the undiscounted card when switching groups', () => {
+    const model = pricingModel({
+      billing_mode: 'tiered_expr',
+      billing_expr:
+        'len <= 200000 ? tier("short", p * 4 + c * 16 + cr * 0.4) : tier("long", p * 8 + c * 32 + cr * 0.8)',
+      channel_ratios: { premium: [0.15, 1] },
+    })
+    const props = { model, onClick: vi.fn(), tokenUnit: 'M' as const }
+    const { rerender } = render(<ModelCard {...props} selectedGroup='all' />)
+    // premium (3 × 0.15) beats default (1 × 1); neither price uses 1 × 0.15.
+    expect(screen.getByText('Minimum $1.8')).toBeVisible()
+    expect(screen.getByText('Minimum $7.2')).toBeVisible()
+    expect(screen.getByText('Minimum $0.18')).toBeVisible()
+    expect(
+      screen.getAllByTitle('Original price').map((el) => el.textContent)
+    ).toEqual(['$12', '$48', '$1.2'])
+    rerender(<ModelCard {...props} selectedGroup='default' />)
+    expect(screen.getByText('$4')).toBeVisible()
+    expect(screen.queryByText(/Minimum/)).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Original price')).not.toBeInTheDocument()
+    rerender(<ModelCard {...props} selectedGroup='premium' />)
+    expect(screen.getByText('Minimum $1.8')).toBeVisible()
+    expect(screen.getByText('$12')).toHaveClass('line-through')
+  })
+
+  it('applies a single channel discount once to table and cache prices with recharge and unit conversion', () => {
+    const models = [
+      pricingModel({
+        billing_mode: 'tiered_expr',
+        billing_expr: 'tier("base", p * 4 + c * 16 + cr * 0.4 + img_cr * 0)',
+        channel_ratios: { default: [0.15] },
+      }),
+    ]
+    const props = {
+      models,
+      showRechargePrice: true,
+      priceRate: 3,
+      usdExchangeRate: 6,
+    }
+    const { rerender } = render(
+      <PricingTable {...props} tokenUnit='K' selectedGroup='default' />
+    )
+    expect(screen.getByText('0.0003')).toBeVisible()
+    expect(screen.getByText('0.0012')).toBeVisible()
+    expect(screen.getByText('$0.00003')).toBeVisible()
+    expect(screen.getByText('$0')).toBeVisible()
+    expect(
+      screen.getAllByTitle('Original price').map((el) => el.textContent)
+    ).toEqual(['0.002', '0.008', '$0.0002'])
+    expect(screen.queryByText(/Minimum/)).not.toBeInTheDocument()
+    rerender(<PricingTable {...props} tokenUnit='M' selectedGroup='premium' />)
+    expect(screen.getByText('6')).toBeVisible()
+    expect(screen.getByText('$0.6')).toBeVisible()
+    expect(screen.queryByTitle('Original price')).not.toBeInTheDocument()
   })
 
   it('shows the cache read price of an expression model that prices nothing else', () => {

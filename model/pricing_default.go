@@ -157,3 +157,58 @@ func getDefaultVendorIcon(vendorName string) string {
 	}
 	return ""
 }
+
+// A model's price currency is the one its list price is written with. The site
+// bills ¥1 the same as $1, so a CNY price charges the same number of units as
+// a USD one and the currency only decides the symbol a price is shown with.
+const (
+	PricingCurrencyUSD = "USD"
+	PricingCurrencyCNY = "CNY"
+)
+
+// cnyPricedModelPrefixes are the model lines of Chinese vendors, which
+// publish their list prices in CNY.
+var cnyPricedModelPrefixes = []string{
+	"deepseek",                           // DeepSeek
+	"qwen", "qwq", "qvq", "wan2", "wan-", // Alibaba: Qwen, Wan
+	"glm", "chatglm", "cogview", "cogvideox", // Zhipu
+	"kimi", "moonshot", // Moonshot
+	"minimax", "abab", "hailuo", // MiniMax
+	"doubao", "seedream", "seedance", "jimeng", // ByteDance, Jimeng
+	"ernie",         // Baidu
+	"hunyuan",       // Tencent
+	"spark",         // iFlytek: SparkDesk
+	"yi-", "lingyi", // 01.AI
+	"step-", "stepfun", // StepFun
+	"baichuan",               // Baichuan
+	"sensechat", "sensenova", // SenseTime
+	"kling",   // Kuaishou
+	"vidu",    // Shengshu
+	"longcat", // Meituan
+	"mimo-",   // Xiaomi
+	"360gpt",  // 360
+}
+
+// cnyPricedModelNames are Baidu Qianfan models whose names carry no vendor.
+var cnyPricedModelNames = []string{
+	"bloomz-7b", "embedding-v1", "bge-large-zh", "bge-large-en", "tao-8k",
+}
+
+// ModelPricingCurrency reports the currency a model's list price is written
+// in. A name with a vendor path (deepseek-ai/…, Qwen/…) is listed in USD
+// whatever the vendor, and so is a model of any other vendor.
+func ModelPricingCurrency(modelName string) string {
+	name := strings.ToLower(modelName)
+	if strings.Contains(name, "/") {
+		return PricingCurrencyUSD
+	}
+	if slices.Contains(cnyPricedModelNames, name) {
+		return PricingCurrencyCNY
+	}
+	for _, prefix := range cnyPricedModelPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return PricingCurrencyCNY
+		}
+	}
+	return PricingCurrencyUSD
+}

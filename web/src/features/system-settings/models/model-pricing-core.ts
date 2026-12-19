@@ -269,7 +269,9 @@ export function buildPreviewRows(
   t: (key: string) => string,
   currency: PricingCurrency = USD_PRICING_CURRENCY,
   cacheWriteMode?: CacheWriteMode,
-  billingDetails?: LegacyBillingDetails
+  billingDetails?: LegacyBillingDetails,
+  // The currency the raw expression is written in: the model's own.
+  expressionCurrency: PricingCurrency = USD_PRICING_CURRENCY
 ): PreviewRow[] {
   if (mode === 'tiered_expr') {
     const effectiveExpr = combineBillingExpr(billingExpr, requestRuleExpr)
@@ -277,7 +279,7 @@ export function buildPreviewRows(
       { key: 'mode', label: t('Pricing'), value: t('Expression') },
       {
         key: 'expr',
-        label: `${t('Expression')} (USD)`,
+        label: `${t('Expression')} (${expressionCurrency.label})`,
         value: effectiveExpr || t('Empty'),
         multiline: true,
       },

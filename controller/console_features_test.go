@@ -2,8 +2,10 @@ package controller
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -385,6 +387,84 @@ func TestConsoleFeaturesSupportTickets(t *testing.T) {
 	assert.Equal(t, "Ticket not found", missingResp["message_key"])
 }
 
+func TestUserRequestSummaryDatabaseMatrix(t *testing.T) {
+	previousMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+	previousDays := operation_setting.GetLogSetting().MaxRangeDays
+	operation_setting.GetLogSetting().MaxRangeDays = 2
+	t.Cleanup(func() { operation_setting.GetLogSetting().MaxRangeDays = previousDays })
+	for _, tc := range []struct {
+		kind, env string
+		typ       common.DatabaseType
+	}{
+		{"sqlite", "", common.DatabaseTypeSQLite},
+		{"mysql", "AUDIT_MYSQL_DSN", common.DatabaseTypeMySQL},
+		{"postgres", "AUDIT_POSTGRES_DSN", common.DatabaseTypePostgreSQL},
+		{"clickhouse", "AUDIT_CLICKHOUSE_DSN", common.DatabaseTypeClickHouse},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			dsn := os.Getenv(tc.env)
+			if tc.env != "" && dsn == "" {
+				t.Skip(tc.env + " is not configured")
+			}
+			mainDB, _ := newAuditTestDatabase(t, "sqlite", "")
+			logDB, isolatedDSN := newAuditTestDatabase(t, tc.kind, dsn)
+			useLogExportDatabases(t, mainDB, logDB, common.DatabaseTypeSQLite, tc.typ)
+			if tc.typ == common.DatabaseTypeClickHouse {
+				t.Setenv("LOG_SQL_DSN", isolatedDSN)
+				require.NoError(t, model.InitLogDB())
+			} else {
+				require.NoError(t, logDB.AutoMigrate(&model.Log{}))
+			}
+			versionSQL := "SELECT version()"
+			if tc.kind == "sqlite" {
+				versionSQL = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, model.LOG_DB.Raw(versionSQL).Scan(&version).Error)
+			t.Logf("log database: %s %s", tc.kind, version)
+
+			end := time.Now().Unix()
+			start := end - 3600
+			periodStart := start - 7200
+			periodEnd := periodStart + 60
+			for _, log := range []model.Log{
+				{UserId: 1, Username: "alice", CreatedAt: periodStart, Type: model.LogTypeConsume, PromptTokens: 80, CompletionTokens: 12, Quota: 60, UseTime: 3, Other: `{"cache_tokens":30,"cache_write_tokens":10,"cache_creation_tokens_12h":6,"standard_quota":120}`},
+				{UserId: 1, Username: "alice", CreatedAt: periodEnd, Type: model.LogTypeConsume, PromptTokens: 20, CompletionTokens: 8, Quota: 30, Other: `{"usage_semantic":"anthropic","cache_tokens":60,"cache_write_tokens":20,"standard_quota":80}`},
+				{UserId: 1, Username: "alice", CreatedAt: periodEnd, Type: model.LogTypeConsume, PromptTokens: 10, Quota: 10, UseTime: 1, Other: `{"cache_tokens":9,"cache_write_tokens":7,"standard_quota":10}`},
+				{UserId: 1, Username: "alice", CreatedAt: periodEnd, Type: model.LogTypeConsume, TokenName: "Model test", UseTime: 100, Quota: 300},
+				{UserId: 1, Username: "alice", CreatedAt: periodEnd, Type: model.LogTypeError, UseTime: 80, Quota: 100},
+				{UserId: 2, Username: "bob", CreatedAt: periodEnd, Type: model.LogTypeConsume, Quota: 25},
+			} {
+				require.NoError(t, model.LOG_DB.Create(&log).Error)
+			}
+			period := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", periodStart, periodEnd)
+			self := callLogHandler(t, GetUserModelUsageSummary, 1, common.RoleAdminUser, period+"&username=bob&user_id=2")[0]
+			require.Equal(t, true, self["success"])
+			assert.Equal(t, map[string]any{
+				"count": 3.0, "input_tokens": 60.0, "output_tokens": 20.0, "cache_tokens": 130.0,
+				"cache_read_tokens": 99.0, "cache_write_tokens": 37.0, "quota": 100.0,
+				"standard_quota": 210.0, "average_use_time": 4.0 / 3,
+			}, self["data"])
+			filtered := callLogHandler(t, GetAllModelUsageSummary, 3, common.RoleAdminUser, period+"&username=alice")[0]
+			assert.Equal(t, self, filtered)
+			all := callLogHandler(t, GetAllModelUsageSummary, 3, common.RoleAdminUser, period)[0]
+			totals := all["data"].(map[string]any)
+			assert.Equal(t, 4.0, totals["count"])
+			assert.Equal(t, 125.0, totals["quota"])
+			assert.Nil(t, totals["standard_quota"], "old logs have no verified standard amount")
+			assert.Equal(t, 4.0/3, totals["average_use_time"], "untimed billing entries do not dilute request duration")
+			missing := callLogHandler(t, GetUserModelUsageSummary, 3, common.RoleCommonUser, period)[0]["data"].(map[string]any)
+			assert.Zero(t, missing["count"])
+			assert.Nil(t, missing["average_use_time"])
+			assert.Nil(t, missing["standard_quota"])
+			tooLong := callLogHandler(t, GetUserModelUsageSummary, 1, common.RoleCommonUser, "start_timestamp=1&end_timestamp=9999999999")[0]
+			assert.Equal(t, false, tooLong["success"])
+		})
+	}
+}
+
 func TestConsoleFeaturesChannelAndModelHealth(t *testing.T) {
 	user, _, admin, cleanup := setupConsoleFeaturesTestEnv(t)
 	defer cleanup()
@@ -417,18 +497,28 @@ func TestConsoleFeaturesChannelAndModelHealth(t *testing.T) {
 	require.NoError(t, common.Unmarshal(wChan.Body.Bytes(), &chanResp))
 	require.True(t, chanResp.Success)
 	require.Len(t, chanResp.Data, 2)
+	assert.Equal(t, chEnabled.Name, chanResp.Data[0].Name)
+	assert.Equal(t, chDisabled.Name, chanResp.Data[1].Name)
 	assert.Equal(t, common.ChannelStatusEnabled, chanResp.Data[0].Status)
+	assert.Equal(t, 1, chanResp.Data[0].ModelCount)
+	assert.Equal(t, float64(3000), chanResp.Data[0].AvgLatencyMs)
 	require.NotNil(t, chanResp.Data[0].SuccessRate)
 	assert.Equal(t, float64(100), *chanResp.Data[0].SuccessRate)
 	assert.Zero(t, chanResp.Data[0].Requests, "non-admin callers must not receive raw site-wide request counts")
 	assert.Zero(t, chanResp.Data[0].Successes)
+	require.NotEmpty(t, chanResp.Data[0].Series)
+	for _, bucket := range chanResp.Data[0].Series {
+		assert.Zero(t, bucket.Requests, "non-admin bucket series must redact request counts")
+		assert.Zero(t, bucket.Successes, "non-admin bucket series must redact success counts")
+	}
 	assert.Equal(t, common.ChannelStatusAutoDisabled, chanResp.Data[1].Status)
+	assert.Equal(t, 1, chanResp.Data[1].ModelCount)
 	require.NotNil(t, chanResp.Data[1].SuccessRate)
 	assert.Equal(t, float64(0), *chanResp.Data[1].SuccessRate)
 	assert.Zero(t, chanResp.Data[1].Requests)
 	assert.Zero(t, chanResp.Data[1].Successes)
 
-	// Admin callers still receive raw volume counts alongside success_rate.
+	// Admin callers hitting the same cached window still receive raw volume counts alongside series buckets.
 	wAdminChan := doJSONRequest(t, GetChannelStatus, http.MethodGet, "/api/channels/status", admin, nil, nil)
 	var adminChanResp struct {
 		Success bool                  `json:"success"`
@@ -439,8 +529,42 @@ func TestConsoleFeaturesChannelAndModelHealth(t *testing.T) {
 	require.Len(t, adminChanResp.Data, 2)
 	assert.Equal(t, int64(2), adminChanResp.Data[0].Requests)
 	assert.Equal(t, int64(2), adminChanResp.Data[0].Successes)
+	var adminBucketReqs int64
+	for _, bucket := range adminChanResp.Data[0].Series {
+		adminBucketReqs += bucket.Requests
+	}
+	assert.Equal(t, int64(2), adminBucketReqs)
 	assert.Equal(t, int64(2), adminChanResp.Data[1].Requests)
 	assert.Equal(t, int64(0), adminChanResp.Data[1].Successes)
+
+	// Unsupported hours parameter is rejected.
+	wBadHours := doJSONRequest(t, GetChannelStatus, http.MethodGet, "/api/channels/status?hours=999", user, nil, nil)
+	assert.Equal(t, http.StatusBadRequest, wBadHours.Code)
+
+	// Window parameter isolates older traffic into separate cache entries.
+	require.NoError(t, model.LOG_DB.Create(&model.Log{
+		UserId: admin.Id, CreatedAt: now - 10*3600, Type: model.LogTypeError, ModelName: "gpt-4o", ChannelId: chEnabled.Id,
+	}).Error)
+	model.ResetHealthCaches()
+	wSix := doJSONRequest(t, GetChannelStatus, http.MethodGet, "/api/channels/status?hours=6", admin, nil, nil)
+	var sixResp struct {
+		Success bool                  `json:"success"`
+		Data    []model.ChannelHealth `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wSix.Body.Bytes(), &sixResp))
+	require.True(t, sixResp.Success)
+	require.Len(t, sixResp.Data, 2)
+	assert.Equal(t, int64(2), sixResp.Data[0].Requests)
+	wDay := doJSONRequest(t, GetChannelStatus, http.MethodGet, "/api/channels/status?hours=24", admin, nil, nil)
+	var dayResp struct {
+		Success bool                  `json:"success"`
+		Data    []model.ChannelHealth `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wDay.Body.Bytes(), &dayResp))
+	require.True(t, dayResp.Success)
+	require.Len(t, dayResp.Data, 2)
+	assert.Equal(t, int64(3), dayResp.Data[0].Requests)
+	assert.GreaterOrEqual(t, len(dayResp.Data[0].Series), 2)
 
 	wModel := doJSONRequest(t, GetModelStatus, http.MethodGet, "/api/channels/model-status", user, nil, nil)
 	var modelResp struct {

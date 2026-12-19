@@ -35,6 +35,14 @@ func (channel *Channel) GetBalanceDetail() *ChannelBalanceDetail {
 	return &detail
 }
 
+// SetBalanceDetail replaces the channel's stored balance query in its other
+// info; the caller saves the channel.
+func (channel *Channel) SetBalanceDetail(detail *ChannelBalanceDetail) {
+	info := channel.GetOtherInfo()
+	info[channelBalanceDetailKey] = detail
+	channel.SetOtherInfo(info)
+}
+
 // UpdateChannelBalanceDetail stores a balance query of a channel. update gets
 // the stored detail, nil before the first query, and returns the detail to
 // store, or nil to store nothing, and the new USD balance, if any. When

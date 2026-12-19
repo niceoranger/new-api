@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/base64"
+	"math"
 	"slices"
 	"strings"
 
@@ -16,6 +17,7 @@ import (
 	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 // attachQuotaSaturationToOther nests a quota saturation marker under
@@ -111,6 +113,8 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("cache_ratio", cacheRatio)
 	other.SetPublic("model_price", modelPrice)
 	other.SetPublic("user_group_ratio", userGroupRatio)
+	// The currency the model's list price is written in, for showing unit prices.
+	other.SetPublic("price_currency", model.ModelPricingCurrency(relayInfo.OriginModelName))
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
 	if relayInfo.ReasoningEffort != "" {
 		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
@@ -344,6 +348,22 @@ func GenerateMjOtherInfo(relayInfo *relaycommon.RelayInfo, priceData hosttypes.P
 	return other
 }
 
+// Record the settled request at unit group and channel rates for the dashboard.
+// Tool fees are separate from the model charge; round only their combined sum.
+func appendStandardQuota(other *model.LogOther, result *billingexpr.TieredResult, toolQuota decimal.Decimal) {
+	if result == nil {
+		return
+	}
+	base := result.ActualQuotaBeforeGroup
+	if base < 0 || math.IsNaN(base) || math.IsInf(base, 0) {
+		return
+	}
+	quota, err := common.QuotaFromDecimalStrict(decimal.NewFromFloat(base).Add(toolQuota))
+	if err == nil && quota >= 0 {
+		other.SetPublic("standard_quota", quota)
+	}
+}
+
 // InjectTieredBillingInfo overlays tiered billing fields onto an existing
 // module-specific other map. Call this after GenerateTextOtherInfo /
 // GenerateClaudeOtherInfo / etc. when the request used tiered_expr billing.
@@ -356,6 +376,9 @@ func InjectTieredBillingInfo(other *model.LogOther, relayInfo *relaycommon.Relay
 		return
 	}
 	other.SetPublic("billing_mode", "tiered_expr")
+	if snap.ChannelRatio > 0 && snap.ChannelRatio < 1 {
+		other.SetPublic("channel_ratio", snap.ChannelRatio)
+	}
 	other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
 	if result != nil {
 		if tokens := result.BillingTokens; tokens != nil && result.BillingUnit == billingexpr.BillingUnitToken {

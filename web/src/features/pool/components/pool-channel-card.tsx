@@ -71,6 +71,8 @@ type PoolChannelCardProps = {
   canOperate: boolean
   canWriteSensitive: boolean
   canImport: boolean
+  /** The gateway signs in to the plugin's accounts itself, with no browser. */
+  canAccountLogin: boolean
   onLogin: (target: PoolLoginTarget) => void
 }
 
@@ -296,6 +298,7 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
                     channelId: props.channel.id,
                     keyIndex: account.index,
                     add: false,
+                    server: props.canAccountLogin,
                   })
                 }
               >
@@ -390,6 +393,7 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
                 channelId: props.channel.id,
                 keyIndex: null,
                 add: accounts.length > 0,
+                server: props.canAccountLogin,
               })
             }
           >

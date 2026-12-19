@@ -65,6 +65,17 @@ type Credential struct {
 	AccountID  string            `json:"account_id"`
 	Label      string            `json:"label"`
 	NeedsLogin bool              `json:"needs_login"`
+	// AccountLogin is the account the host signed in with, kept to sign in
+	// again. It never reaches a plugin, a log or an administrator.
+	AccountLogin *AccountLogin `json:"account_login,omitempty"`
+}
+
+// AccountLogin is the account of a sign-in the host runs itself: the email,
+// the password, and the secret of the account's authenticator when it has one.
+type AccountLogin struct {
+	Email      string `json:"email"`
+	Password   string `json:"password"`
+	TOTPSecret string `json:"totp_secret,omitempty"`
 }
 
 // ParseCredential reads one channel key line as a plugin credential. Any
@@ -122,7 +133,8 @@ type CredentialSummary struct {
 	NeedsLogin bool   `json:"needs_login"`
 }
 
-// Summary returns the credential without its data, headers and query.
+// Summary returns the credential an administrator may see: without its data,
+// headers, query and account login.
 func (c Credential) Summary() CredentialSummary {
 	return CredentialSummary{
 		Type:       CredentialType,

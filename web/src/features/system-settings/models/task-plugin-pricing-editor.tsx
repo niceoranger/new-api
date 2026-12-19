@@ -40,6 +40,7 @@ import {
   generateTaskExprFromConfig,
 } from '@/features/pricing/lib/task-expr'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
+import type { PriceCurrency } from '@/lib/currency'
 
 import { SettingsSwitchField } from '../components/settings-form-layout'
 import { TaskUsagePricingEditor } from './task-usage-pricing-editor'
@@ -54,6 +55,8 @@ type TaskPluginPricingEditorProps = {
   // prices the tasks of a plugin relaying the model.
   perCallPrice?: boolean
   currency: PricingCurrency
+  /** Currency the model's list price is written in; missing means USD. */
+  priceCurrency?: PriceCurrency
   children: ReactNode
   ordinaryPricing?: boolean
   onConfigureOrdinaryPricing?: () => void
@@ -294,6 +297,7 @@ export function TaskPluginPricingEditor(props: TaskPluginPricingEditorProps) {
             {separate ? (
               <TaskUsagePricingEditor
                 currency={props.currency}
+                priceCurrency={props.priceCurrency}
                 billingExpr={split.billingExpr}
                 requestRuleExpr={split.requestRuleExpr}
                 usageSchema={variant.usage_schema}

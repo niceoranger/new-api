@@ -27,7 +27,12 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { TaskPluginOption } from '../../api'
+import {
+  classifyQuotaAccount,
+  countChannelQuotaAccounts,
+} from '../../lib/channel-balance'
 import { channelSchema, type ChannelBalanceDetail } from '../../types'
+import { ChannelRowActionsLayoutContext } from '../channel-row-actions-context'
 import { BalanceCell } from '../channels-columns'
 import { ChannelsProvider } from '../channels-provider'
 
@@ -58,11 +63,16 @@ function pluginChannel(
   })
 }
 
-function renderCell(channel: ReturnType<typeof pluginChannel>) {
+function renderCell(
+  channel: ReturnType<typeof pluginChannel>,
+  layout: 'table' | 'card' = 'table'
+) {
   return render(
     <QueryClientProvider client={client}>
       <ChannelsProvider>
-        <BalanceCell channel={channel} />
+        <ChannelRowActionsLayoutContext.Provider value={layout}>
+          <BalanceCell channel={channel} />
+        </ChannelRowActionsLayoutContext.Provider>
       </ChannelsProvider>
     </QueryClientProvider>
   )
@@ -185,4 +195,87 @@ test('a plugin channel whose plugin cannot query a balance shows none and offers
   expect(tooltip).not.toHaveTextContent('Click to update balance')
   await user.click(badge)
   expect(api.get).not.toHaveBeenCalledWith('/api/channel/update_balance/5')
+})
+
+test('classifies accounts by remaining quota including the weekly limit', () => {
+  expect(
+    classifyQuotaAccount({
+      windows: [{ name: '5-hour', used: 40, limit: 100 }],
+    })
+  ).toBe('sufficient')
+  expect(
+    classifyQuotaAccount({
+      windows: [{ name: '5-hour', used: 51, limit: 100 }],
+    })
+  ).toBe('tight')
+  expect(
+    classifyQuotaAccount({
+      windows: [
+        { name: '5-hour', used: 20, limit: 100 },
+        {
+          name: { en: 'Weekly window', zh: '每周窗口' },
+          used: 91,
+          limit: 100,
+        },
+      ],
+    })
+  ).toBe('tight')
+  expect(
+    classifyQuotaAccount({
+      windows: [
+        { name: '5-hour', used: 20, limit: 100 },
+        {
+          name: { en: 'Weekly window', zh: '每周窗口' },
+          used: 90,
+          limit: 100,
+        },
+      ],
+    })
+  ).toBe('sufficient')
+  expect(
+    classifyQuotaAccount({
+      windows: [{ name: '5-hour', used: 50, limit: 100 }],
+    })
+  ).toBeNull()
+  expect(classifyQuotaAccount({ unlimited: true })).toBe('sufficient')
+})
+
+test('counts tight and sufficient accounts across a multi-key channel', () => {
+  expect(
+    countChannelQuotaAccounts({
+      keys: {
+        '0': { windows: [{ name: '5-hour', used: 40, limit: 100 }] },
+        '1': { windows: [{ name: '5-hour', used: 60, limit: 100 }] },
+        '2': {
+          windows: [
+            { name: '5-hour', used: 20, limit: 100 },
+            { name: 'Weekly window', used: 95, limit: 100 },
+          ],
+        },
+        '3': { windows: [{ name: '5-hour', used: 50, limit: 100 }] },
+        '4': { windows: [], error: 'failed' },
+      },
+    })
+  ).toEqual({ tight: 2, sufficient: 1 })
+})
+
+test('card view shows tight and sufficient account counts for a plugin channel', async () => {
+  renderCell(
+    pluginChannel('with-balance', {
+      keys: {
+        '0': { windows: [{ name: '5-hour', used: 10, limit: 100 }] },
+        '1': { windows: [{ name: '5-hour', used: 70, limit: 100 }] },
+      },
+    }),
+    'card'
+  )
+
+  expect(await screen.findByText('Tight 1')).toBeInTheDocument()
+  expect(screen.getByText('Sufficient 1')).toBeInTheDocument()
+})
+
+test('card view says the quota is not synced when a plugin channel has no quota data', async () => {
+  renderCell(pluginChannel('with-balance'), 'card')
+
+  expect(await screen.findByText('Not synced')).toBeInTheDocument()
 })

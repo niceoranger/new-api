@@ -33,6 +33,15 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 		}
 		if len(groups) > 0 {
 			item.EnableGroup = groups
+			if len(item.ChannelRatios) > 0 {
+				visible := make(map[string][]float64)
+				for _, group := range groups {
+					if ratios := item.ChannelRatios[group]; len(ratios) > 0 {
+						visible[group] = ratios
+					}
+				}
+				item.ChannelRatios = visible
+			}
 			filtered = append(filtered, item)
 		}
 	}

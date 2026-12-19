@@ -328,6 +328,52 @@ func TestRemovingCredentialsRevokesThem(t *testing.T) {
 	})
 }
 
+func TestRemovingAKeyMovesTheBalanceRecordsOfTheOthers(t *testing.T) {
+	setupProviderPluginControllerTest(t, "ctl-quota")
+	quota := func(used float64) model.ChannelBalanceDetail {
+		return model.ChannelBalanceDetail{BalanceResult: jsplugin.BalanceResult{Windows: []jsplugin.BalanceWindow{{Used: used, Limit: 100}}}}
+	}
+	// Three lines whose last quota queries differ: 10%, a failure, 30%. The
+	// middle one is auto-disabled.
+	newChannel := func(t *testing.T) *model.Channel {
+		t.Helper()
+		channel := insertPluginChannel(t, "ctl-quota", "https://vendor.example",
+			pluginCredentialLine(t, "ctl-quota", "one")+"\n"+pluginCredentialLine(t, "ctl-quota", "two")+"\n"+pluginCredentialLine(t, "ctl-quota", "three"), true)
+		_, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
+			stored.ChannelInfo.MultiKeyStatusList = map[int]int{1: common.ChannelStatusAutoDisabled}
+			stored.ChannelInfo.MultiKeyDisabledReason = map[int]string{1: "quota"}
+			stored.SetBalanceDetail(&model.ChannelBalanceDetail{Keys: map[string]model.ChannelBalanceDetail{
+				"0": quota(10), "1": {Error: "ChatGPT usage request failed with status 401"}, "2": quota(30),
+			}})
+			return nil
+		})
+		require.NoError(t, err)
+		return channel
+	}
+	remove := func(t *testing.T, action string) map[string]model.ChannelBalanceDetail {
+		t.Helper()
+		channel := newChannel(t)
+		response, raw := callChannelAPI(t, ManageMultiKeys, http.MethodPost, "/api/channel/multi_key/manage",
+			fmt.Sprintf(`{"channel_id":%d,"action":%q,"key_index":0}`, channel.Id, action))
+		require.True(t, response.Success, raw)
+		stored, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		return stored.GetBalanceDetail().Keys
+	}
+
+	// The first line goes: the failure and the 30% move up with their lines.
+	records := remove(t, "delete_key")
+	require.Len(t, records, 2)
+	assert.Equal(t, "ChatGPT usage request failed with status 401", records["0"].Error)
+	assert.Equal(t, 30.0, records["1"].Windows[0].Used)
+
+	// The auto-disabled line goes: 10% stays first and 30% moves up.
+	records = remove(t, "delete_disabled_keys")
+	require.Len(t, records, 2)
+	assert.Equal(t, 10.0, records["0"].Windows[0].Used)
+	assert.Equal(t, 30.0, records["1"].Windows[0].Used)
+}
+
 func TestPluginLoginAPI(t *testing.T) {
 	setupProviderPluginControllerTest(t, "ctl-api")
 	channel := insertPluginChannel(t, "ctl-api", "https://vendor.example", "", false)
@@ -342,6 +388,11 @@ func TestPluginLoginAPI(t *testing.T) {
 	require.NotEmpty(t, started.Flow)
 	assert.Equal(t, "fields", started.Step["type"])
 	assert.NotContains(t, raw, "session-secret")
+
+	// Only a plugin the gateway signs in itself has server logins.
+	response, raw = callChannelAPI(t, StartPluginLogin, http.MethodPost, "/api/channel/plugin_login", `{"key_index":null,"server":true}`, idParam(channel.Id))
+	assert.False(t, response.Success, raw)
+	assert.Equal(t, "This plugin's accounts are signed in in a browser", response.Message)
 
 	response, raw = callChannelAPI(t, ContinuePluginLogin, http.MethodPost, "/api/channel/plugin_login/continue",
 		fmt.Sprintf(`{"flow":%q,"input":{"fields":{"api_token":"tok-123"}}}`, started.Flow), idParam(channel.Id))

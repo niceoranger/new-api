@@ -296,6 +296,28 @@ func TestRequestAmountQuotesACnyPricedTopUp(t *testing.T) {
 	assert.Equal(t, "71.50", requestEpayQuote(t, user.Id, `{"amount":10}`)["data"])
 }
 
+// The site fixes a unit at 1 CNY, so a hundred yuan always buys a hundred units.
+func TestCnyTopUpCreditsOneUnitPerYuanAtTheFixedSitePrice(t *testing.T) {
+	user := setupCnyEpayTopUpTest(t)
+	operation_setting.Price = 1
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	ctx.Set("id", user.Id)
+
+	quote, ok := quoteCnyTopUp(ctx, decimal.NewFromInt(100), 1)
+	require.True(t, ok, recorder.Body.String())
+	assert.Equal(t, int64(100), quote.amount)
+	assert.Equal(t, int(100*common.QuotaPerUnit), quote.exactQuota)
+	assert.True(t, quote.money.Equal(decimal.NewFromInt(100)), quote.money.String())
+
+	// A console that shows USD sells whole units, at the same price.
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
+	assert.InDelta(t, 100, getPayMoney(100, "default"), 0.000001)
+	assert.Equal(t, "100.00", requestEpayQuote(t, user.Id, `{"amount":100}`)["data"])
+}
+
 func TestRequestEpayChargesAndCreditsACnyPricedTopUp(t *testing.T) {
 	user := setupCnyEpayTopUpTest(t)
 

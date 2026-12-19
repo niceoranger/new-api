@@ -55,6 +55,8 @@ type EditorFixture = {
   pluginBillingExpr?: string
   filterMode?: 'all' | 'unset'
   candidateModelNames?: string[]
+  modelRatio?: Record<string, number>
+  pricingEntries?: { model_name: string; price_currency?: 'USD' | 'CNY' }[]
 }
 
 async function renderEditor(fixture: EditorFixture = {}) {
@@ -73,7 +75,11 @@ async function renderEditor(fixture: EditorFixture = {}) {
       return {
         data: {
           success: true,
-          data: { entries: [], options: {}, empty_version: '' },
+          data: {
+            entries: fixture.pricingEntries ?? [],
+            options: {},
+            empty_version: '',
+          },
         },
       }
     }
@@ -82,15 +88,14 @@ async function renderEditor(fixture: EditorFixture = {}) {
   vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: true, data: { effective: {} } },
   })
-  if (fixture.issues) {
+  if (fixture.issues || fixture.pricingEntries) {
     useAuthStore
       .getState()
       .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
   }
-  const modelRatio = JSON.stringify({
-    'gpt-4.1-mini': 0.2,
-    'claude-sonnet': 1.5,
-  })
+  const modelRatio = JSON.stringify(
+    fixture.modelRatio ?? { 'gpt-4.1-mini': 0.2, 'claude-sonnet': 1.5 }
+  )
   const billingMode = fixture.billingMode ?? '{}'
   const billingExpr = fixture.billingExpr ?? '{}'
   const pluginBillingExpr = fixture.pluginBillingExpr ?? '{}'
@@ -170,6 +175,20 @@ it('keeps other rows mounted when a different model is opened for editing', asyn
     await screen.findByRole('region', { name: 'Edit model pricing' })
   ).toBeInTheDocument()
   expect(otherName).toBeInTheDocument()
+})
+
+it('shows each model price in the currency it is written in', async () => {
+  await renderEditor({
+    modelRatio: { 'gpt-4.1-mini': 0.2, 'glm-4-flash': 0.5 },
+    pricingEntries: [
+      { model_name: 'gpt-4.1-mini', price_currency: 'USD' },
+      { model_name: 'glm-4-flash', price_currency: 'CNY' },
+    ],
+  })
+  const cnyRow = await screen.findByRole('row', { name: /glm-4-flash/ })
+  expect(within(cnyRow).getByText('Input ¥1')).toBeVisible()
+  const usdRow = screen.getByRole('row', { name: /gpt-4\.1-mini/ })
+  expect(within(usdRow).getByText('Input $0.4')).toBeVisible()
 })
 
 // kling-v3 was never priced, issue-shared's model expression reads usage its

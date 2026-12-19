@@ -12,9 +12,15 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -192,6 +198,134 @@ func modelSquareData[T any](t *testing.T, handler gin.HandlerFunc, path, userGro
 	return response.Data
 }
 
+func TestChannelDiscountPricing(t *testing.T) {
+	const name = "gpt-6.3-astra"
+	const discounts = `{"gpt-6.3-astra":{"1":0.15,"3":0.25}}`
+	originalGroups := setting.UserUsableGroups2JSONString()
+	originalRatios := ratio_setting.GroupRatio2JSONString()
+	originalMultiplier := operation_setting.GetQuotaSetting().PreConsumeMultiplier
+	originalQuota := common.QuotaPerUnit
+	t.Cleanup(func() {
+		common.QuotaPerUnit = originalQuota
+		operation_setting.GetQuotaSetting().PreConsumeMultiplier = originalMultiplier
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(originalGroups))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
+	})
+	common.QuotaPerUnit = 500000
+	operation_setting.GetQuotaSetting().PreConsumeMultiplier = 1
+	withSelfUseModeDisabled(t)
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.BillingEvent{}, &model.LocalBillingHold{}, &model.Token{}, &model.UserSubscription{}))
+			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"public"}`))
+			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"private":2}`))
+			user := model.User{Username: "pricing-user", Group: "default", Status: common.UserStatusEnabled, Quota: 5000}
+			require.NoError(t, db.Create(&user).Error)
+			token := model.Token{UserId: user.Id, Key: fmt.Sprintf("pricing-test-%d", user.Id), RemainQuota: 5000}
+			require.NoError(t, db.Create(&token).Error)
+			require.NoError(t, db.Create(&[]model.Ability{
+				{Model: name, Group: "default", ChannelId: 1, Enabled: true},
+				{Model: name, Group: "default", ChannelId: 2, Enabled: true},
+				{Model: name, Group: "default", ChannelId: 3, Enabled: false},
+				{Model: name, Group: "private", ChannelId: 3, Enabled: true},
+				{Model: "gpt-6-astra", Group: "default", ChannelId: 1, Enabled: true},
+			}).Error)
+			model.InvalidatePricingCache()
+			t.Cleanup(model.InvalidatePricingCache)
+			old := ratio_setting.ChannelModelRatioJSON()
+			t.Cleanup(func() { require.NoError(t, ratio_setting.LoadChannelModelRatios(old)) })
+			for _, invalid := range []string{`null`, `{"m":null}`, `{"m":{"0":0.5}}`, `{"m":{"1":0}}`, `{"m":{"1":-1}}`, `{"m":{"1":1.2}}`, `{"m":{"1":"0.15"}}`} {
+				require.Error(t, model.UpdateOption(ratio_setting.ChannelModelRatioOption, invalid))
+			}
+			require.NoError(t, model.UpdateOption(ratio_setting.ChannelModelRatioOption, discounts))
+			guest := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
+			assert.Equal(t, map[string][]float64{"default": {0.15, 1}}, guest[name].ChannelRatios)
+			assert.Empty(t, guest["gpt-6-astra"].ChannelRatios)
+			member := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", "private"))
+			assert.Equal(t, []float64{0.25}, member[name].ChannelRatios["private"])
+			expr, ok := billing_setting.GetBuiltinBillingExpr(name)
+			require.True(t, ok)
+			require.Equal(t, expr, guest[name].BillingExpr)
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			common.SetContextKey(ctx, constant.ContextKeyChannelId, 1)
+			info := &relaycommon.RelayInfo{
+				UserId: user.Id, TokenId: token.Id, UserGroup: "default", UsingGroup: "default", OriginModelName: name,
+				ForcePreConsume: true, UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
+			}
+			price, err := helper.ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			require.Equal(t, 600, price.QuotaToPreConsume)
+			assert.Equal(t, 1.0, price.GroupRatioInfo.GroupRatio)
+			require.Nil(t, service.PreConsumeBilling(ctx, price.QuotaToPreConsume, info))
+			// The in-flight request retains the original schedule even across retries.
+			require.NoError(t, model.UpdateOption(ratio_setting.ChannelModelRatioOption, `{}`))
+			for _, tc := range []struct{ channel, estimate, charge int }{{1, 600, 900}, {2, 4000, 6000}, {1, 600, 900}} {
+				common.SetContextKey(ctx, constant.ContextKeyChannelId, tc.channel)
+				require.Nil(t, service.PrepareTieredBillingForSelectedGroup(ctx, info))
+				assert.Equal(t, tc.estimate, info.TieredBillingSnapshot.EstimatedQuotaAfterGroup)
+				used, charge, result := service.TryTieredSettle(info, billingexpr.TokenParams{Len: 1000, P: 1000, C: 100})
+				require.True(t, used)
+				require.NotNil(t, result)
+				assert.Equal(t, tc.charge, charge)
+				other := model.NewLogOther()
+				service.InjectTieredBillingInfo(other, info, result)
+				if tc.channel == 1 {
+					assert.Equal(t, 0.15, other.Snapshot()["channel_ratio"])
+				} else {
+					assert.NotContains(t, other.Snapshot(), "channel_ratio")
+				}
+			}
+			assert.Equal(t, 4000, info.Billing.GetPreConsumedQuota())
+			// 490 uncached + 50 cached + 100 output → 3,970 base units × 0.15 = 595.5.
+			_, rounded, _ := service.TryTieredSettle(info, billingexpr.TokenParams{Len: 540, P: 490, CR: 50, C: 100})
+			assert.Equal(t, 596, rounded)
+			for _, tc := range []struct{ input, want int }{{272000, 58950}, {272001, 116401}} {
+				usage := &dto.Usage{PromptTokens: tc.input, CompletionTokens: 1000, PromptTokensDetails: dto.InputTokenDetails{
+					CachedTokens: 200000, CacheWriteTokens: 20000, CacheWriteTokensDetails: &dto.CacheWriteTokenDetails{TTL30mTokens: 15000, TTL12hTokens: 5000},
+				}}
+				_, charge, result := service.TryTieredSettle(info, service.BuildTieredTokenParams(usage, false, billingexpr.UsedVars(expr)))
+				require.NotNil(t, result)
+				assert.Equal(t, tc.want, charge)
+			}
+			_, actual, _ := service.TryTieredSettle(info, billingexpr.TokenParams{Len: 1000, P: 1000, C: 100})
+			require.NoError(t, info.Billing.Settle(actual))
+			require.NoError(t, db.First(&user, user.Id).Error)
+			require.NoError(t, db.First(&token, token.Id).Error)
+			assert.Equal(t, 4100, user.Quota)
+			assert.Equal(t, 4100, token.RemainQuota)
+
+			fullPrice, err := helper.ModelPriceHelper(ctx, &relaycommon.RelayInfo{UsingGroup: "default", OriginModelName: name}, 1000, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			assert.Equal(t, 4000, fullPrice.QuotaToPreConsume)
+
+			// A discounted request fits the remaining budget, a full-price fallback does not.
+			require.NoError(t, model.UpdateOption(ratio_setting.ChannelModelRatioOption, discounts))
+			fresh := &relaycommon.RelayInfo{
+				UserId: user.Id, TokenId: token.Id, UserGroup: "default", UsingGroup: "default", OriginModelName: name,
+				ForcePreConsume: true, UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
+			}
+			price, err = helper.ModelPriceHelper(ctx, fresh, 2000, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			require.Equal(t, 1200, price.QuotaToPreConsume)
+			require.Nil(t, service.PreConsumeBilling(ctx, price.QuotaToPreConsume, fresh))
+			common.SetContextKey(ctx, constant.ContextKeyChannelId, 2)
+			apiErr := service.PrepareTieredBillingForSelectedGroup(ctx, fresh)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, types.ErrorCodeInsufficientUserQuota, apiErr.GetErrorCode())
+			fresh.Billing.Refund(ctx)
+			require.NoError(t, db.First(&user, user.Id).Error)
+			require.NoError(t, db.First(&token, token.Id).Error)
+			assert.Equal(t, 4100, user.Quota)
+			assert.Equal(t, 4100, token.RemainQuota)
+		})
+	}
+}
+
 func TestModelSquareGroupVisibility(t *testing.T) {
 	originalGroups := setting.UserUsableGroups2JSONString()
 	originalRatios := ratio_setting.GroupRatio2JSONString()
@@ -248,6 +382,14 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 			allowed := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "internal")
 			require.Len(t, allowed.Groups, 1)
 			assert.Equal(t, "internal", allowed.Groups[0].Group)
+			deniedSummary := modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, "/api/perf-metrics/summary?group=internal", "")
+			assert.Empty(t, deniedSummary.Models)
+			defaultSummary := modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, "/api/perf-metrics/summary?group=default", "internal")
+			require.Len(t, defaultSummary.Models, 1)
+			assert.Equal(t, "shared", defaultSummary.Models[0].ModelName)
+			assert.Equal(t, 100.0, defaultSummary.Models[0].SuccessRate)
+			internalSummary := modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, "/api/perf-metrics/summary?group=internal", "internal")
+			assert.Len(t, internalSummary.Models, 2)
 
 			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{}`))
 			assert.Empty(t, modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))

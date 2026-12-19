@@ -18,24 +18,46 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight } from 'lucide-react'
-import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react'
+import {
+  Activity,
+  ArrowRight,
+  ArrowUpRight,
+  Box,
+  ChartNoAxesColumnIncreasing,
+  Clock3,
+  Coins,
+  KeyRound,
+  Layers,
+  Rocket,
+  Wallet,
+} from 'lucide-react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
-import { RichContent } from '@/components/rich-content'
 import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { getChannelStatus } from '@/features/channel-status/api'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { getApiKeys } from '@/features/keys/api'
+import { ApiEndpointStrip } from '@/features/keys/components/api-endpoint-strip'
+import { formatLatency } from '@/features/performance-metrics/lib/format'
 import { usePricingData } from '@/features/pricing/hooks'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { toIntlLocale } from '@/i18n/languages'
-import { api } from '@/lib/api'
-import { formatNumber, formatPercent, formatQuota } from '@/lib/format'
+import {
+  formatCompactNumber,
+  formatNumber,
+  formatPercent,
+  formatQuota,
+} from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -47,6 +69,9 @@ import {
   type UsageRangeDays,
 } from '../../lib/usage-series'
 import type { QuotaDataItem } from '../../types'
+import { PanelWrapper } from '../ui/panel-wrapper'
+import { AnnouncementsPanel } from './announcements-panel'
+import { MetricTile } from './metric-tile'
 
 const LazyUsageTrendChart = lazy(() =>
   import('./usage-trend-chart').then((m) => ({
@@ -73,127 +98,17 @@ async function fetchUsage(
   return res.data ?? []
 }
 
-interface ChannelHealthRow {
-  id: number
-  name: string
-  status: number
-  response_time: number
-  requests: number
-  successes: number
-  success_rate?: number | null
-}
-
-async function fetchChannelHealth(): Promise<ChannelHealthRow[]> {
-  const res = await api.get<{
-    success: boolean
-    message?: string
-    data?: ChannelHealthRow[]
-  }>('/api/channels/status', { disableDuplicate: true })
-  const body = requireServerSuccess(res.data)
-  return body.data ?? []
-}
-
-async function fetchNotice(): Promise<string> {
-  const res = await api.get<string | { data?: string }>('/api/notice')
-  const payload = res.data
-  if (typeof payload === 'string') return payload
-  return payload?.data ?? ''
-}
-
-/** Value slot for a remote number: skeleton while loading, a dash on failure. */
-function AsyncValue(props: {
-  loading: boolean
-  failed: boolean
-  children: ReactNode
-}) {
-  if (props.loading) return <Skeleton className='h-7 w-24' />
-  if (props.failed) return '—'
-  return props.children
-}
-
-function MetricValue(props: {
-  label: string
-  value: ReactNode
-  hint?: ReactNode
-}) {
-  return (
-    <div className='min-w-0'>
-      <p className='text-muted-foreground text-xs'>{props.label}</p>
-      {/* A div, not a p: the loading skeleton rendered inside is a block. */}
-      <div className='text-foreground mt-1.5 text-xl font-medium tracking-tight tabular-nums sm:text-2xl'>
-        {props.value}
-      </div>
-      {props.hint != null && (
-        <p className='text-muted-foreground mt-1 text-[11px]'>{props.hint}</p>
-      )}
-    </div>
-  )
-}
-
-export function ConsoleOverview() {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const user = useAuthStore((state) => state.auth.user)
-  const { systemName } = useSystemConfig()
-  const walletVisible = useIsSidebarModuleVisible('/wallet')
-  const ordersVisible = useIsSidebarModuleVisible('/orders')
-  const { usableGroup, groupRatio } = usePricingData()
-  const [rangeDays, setRangeDays] = useState<UsageRangeDays>(7)
-
-  // One "now" per mount keeps every window below anchored to the same instant.
-  const nowSec = useMemo(() => Math.floor(Date.now() / 1000), [])
-  const usageWindow = useMemo(
-    () => getUsageWindow(rangeDays, nowSec),
-    [nowSec, rangeDays]
-  )
-  const monthWindow = useMemo(() => getMonthToDateWindow(nowSec), [nowSec])
-
-  const keysQuery = useQuery({
-    queryKey: ['overview', 'key-count'],
-    queryFn: () => getApiKeys({ p: 1, size: 1 }),
+function useChannelHealth() {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const query = useQuery({
+    queryKey: ['overview', 'channel-health', userId],
+    queryFn: ({ signal }) => getChannelStatus({ signal }),
   })
-  const usageQuery = useQuery({
-    queryKey: [
-      'overview',
-      'usage',
-      usageWindow.start_timestamp,
-      usageWindow.end_timestamp,
-    ],
-    queryFn: () =>
-      fetchUsage(usageWindow.start_timestamp, usageWindow.end_timestamp),
-  })
-  const monthQuery = useQuery({
-    queryKey: ['overview', 'month-usage', monthWindow.start_timestamp],
-    queryFn: () =>
-      fetchUsage(monthWindow.start_timestamp, monthWindow.end_timestamp),
-  })
-  const noticeQuery = useQuery({
-    queryKey: ['overview', 'notice'],
-    queryFn: fetchNotice,
-  })
-  const healthQuery = useQuery({
-    queryKey: ['overview', 'channel-health'],
-    queryFn: fetchChannelHealth,
-  })
-
-  const series = useMemo(
-    () => buildUsageSeries(usageQuery.data ?? [], usageWindow),
-    [usageQuery.data, usageWindow]
-  )
-  const period = useMemo(
-    () => sumUsage(usageQuery.data ?? []),
-    [usageQuery.data]
-  )
-  const monthUsage = useMemo(
-    () => sumUsage(monthQuery.data ?? []).quota,
-    [monthQuery.data]
-  )
-
   const health = useMemo(() => {
-    const rows = healthQuery.data ?? []
+    const rows = query.data ?? []
     const active = rows.filter((row) => row.status === 1)
-    const requests = rows.reduce((sum, row) => sum + row.requests, 0)
-    const successes = rows.reduce((sum, row) => sum + row.successes, 0)
+    const requests = rows.reduce((sum, row) => sum + (row.requests ?? 0), 0)
+    const successes = rows.reduce((sum, row) => sum + (row.successes ?? 0), 0)
     const latencies = active
       .map((row) => row.response_time)
       .filter((value) => value > 0)
@@ -201,8 +116,7 @@ export function ConsoleOverview() {
     if (requests > 0) {
       successRate = (successes / requests) * 100
     } else {
-      // Non-admin responses redact raw request/success counts and return only
-      // per-channel success_rate percentages.
+      // Non-admin responses redact raw counts; only channel rates remain.
       const rates = rows
         .map((row) => row.success_rate)
         .filter(
@@ -215,42 +129,299 @@ export function ConsoleOverview() {
       }
     }
     return {
-      total: rows.length,
-      active: active.length,
-      successRate,
-      avgLatency:
-        latencies.length > 0
-          ? latencies.reduce((sum, value) => sum + value, 0) / latencies.length
-          : null,
+      serving: rows.length ? `${active.length}/${rows.length}` : '—',
+      success: successRate === null ? '—' : formatPercent(successRate),
+      latency: latencies.length
+        ? formatLatency(
+            latencies.reduce((sum, value) => sum + value, 0) / latencies.length
+          )
+        : '—',
     }
-  }, [healthQuery.data])
+  }, [query.data])
+  return { ...health, loading: query.isLoading, failed: query.isError }
+}
 
-  const remainQuota = Number(user?.quota ?? 0)
-  const usedQuota = Number(user?.used_quota ?? 0)
-  const requestCount = Number(user?.request_count ?? 0)
-  const keyCount = keysQuery.data?.data?.total ?? 0
+const shortcutClass =
+  'text-primary inline-flex items-center gap-1 font-medium underline-offset-4 hover:underline'
+
+function AccessPanel(props: {
+  keysVisible: boolean
+  health: ReturnType<typeof useChannelHealth>
+}) {
+  const { t } = useTranslation()
+  const { systemName } = useSystemConfig()
+  const { usableGroup, groupRatio, isLoading, error, refetch } =
+    usePricingData()
   const groups = Object.entries(usableGroup)
+  const statusVisible = useIsSidebarModuleVisible('/channel-status')
+  const health = props.health
 
-  const noticeText = (noticeQuery.data ?? '').trim()
-  let noticeContent: ReactNode
-  if (noticeQuery.isLoading) {
-    noticeContent = <Skeleton className='h-16 w-full' />
-  } else if (noticeText) {
-    noticeContent = (
-      <div className='text-muted-foreground mt-3 max-h-72 overflow-y-auto text-sm leading-relaxed'>
-        <RichContent mode='markdown' content={noticeText} />
+  return (
+    <Card className='min-w-0 gap-0 py-0' data-card-hover='false'>
+      <div className='from-primary/5 to-primary/10 border-b bg-linear-to-br px-4 pt-4 pb-1 sm:px-5 sm:pt-5'>
+        <div className='mb-4 flex flex-wrap items-start justify-between gap-3'>
+          <div className='min-w-0 flex-1 basis-64 wrap-anywhere'>
+            <h3 className='text-lg font-semibold tracking-tight sm:text-xl'>
+              {t('console.promoTitle', { name: systemName })}
+            </h3>
+            <p className='text-muted-foreground mt-1.5 text-sm leading-relaxed'>
+              {t('console.promoDesc')}
+            </p>
+          </div>
+          <div className='flex flex-wrap items-center gap-2 sm:flex-col'>
+            {props.keysVisible && (
+              <Button size='lg' render={<Link to='/keys' />}>
+                <Layers data-icon='inline-start' aria-hidden='true' />
+                {t('Create API Key')}
+                <ArrowRight data-icon='inline-end' aria-hidden='true' />
+              </Button>
+            )}
+            <Link to='/docs' className={cn(shortcutClass, 'text-xs')}>
+              {t('docs.title')}
+              <ArrowUpRight className='size-3.5' aria-hidden='true' />
+            </Link>
+          </div>
+        </div>
+        <div className='border-primary/15 border-t pt-3'>
+          <ApiEndpointStrip />
+        </div>
       </div>
-    )
-  } else {
-    noticeContent = (
-      <p className='text-muted-foreground mt-3 text-sm'>
-        {t('console.noNotices')}
-      </p>
-    )
-  }
+      <section aria-label={t('Channel health')} className='px-4 py-4 sm:px-5'>
+        <div className='flex flex-wrap items-center justify-between gap-2'>
+          <h3 className='flex items-center gap-2 font-semibold'>
+            <Activity className='text-primary size-4' aria-hidden='true' />
+            {t('Channel health')}
+          </h3>
+          {statusVisible && (
+            <Link to='/channel-status' className={cn(shortcutClass, 'text-xs')}>
+              {t('View details')}
+              <ArrowRight className='size-3.5' aria-hidden='true' />
+            </Link>
+          )}
+        </div>
+        <dl className='mt-3 grid grid-cols-3 gap-2 text-xs'>
+          {[
+            [t('console.health.serving'), health.serving],
+            [t('console.health.success'), health.success],
+            [t('console.health.latency'), health.latency],
+          ].map(([label, value]) => (
+            <div
+              key={label}
+              className='flex flex-wrap items-baseline gap-x-2 gap-y-1'
+            >
+              <dt className='text-muted-foreground'>{label}</dt>
+              <dd className='text-sm font-semibold tabular-nums'>
+                {health.loading ? <Skeleton className='h-4 w-10' /> : value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <p className='text-muted-foreground mt-2 text-xs'>
+          {t('console.health.hint')}
+        </p>
+      </section>
+      <div className='px-4 pb-2 sm:px-5'>
+        <div className='bg-primary/5 text-muted-foreground flex items-center justify-between gap-4 rounded-md px-2.5 py-2 text-xs font-medium'>
+          <span>
+            {t('Group')} / {t('Description')}
+          </span>
+          {props.keysVisible && <span>{t('Actions')}</span>}
+        </div>
+        {isLoading && <Skeleton className='my-2 h-12' />}
+        {error && (
+          <ErrorState
+            title={t('Failed to load')}
+            className='min-h-0'
+            onRetry={() => void refetch()}
+          />
+        )}
+        {!isLoading && !error && !groups.length && (
+          <p className='text-muted-foreground py-6 text-center text-sm'>
+            {t('console.noGroups')}
+          </p>
+        )}
+        <ul
+          aria-label={t('Groups')}
+          className='max-h-96 divide-y overflow-y-auto'
+        >
+          {groups.map(([name, description]) => (
+            <li
+              key={name}
+              className='flex items-center justify-between gap-3 px-2.5 py-3'
+            >
+              <div className='min-w-0'>
+                <div className='flex flex-wrap items-center gap-2'>
+                  <span className='font-medium wrap-anywhere'>{name}</span>
+                  {Number.isFinite(groupRatio[name]) && (
+                    <span className='bg-primary/10 text-primary rounded px-1.5 py-0.5 text-xs tabular-nums'>
+                      <span className='sr-only'>{t('Ratio')} </span>
+                      {groupRatio[name].toFixed(2)}x
+                    </span>
+                  )}
+                </div>
+                {typeof description === 'string' && description && (
+                  <p className='text-muted-foreground mt-1 text-xs leading-relaxed wrap-anywhere'>
+                    {description}
+                  </p>
+                )}
+              </div>
+              {props.keysVisible && (
+                <Link
+                  to='/keys'
+                  className='bg-primary/10 text-primary hover:bg-primary/15 inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium'
+                >
+                  {t('console.createKey')}
+                  <ArrowRight className='size-3' aria-hidden='true' />
+                </Link>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </Card>
+  )
+}
 
-  const usagePending = usageQuery.isLoading
-  const usageFailed = usageQuery.isError
+function QuickGuide(props: { keysVisible: boolean; walletVisible: boolean }) {
+  const { t } = useTranslation()
+  const steps = [
+    {
+      to: '/keys',
+      title: t('console.guideCreateKey'),
+      detail: t('Create a key for your app or service'),
+      visible: props.keysVisible,
+    },
+    {
+      to: '/wallet',
+      title: t('console.guideTopUp'),
+      detail: t('Keep enough balance before production traffic'),
+      visible: props.walletVisible,
+    },
+    {
+      to: '/docs',
+      title: t('console.guideCall'),
+      detail: t('docs.subtitle'),
+      visible: true,
+    },
+  ].filter((step) => step.visible)
+  return (
+    <PanelWrapper
+      title={
+        <h3 className='flex items-center gap-2 text-base'>
+          <IconBadge tone='primary' size='sm'>
+            <Rocket />
+          </IconBadge>
+          {steps.length === 3 ? t('console.guideTitle') : t('Setup guide')}
+        </h3>
+      }
+      className='rounded-xl'
+      contentClassName='py-0 sm:py-0'
+    >
+      <ol className='divide-y'>
+        {steps.map((step, index) => (
+          <li key={step.to}>
+            <Link
+              to={step.to}
+              className='group flex items-start gap-3 py-4 text-sm'
+            >
+              <IconBadge
+                tone='primary'
+                size='xs'
+                className='text-xs font-semibold'
+              >
+                {index + 1}
+              </IconBadge>
+              <span className='min-w-0 flex-1'>
+                <span className='group-hover:text-primary font-medium'>
+                  {step.title}
+                </span>
+                <span className='text-muted-foreground mt-1 block text-xs leading-relaxed'>
+                  {step.detail}
+                </span>
+              </span>
+              <ArrowRight
+                className='text-primary mt-0.5 size-4 shrink-0'
+                aria-hidden='true'
+              />
+            </Link>
+          </li>
+        ))}
+      </ol>
+    </PanelWrapper>
+  )
+}
+
+export function ConsoleOverview() {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const user = useAuthStore((state) => state.auth.user)
+  const walletVisible = useIsSidebarModuleVisible('/wallet')
+  const ordersVisible = useIsSidebarModuleVisible('/orders')
+  const logsVisible = useIsSidebarModuleVisible('/usage-logs/common')
+  const keysVisible = useIsSidebarModuleVisible('/keys')
+  const [rangeDays, setRangeDays] = useState<UsageRangeDays>(7)
+  const health = useChannelHealth()
+
+  // All windows use the same snapshot. Today's figures stay independent of the chart tabs.
+  const [nowSec] = useState(() => Math.floor(Date.now() / 1000))
+  const usageWindow = useMemo(
+    () => getUsageWindow(rangeDays, nowSec),
+    [nowSec, rangeDays]
+  )
+  const monthWindow = useMemo(() => getMonthToDateWindow(nowSec), [nowSec])
+  const keysQuery = useQuery({
+    queryKey: ['overview', 'key-count', user?.id],
+    queryFn: async () =>
+      requireServerSuccess(await getApiKeys({ p: 1, size: 1 })),
+    enabled: keysVisible,
+  })
+  const usageQuery = useQuery({
+    queryKey: [
+      'overview',
+      'usage',
+      user?.id,
+      usageWindow.start_timestamp,
+      usageWindow.end_timestamp,
+    ],
+    queryFn: () =>
+      fetchUsage(usageWindow.start_timestamp, usageWindow.end_timestamp),
+  })
+  const monthQuery = useQuery({
+    queryKey: [
+      'overview',
+      'month-usage',
+      user?.id,
+      monthWindow.start_timestamp,
+      monthWindow.end_timestamp,
+    ],
+    queryFn: () =>
+      fetchUsage(monthWindow.start_timestamp, monthWindow.end_timestamp),
+  })
+  const series = useMemo(
+    () => buildUsageSeries(usageQuery.data ?? [], usageWindow),
+    [usageQuery.data, usageWindow]
+  )
+  const period = useMemo(
+    () => sumUsage(usageQuery.data ?? []),
+    [usageQuery.data]
+  )
+  const { today, monthUsage } = useMemo(() => {
+    const midnight = new Date(nowSec * 1000).setHours(0, 0, 0, 0) / 1000
+    const rows = monthQuery.data ?? []
+    return {
+      today: sumUsage(
+        rows.filter(
+          (row) => row.created_at >= midnight && row.created_at <= nowSec
+        )
+      ),
+      monthUsage: sumUsage(rows).quota,
+    }
+  }, [monthQuery.data, nowSec])
+  const todayState = {
+    loading: monthQuery.isLoading,
+    failed: monthQuery.isError,
+  }
+  const keyCount = keysQuery.data?.data?.total
 
   return (
     <SectionPageLayout>
@@ -260,303 +431,183 @@ export function ConsoleOverview() {
       <SectionPageLayout.Description>
         {t('console.welcome')}
       </SectionPageLayout.Description>
-      <SectionPageLayout.Actions>
-        <Tabs
-          value={String(rangeDays)}
-          onValueChange={(value) =>
-            setRangeDays(Number(value) as UsageRangeDays)
-          }
-        >
-          <TabsList className='border-border bg-card h-9 rounded-lg border p-0.5'>
-            {USAGE_RANGE_OPTIONS.map((days) => (
-              <TabsTrigger
-                key={days}
-                value={String(days)}
-                className='border-border data-active:bg-primary data-active:text-primary-foreground h-full rounded-md border-0 px-3 text-xs font-normal data-active:border-transparent data-active:shadow-none [&+&]:border-l'
-              >
-                {t(RANGE_LABEL_KEY[days])}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
-      </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='flex flex-col gap-8'>
-          <div className='grid gap-4 xl:grid-cols-[20rem_minmax(0,1fr)] xl:gap-6'>
-            <section
-              aria-label={t('Balance')}
-              className='border-border flex min-w-0 flex-col rounded-2xl border bg-[linear-gradient(135deg,color-mix(in_oklch,var(--chart-1)_14%,var(--card))_0%,var(--card)_55%,color-mix(in_oklch,var(--chart-3)_8%,var(--card))_100%)] p-5'
-            >
-              <p className='text-muted-foreground text-xs'>
-                {t('Current balance')}
-              </p>
-              <p
-                className='mt-2 truncate text-3xl font-medium tracking-tight tabular-nums sm:text-4xl'
-                title={formatQuota(remainQuota)}
-              >
-                {formatQuota(remainQuota)}
-              </p>
-              <p className='text-muted-foreground mt-6 text-xs'>
-                {t('Usage this month')}
-              </p>
-              <div className='mt-1 text-sm font-medium tabular-nums'>
-                <AsyncValue
-                  loading={monthQuery.isLoading}
-                  failed={monthQuery.isError}
-                >
-                  {formatQuota(monthUsage)}
-                </AsyncValue>
-              </div>
-              {walletVisible && (
-                <div className='mt-auto flex items-center gap-2 pt-8'>
-                  <Button render={<Link to='/wallet' />}>
-                    {t('Recharge')}
-                  </Button>
+        <div className='@container/overview flex min-w-0 flex-col gap-4 sm:gap-5'>
+          <section
+            aria-label={t('Usage at a glance')}
+            className='grid grid-cols-2 gap-2 @xl/overview:grid-cols-3 @xl/overview:gap-3 @5xl/overview:grid-cols-6'
+          >
+            <MetricTile
+              icon={Wallet}
+              tone='teal'
+              label={t('Balance')}
+              value={
+                <span className='text-teal-700 dark:text-teal-300'>
+                  {user?.quota == null ? '—' : formatQuota(user.quota)}
+                </span>
+              }
+              hint={
+                <>
+                  {t('console.availableBalance')}
+                  {walletVisible && (
+                    <Button
+                      variant='link'
+                      size='xs'
+                      className='h-auto px-0'
+                      render={<Link to='/wallet' />}
+                    >
+                      {t('Recharge')}
+                    </Button>
+                  )}
+                </>
+              }
+            />
+            <MetricTile
+              icon={KeyRound}
+              tone='blue'
+              label={t('API Keys')}
+              loading={keysQuery.isLoading}
+              failed={!keysVisible || keysQuery.isError || keyCount == null}
+              value={formatNumber(keyCount, locale)}
+              hint={
+                <>
+                  {t('console.keysCreated')}
+                  {keysVisible && (
+                    <Link to='/keys' className={shortcutClass}>
+                      {t('Manage')}
+                    </Link>
+                  )}
+                </>
+              }
+            />
+            <MetricTile
+              icon={ChartNoAxesColumnIncreasing}
+              tone='emerald'
+              label={t('console.todayRequests')}
+              {...todayState}
+              value={formatNumber(today.count, locale)}
+              hint={
+                <>
+                  {t('Total requests')}{' '}
+                  {formatNumber(user?.request_count, locale)}
+                </>
+              }
+            />
+            <MetricTile
+              icon={Coins}
+              tone='violet'
+              label={t('console.todayCost')}
+              {...todayState}
+              value={
+                <span className='text-violet-700 dark:text-violet-300'>
+                  {formatQuota(today.quota)}
+                </span>
+              }
+              hint={
+                <>
+                  {t('Total spend')}{' '}
+                  {user?.used_quota == null
+                    ? '—'
+                    : formatQuota(user.used_quota)}
+                </>
+              }
+            />
+            <MetricTile
+              icon={Box}
+              tone='amber'
+              label={t('console.todayTokens')}
+              {...todayState}
+              value={formatCompactNumber(today.tokens, locale)}
+              hint={t('console.tokenHint')}
+            />
+            <MetricTile
+              icon={Clock3}
+              tone='rose'
+              label={t('console.health.latency')}
+              value={health.latency}
+              loading={health.loading}
+              failed={health.failed}
+              hint={t('console.health.serving')}
+            />
+          </section>
+          <div className='grid min-w-0 items-start gap-4 @4xl/overview:grid-cols-[minmax(0,2fr)_minmax(17rem,1fr)] @4xl/overview:gap-5'>
+            <AccessPanel keysVisible={keysVisible} health={health} />
+            <aside className='flex min-w-0 flex-col gap-4 sm:gap-5'>
+              <AnnouncementsPanel includeNotice />
+              <QuickGuide
+                keysVisible={keysVisible}
+                walletVisible={walletVisible}
+              />
+            </aside>
+          </div>
+          <Card
+            role='region'
+            aria-label={t('Usage data')}
+            className='min-w-0 gap-3 pb-0'
+            data-card-hover='false'
+          >
+            <div className='flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5'>
+              <div className='flex flex-wrap items-center gap-x-4 gap-y-1'>
+                <h3 className='text-base font-semibold'>{t('Usage data')}</h3>
+                <span className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+                  {t('Usage this month')}
+                  {monthQuery.isLoading && <Skeleton className='h-4 w-16' />}
+                  {!monthQuery.isLoading && (
+                    <span className='text-foreground font-medium tabular-nums'>
+                      {monthQuery.isError ? '—' : formatQuota(monthUsage)}
+                    </span>
+                  )}
+                </span>
+                {walletVisible && (ordersVisible || logsVisible) && (
                   <Button
-                    variant='ghost'
-                    className='text-foreground'
+                    variant='link'
+                    size='xs'
+                    className='px-0'
                     render={
                       <Link to={ordersVisible ? '/orders' : '/usage-logs'} />
                     }
                   >
                     {t('View all')}
+                    <ArrowRight data-icon='inline-end' aria-hidden='true' />
                   </Button>
-                </div>
-              )}
-            </section>
-
-            <Suspense
-              fallback={<Skeleton className='h-[21.5rem] rounded-2xl' />}
-            >
-              <LazyUsageTrendChart
-                series={series}
-                bucket={usageWindow.bucket}
-                totals={period}
-                loading={usagePending}
-              />
-            </Suspense>
-          </div>
-
-          <section
-            aria-labelledby='console-usage-data-title'
-            className='border-t pt-8'
-          >
-            <h3
-              id='console-usage-data-title'
-              className='text-base font-semibold'
-            >
-              {t('Usage data')}
-            </h3>
-            <div className='mt-6 grid gap-8 xl:grid-cols-3 xl:gap-0'>
-              <div className='xl:pr-8'>
-                <p className='mb-4 text-sm font-medium'>
-                  {t(RANGE_LABEL_KEY[rangeDays])}
-                </p>
-                <div className='grid grid-cols-2 gap-4 sm:grid-cols-3'>
-                  <MetricValue
-                    label={t('Spending')}
-                    value={
-                      <AsyncValue loading={usagePending} failed={usageFailed}>
-                        {formatQuota(period.quota)}
-                      </AsyncValue>
-                    }
-                  />
-                  <MetricValue
-                    label={t('Requests')}
-                    value={
-                      <AsyncValue loading={usagePending} failed={usageFailed}>
-                        {formatNumber(period.count, locale)}
-                      </AsyncValue>
-                    }
-                  />
-                  <MetricValue
-                    label={t('Tokens')}
-                    hint={
-                      usagePending || usageFailed ? undefined : (
-                        <>
-                          {t('Cache Read')}{' '}
-                          {formatNumber(period.cacheReadTokens, locale)}
-                          {' · '}
-                          {t('Cache Creation')}{' '}
-                          {formatNumber(period.cacheCreationTokens, locale)}
-                        </>
-                      )
-                    }
-                    value={
-                      <AsyncValue loading={usagePending} failed={usageFailed}>
-                        {formatNumber(period.tokens, locale)}
-                      </AsyncValue>
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className='border-t pt-8 xl:border-t-0 xl:border-l xl:pr-8 xl:pl-8'>
-                <p className='mb-4 text-sm font-medium'>{t('Cumulative')}</p>
-                <div className='grid grid-cols-2 gap-4 sm:grid-cols-3'>
-                  <MetricValue
-                    label={t('Total spend')}
-                    value={formatQuota(usedQuota)}
-                  />
-                  <MetricValue
-                    label={t('Total requests')}
-                    value={formatNumber(requestCount, locale)}
-                  />
-                  <MetricValue
-                    label={t('API Keys')}
-                    value={
-                      <AsyncValue
-                        loading={keysQuery.isLoading}
-                        failed={keysQuery.isError}
-                      >
-                        {formatNumber(keyCount, locale)}
-                      </AsyncValue>
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className='border-t pt-8 xl:border-t-0 xl:border-l xl:pl-8'>
-                <p className='mb-4 text-sm font-medium'>
-                  {t('Channel health')}
-                </p>
-                <div className='grid grid-cols-2 gap-4 sm:grid-cols-3'>
-                  <MetricValue
-                    label={t('console.health.serving')}
-                    value={
-                      <AsyncValue
-                        loading={healthQuery.isLoading}
-                        failed={healthQuery.isError}
-                      >
-                        {health.total > 0
-                          ? `${health.active}/${health.total}`
-                          : '—'}
-                      </AsyncValue>
-                    }
-                  />
-                  <MetricValue
-                    label={t('console.health.success')}
-                    value={
-                      <AsyncValue
-                        loading={healthQuery.isLoading}
-                        failed={healthQuery.isError}
-                      >
-                        {health.successRate === null
-                          ? '—'
-                          : formatPercent(health.successRate)}
-                      </AsyncValue>
-                    }
-                  />
-                  <MetricValue
-                    label={t('console.health.latency')}
-                    value={
-                      <AsyncValue
-                        loading={healthQuery.isLoading}
-                        failed={healthQuery.isError}
-                      >
-                        {health.avgLatency === null
-                          ? '—'
-                          : `${health.avgLatency.toFixed(0)} ms`}
-                      </AsyncValue>
-                    }
-                  />
-                </div>
-                <p className='text-muted-foreground mt-3 text-[11px]'>
-                  {t('console.health.hint')}
-                </p>
-              </div>
-            </div>
-          </section>
-
-          <section className='grid gap-10 border-t pt-8 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]'>
-            <div className='min-w-0'>
-              <h3 className='text-base font-semibold'>
-                {t('console.promoTitle', { name: systemName })}
-              </h3>
-              <p className='text-muted-foreground mt-1 text-sm'>
-                {t('console.promoDesc')}
-              </p>
-              <div className='mt-4'>
-                <div className='text-muted-foreground grid grid-cols-[1.2fr_0.6fr_1.6fr_auto] gap-3 border-b pb-2 text-[11px] font-medium'>
-                  <span>{t('Group')}</span>
-                  <span>{t('Ratio')}</span>
-                  <span className='truncate'>{t('Description')}</span>
-                  <span className='text-right'>{t('Actions')}</span>
-                </div>
-                {groups.length === 0 ? (
-                  <p className='text-muted-foreground py-6 text-center text-sm'>
-                    {t('console.noGroups')}
-                  </p>
-                ) : (
-                  <ul className='divide-border divide-y'>
-                    {groups.map(([name, desc]) => (
-                      <li
-                        key={name}
-                        className='grid grid-cols-[1.2fr_0.6fr_1.6fr_auto] items-center gap-3 py-3 text-sm'
-                      >
-                        <span className='text-foreground truncate font-medium'>
-                          {name}
-                        </span>
-                        <span className='font-mono text-xs tabular-nums'>
-                          {(groupRatio[name] ?? 1).toFixed(2)}x
-                        </span>
-                        <span className='text-muted-foreground truncate text-xs'>
-                          {typeof desc === 'string' ? desc : ''}
-                        </span>
-                        <Link
-                          to='/keys'
-                          className='text-foreground/80 hover:text-foreground inline-flex items-center gap-1 text-xs font-medium underline-offset-4 hover:underline'
-                        >
-                          {t('console.createKey')}
-                          <ArrowRight className='size-3' aria-hidden='true' />
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
                 )}
               </div>
-            </div>
-
-            <div className='flex min-w-0 flex-col gap-8'>
-              <div>
-                <h3 className='text-base font-semibold'>
-                  {t('console.guideTitle')}
-                </h3>
-                <ol className='divide-border mt-4 divide-y'>
-                  {[
-                    { to: '/keys', title: t('console.guideCreateKey') },
-                    { to: '/wallet', title: t('console.guideTopUp') },
-                    { to: '/docs', title: t('console.guideCall') },
-                  ].map((step, index) => (
-                    <li key={step.to}>
-                      <Link
-                        to={step.to}
-                        className='group flex items-center gap-3 py-3 text-sm'
-                      >
-                        <span className='text-muted-foreground w-4 font-mono text-xs tabular-nums'>
-                          {index + 1}
-                        </span>
-                        <span className='text-foreground flex-1 truncate font-medium'>
-                          {step.title}
-                        </span>
-                        <ArrowRight
-                          className='text-muted-foreground size-4 shrink-0 transition-transform group-hover:translate-x-0.5'
-                          aria-hidden='true'
-                        />
-                      </Link>
-                    </li>
+              <Tabs
+                value={String(rangeDays)}
+                onValueChange={(value) =>
+                  setRangeDays(Number(value) as UsageRangeDays)
+                }
+                className='min-w-0'
+              >
+                <TabsList className='h-auto max-w-full'>
+                  {USAGE_RANGE_OPTIONS.map((days) => (
+                    <TabsTrigger
+                      key={days}
+                      value={String(days)}
+                      className='flex-none text-xs whitespace-nowrap'
+                    >
+                      {t(RANGE_LABEL_KEY[days])}
+                    </TabsTrigger>
                   ))}
-                </ol>
-              </div>
-
-              <div>
-                <h3 className='text-base font-semibold'>
-                  {t('Announcements')}
-                </h3>
-                {noticeContent}
-              </div>
+                </TabsList>
+              </Tabs>
             </div>
-          </section>
+            {usageQuery.isError ? (
+              <ErrorState
+                title={t('Failed to load')}
+                onRetry={() => void usageQuery.refetch()}
+              />
+            ) : (
+              <Suspense fallback={<Skeleton className='h-[21.5rem]' />}>
+                <LazyUsageTrendChart
+                  series={series}
+                  bucket={usageWindow.bucket}
+                  totals={period}
+                  loading={usageQuery.isLoading}
+                />
+              </Suspense>
+            )}
+          </Card>
         </div>
       </SectionPageLayout.Content>
     </SectionPageLayout>

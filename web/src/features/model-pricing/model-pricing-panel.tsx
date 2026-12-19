@@ -46,9 +46,9 @@ import {
   type ModelPricingEntry,
 } from './api'
 import {
+  getModelPriceCurrency,
+  getModelPricingCurrency,
   getSitePricingCurrency,
-  isValidPricingCurrency,
-  USD_PRICING_CURRENCY,
 } from './currency'
 import { modelPricingDisplay, pricingFromDraft, pricingRow } from './pricing'
 
@@ -131,10 +131,11 @@ export function ModelPricingPanel(props: {
   if (!editData || !entry) return <LoadingState />
   const effectivePricing = modelPricingDisplay(entry)
   const siteCurrency = getSitePricingCurrency(currencyConfig)
-  const currency =
-    currencyPreference === 'site' && isValidPricingCurrency(siteCurrency)
-      ? siteCurrency
-      : USD_PRICING_CURRENCY
+  const currency = getModelPricingCurrency(
+    entry.price_currency,
+    currencyPreference,
+    siteCurrency
+  )
   const current = pricingRow(entry.model_name, entry.effective)
   const currentLanes = createInitialLaneState(current)
   const details = buildPreviewRows(
@@ -148,7 +149,8 @@ export function ModelPricingPanel(props: {
     t,
     currency,
     entry.cache_write_mode,
-    entry.billing_details
+    entry.billing_details,
+    getModelPriceCurrency(entry.price_currency)
   ).filter(
     (row) =>
       row.key !== 'inputPrice' &&
@@ -210,6 +212,7 @@ export function ModelPricingPanel(props: {
                 <DynamicPricingBreakdown
                   modelName={effectivePricing.model_name}
                   compact
+                  priceCurrency={entry.price_currency}
                   billingExpr={effectivePricing.billing_expr}
                   usageSchema={effectivePricing.billing_usage_schema}
                 />

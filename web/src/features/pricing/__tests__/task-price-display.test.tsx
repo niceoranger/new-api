@@ -643,6 +643,84 @@ function renderModelDetails(target: PricingModel) {
   )
 }
 
+it('lists each channel multiplier for both tiers and shows the full-price route only once per tier', () => {
+  renderModelDetails({
+    ...model,
+    billing_usage_schema: undefined,
+    billing_expr:
+      'len <= 200000 ? tier("short", p * 4 + c * 16 + cr * 0.4) : tier("long", p * 8 + c * 32 + cr * 0.8)',
+    channel_ratios: { default: [0.15, 0.5, 1] },
+  })
+  const prices = within(screen.getByRole('table', { name: 'default' }))
+  expect(
+    prices.getByRole('columnheader', { name: 'Channel multiplier' })
+  ).toBeVisible()
+  const rows = prices.getAllByRole('row').slice(1)
+  expect(rows).toHaveLength(6)
+  for (const [index, [tier, ratio, input, output, cache]] of [
+    ['short', '0.15x', '$1.2', '$4.8', '$0.12'],
+    ['short', '0.5x', '$4', '$16', '$0.4'],
+    ['short', '1x', '$8', '$32', '$0.8'],
+    ['long', '0.15x', '$2.4', '$9.6', '$0.24'],
+    ['long', '0.5x', '$8', '$32', '$0.8'],
+    ['long', '1x', '$16', '$64', '$1.6'],
+  ].entries()) {
+    const row = within(rows[index])
+    expect(rows[index]).toHaveTextContent(tier)
+    expect(row.getByText(ratio)).toBeVisible()
+    expect(
+      row
+        .getAllByRole('cell')
+        .slice(-3)
+        .map((cell) => cell.textContent)
+    ).toEqual([input, output, cache])
+  }
+  expect(prices.getAllByText('Original price')).toHaveLength(2)
+})
+
+it('shows a single reference price but no 1x route when every channel is discounted', () => {
+  renderModelDetails({
+    ...model,
+    billing_usage_schema: undefined,
+    billing_expr: 'tier("base", p * 10)',
+    channel_ratios: { default: [0.15, 0.5] },
+  })
+  const prices = within(screen.getByRole('table', { name: 'default' }))
+  expect(prices.getByText('$3')).toBeVisible()
+  expect(prices.getByText('$10')).toBeVisible()
+  expect(prices.getByText('$20')).toHaveClass('line-through')
+  expect(prices.queryByText('1x')).not.toBeInTheDocument()
+
+  const previous = useSystemConfigStore.getState().config.currency
+  try {
+    act(() =>
+      useSystemConfigStore.getState().setConfig({
+        currency: { ...previous, quotaDisplayType: 'CNY', usdExchangeRate: 7 },
+      })
+    )
+    expect(prices.getByText('¥21')).toBeVisible()
+    expect(prices.getByText('¥70')).toBeVisible()
+    expect(prices.getByText('¥140')).toHaveClass('line-through')
+  } finally {
+    act(() => useSystemConfigStore.getState().setConfig({ currency: previous }))
+  }
+})
+
+it('shows a CNY-priced model in CNY as written in the per-group table', () => {
+  renderModelDetails({
+    ...model,
+    price_currency: 'CNY',
+    billing_usage_schema: undefined,
+    billing_expr: 'tier("base", p * 10 + c * 30)',
+  })
+  const prices = within(screen.getByRole('table', { name: 'default' }))
+  // The default group doubles the list price.
+  expect(prices.getByText('¥20')).toBeVisible()
+  expect(prices.getByText('¥60')).toBeVisible()
+  expect(screen.queryByText('$20')).not.toBeInTheDocument()
+  expect(screen.queryByText('$60')).not.toBeInTheDocument()
+})
+
 it('shows the chat token price beside a plugin that cannot use it when ordinary requests still pay it', async () => {
   renderModelDetails({
     ...model,
@@ -680,9 +758,10 @@ it('shows the chat token price beside a plugin that cannot use it when ordinary 
   ).toBeVisible()
 })
 
-it('shows the ordinary per-image price beside a plugin price of its own', async () => {
+it('discounts only the ordinary per-image price beside a plugin price of its own', async () => {
   renderModelDetails({
     ...model,
+    channel_ratios: { default: [0.15] },
     billing_expr: 'tier("image", fixed(0.04)) * image_count',
     billing_usage_schema: { image_count: { type: 'number', unit: 'count' } },
     ordinary_pricing: true,
@@ -702,10 +781,15 @@ it('shows the ordinary per-image price beside a plugin price of its own', async 
     'true'
   )
   let panel = screen.getByRole('tabpanel', { name: 'Default price' })
-  expect(within(panel).getByText('$0.08')).toBeVisible()
+  expect(within(panel).getByText('$0.012')).toBeVisible()
+  expect(within(panel).getByText('$0.08')).toHaveClass('line-through')
+  expect(within(panel).getByText('0.15x')).toBeVisible()
   await userEvent.setup().click(screen.getByRole('tab', { name: 'Alpha' }))
   panel = screen.getByRole('tabpanel', { name: 'Alpha' })
   expect(within(panel).getByText('$0.1')).toBeVisible()
+  expect(
+    within(panel).queryByText('Channel multiplier')
+  ).not.toBeInTheDocument()
 })
 
 it('shows provider count, price range and missing-price status in both list and card views', () => {

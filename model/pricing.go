@@ -44,6 +44,7 @@ type Pricing struct {
 	AudioRatio             *float64                             `json:"audio_ratio,omitempty"`
 	AudioCompletionRatio   *float64                             `json:"audio_completion_ratio,omitempty"`
 	EnableGroup            []string                             `json:"enable_groups"`
+	ChannelRatios          map[string][]float64                 `json:"channel_ratios,omitempty"`
 	SupportedEndpointTypes []constant.EndpointType              `json:"supported_endpoint_types"`
 	BillingMode            string                               `json:"billing_mode,omitempty"`
 	BillingExpr            string                               `json:"billing_expr,omitempty"`
@@ -54,6 +55,8 @@ type Pricing struct {
 	// pay the model-level price: chat requests to a plugin relaying the model,
 	// or requests to ordinary channels.
 	OrdinaryPricing bool `json:"ordinary_pricing,omitempty"`
+	// PriceCurrency is the currency the model's list price is written in.
+	PriceCurrency string `json:"price_currency"`
 }
 
 type PricingVendor struct {
@@ -280,6 +283,7 @@ func updatePricing() {
 	}
 
 	modelGroupsMap := make(map[string]*types.Set[string])
+	channelPrices := make(map[string]map[string][]float64)
 	pluginGeneration := jsplugin.DefaultRegistry.Generation()
 	// Models an ordinary channel serves: neither a task plugin channel nor a
 	// legacy channel type that one of the model's plugins claims.
@@ -292,6 +296,20 @@ func updatePricing() {
 			modelGroupsMap[ability.Model] = groups
 		}
 		groups.Add(ability.Group)
+		// Keep all possible prices, including a full-price fallback, without
+		// exposing individual channel identifiers to the model square.
+		if discounts := ratio_setting.ChannelRatiosForModel(ability.Model); len(discounts) > 0 {
+			byGroup := channelPrices[ability.Model]
+			if byGroup == nil {
+				byGroup = make(map[string][]float64)
+				channelPrices[ability.Model] = byGroup
+			}
+			ratio, ok := discounts[ability.ChannelId]
+			if !ok {
+				ratio = 1
+			}
+			byGroup[ability.Group] = append(byGroup[ability.Group], ratio)
+		}
 		if ability.ChannelType == constant.ChannelTypeTaskPlugin || ordinaryChannelModels[ability.Model] {
 			continue
 		}
@@ -392,6 +410,7 @@ func updatePricing() {
 	for model, groups := range modelGroupsMap {
 		pricing := Pricing{
 			ModelName:              model,
+			PriceCurrency:          ModelPricingCurrency(model),
 			EnableGroup:            groups.Items(),
 			SupportedEndpointTypes: modelSupportEndpointTypes[model],
 		}
@@ -501,6 +520,17 @@ func updatePricing() {
 			// An expression reading u() prices tasks only; ordinary requests
 			// reject it.
 			pricing.OrdinaryPricing = (relayed || ordinaryChannelModels[model]) && !(tieredModel && billingexpr.UsedVars(pricing.BillingExpr)["u"])
+		}
+		if byGroup := channelPrices[model]; len(byGroup) > 0 && tieredModel && !billingexpr.UsedVars(pricing.BillingExpr)["u"] {
+			for group, ratios := range byGroup {
+				slices.Sort(ratios)
+				if ratios[0] == 1 {
+					delete(byGroup, group)
+					continue
+				}
+				byGroup[group] = slices.Compact(ratios)
+			}
+			pricing.ChannelRatios = byGroup
 		}
 		pricingMap = append(pricingMap, pricing)
 	}

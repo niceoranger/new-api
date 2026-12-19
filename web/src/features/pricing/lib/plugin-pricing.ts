@@ -83,6 +83,7 @@ export function withPluginPricing(
     billing_expr: variant.billing_expr,
     billing_usage_schema: variant.billing_usage_schema,
     billing_usage_examples: variant.billing_usage_examples,
+    channel_ratios: undefined,
     billing_plugin_variants: undefined,
     ordinary_pricing: undefined,
   }

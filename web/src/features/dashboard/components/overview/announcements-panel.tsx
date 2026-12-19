@@ -16,105 +16,110 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Megaphone } from 'lucide-react'
-import { memo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Bell, ChevronRight } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { RichContent } from '@/components/rich-content'
+import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { useAnnouncements } from '@/features/dashboard/hooks/use-status-data'
 import { getPreviewText } from '@/features/dashboard/lib'
 import type { AnnouncementItem } from '@/features/dashboard/types'
+import { getNotice } from '@/lib/api'
 import { getAnnouncementColorClass } from '@/lib/colors'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { formatDateTimeObject } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
 import { AnnouncementDetailModal } from './announcement-detail-dialog'
 
-const AnnouncementStatusDot = memo(function AnnouncementStatusDot(props: {
-  type?: string
-}) {
-  return (
-    <span
-      className={cn(
-        'mt-1.5 inline-block size-2 shrink-0 rounded-full',
-        getAnnouncementColorClass(props.type)
-      )}
-    />
-  )
-})
-
-export function AnnouncementsPanel() {
+export function AnnouncementsPanel(props: { includeNotice?: boolean }) {
   const { t } = useTranslation()
   const { items: list, loading } = useAnnouncements()
   const [selectedAnnouncement, setSelectedAnnouncement] =
     useState<AnnouncementItem | null>(null)
-  const [isDialogOpen, setIsDialogOpen] = useState(false)
-
-  const handleAnnouncementClick = (item: AnnouncementItem) => {
-    setSelectedAnnouncement(item)
-    setIsDialogOpen(true)
-  }
+  // Share the header's public notice query. Legacy servers may return plain text.
+  const notice = useQuery({
+    queryKey: ['notice'],
+    queryFn: async () => requireServerSuccess(await getNotice()),
+    staleTime: 5 * 60 * 1000,
+    enabled: Boolean(props.includeNotice),
+  })
+  const payload: typeof notice.data | string = notice.data
+  const text = typeof payload === 'string' ? payload : payload?.data
+  const noticeText = props.includeNotice ? text?.trim() : ''
 
   return (
     <PanelWrapper
       title={
-        <span className='flex items-center gap-2'>
-          <IconBadge tone='warning' size='sm'>
-            <Megaphone />
+        <h3 className='flex items-center gap-2 text-base'>
+          <IconBadge tone='primary' size='sm'>
+            <Bell />
           </IconBadge>
           {t('Announcements')}
-        </span>
+        </h3>
       }
-      description={t('Latest platform updates and notices')}
-      loading={loading}
-      empty={!list.length}
-      emptyMessage={t('No announcements at this time')}
-      height='h-72'
-      contentClassName='p-0'
+      loading={!noticeText && !list.length && (loading || notice.isLoading)}
+      empty={!noticeText && !list.length}
+      emptyMessage={
+        props.includeNotice && notice.isError
+          ? t('Failed to load')
+          : t('console.noNotices')
+      }
+      height={props.includeNotice ? 'h-24' : 'h-72'}
+      className='rounded-xl'
+      contentClassName='p-0 sm:p-0'
     >
-      <ScrollArea className='h-72'>
-        <div>
-          {list.map((item: AnnouncementItem, idx: number) => {
-            const key = item.id ?? `announcement-${idx}`
-            return (
-              <button
-                key={key}
-                type='button'
-                onClick={() => handleAnnouncementClick(item)}
-                className={cn(
-                  'group hover:bg-muted/40 w-full px-3 py-3 text-left transition-colors sm:px-5 sm:py-3.5',
-                  idx < list.length - 1 && 'border-border/60 border-b'
-                )}
-              >
-                <div className='flex items-start gap-2.5'>
-                  <AnnouncementStatusDot type={item.type} />
-                  <div className='flex min-w-0 flex-1 flex-col gap-1'>
-                    <p className='line-clamp-1 text-sm font-medium'>
-                      {getPreviewText(item.content)}
-                    </p>
-                    <div className='flex items-center justify-between'>
-                      {item.publishDate && (
-                        <time className='text-muted-foreground/60 text-xs'>
-                          {formatDateTimeObject(new Date(item.publishDate))}
-                        </time>
-                      )}
-                      <span className='text-muted-foreground/40 text-xs opacity-0 transition-opacity group-hover:opacity-100'>
-                        {t('Click for details')}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </button>
-            )
-          })}
-        </div>
-      </ScrollArea>
-
+      <div
+        className={cn(
+          'divide-y overflow-y-auto',
+          props.includeNotice ? 'max-h-72' : 'h-72'
+        )}
+      >
+        {noticeText && (
+          <div className='px-4 py-3 text-sm leading-relaxed wrap-anywhere sm:px-5'>
+            <RichContent mode='markdown' content={noticeText} />
+          </div>
+        )}
+        {list.map((item, index) => (
+          <Button
+            key={item.id ?? index}
+            variant='ghost'
+            onClick={() => setSelectedAnnouncement(item)}
+            className='h-auto w-full justify-start gap-2.5 rounded-none px-4 py-3 text-left whitespace-normal focus-visible:ring-inset sm:px-5'
+          >
+            <span
+              className={cn(
+                'size-2 shrink-0 rounded-full',
+                getAnnouncementColorClass(item.type)
+              )}
+              aria-hidden='true'
+            />
+            <span className='flex min-w-0 flex-1 flex-col gap-1'>
+              <span className='line-clamp-2 wrap-anywhere'>
+                {getPreviewText(item.content)}
+              </span>
+              {item.publishDate && (
+                <time className='text-muted-foreground text-xs font-normal'>
+                  {formatDateTimeObject(new Date(item.publishDate))}
+                </time>
+              )}
+            </span>
+            <ChevronRight
+              className='text-muted-foreground'
+              aria-hidden='true'
+            />
+          </Button>
+        ))}
+      </div>
       <AnnouncementDetailModal
-        open={isDialogOpen}
-        onOpenChange={setIsDialogOpen}
+        open={selectedAnnouncement !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedAnnouncement(null)
+        }}
         announcement={selectedAnnouncement}
       />
     </PanelWrapper>

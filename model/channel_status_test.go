@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -397,6 +398,95 @@ func TestAutoDisableOfAScheduledPluginKeyBumpsChannelsOnFollowers(t *testing.T) 
 			before := revision()
 			require.True(t, UpdateChannelStatus(channel.Id, "key-a", common.ChannelStatusAutoDisabled, "quota"))
 			assert.Equal(t, tc.bump, before != revision())
+		})
+	}
+}
+
+func TestGetChannelHealthForGroupDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var (
+				driver       gorm.Dialector
+				versionQuery string
+			)
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(filepath.Join(t.TempDir(), "channel-health.db"))
+				versionQuery = "SELECT sqlite_version()"
+			case "mysql":
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+				versionQuery = "SELECT VERSION()"
+			case "postgres":
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.Open(dsn)
+				versionQuery = "SELECT version()"
+			}
+			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "channel_health_test_"}})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			sqlDB.SetMaxOpenConns(2)
+
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("database version: %s", version)
+
+			prevDB, prevLogDB := DB, LOG_DB
+			prevMainType, prevLogType := common.MainDatabaseType(), common.LogDatabaseType()
+			DB, LOG_DB = db, db
+			common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
+			initCol()
+			ResetHealthCaches()
+			t.Cleanup(func() {
+				ResetHealthCaches()
+				DB, LOG_DB = prevDB, prevLogDB
+				common.SetDatabaseTypes(prevMainType, prevLogType)
+				initCol()
+				assert.NoError(t, db.Migrator().DropTable(&Log{}, &Ability{}, &Channel{}))
+				assert.NoError(t, sqlDB.Close())
+			})
+			require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &Log{}))
+
+			active := &Channel{Name: "active", Key: "sk-1", Status: common.ChannelStatusEnabled, ResponseTime: 250}
+			manualOff := &Channel{Name: "manual-off", Key: "sk-2", Status: common.ChannelStatusManuallyDisabled}
+			require.NoError(t, db.Create(active).Error)
+			require.NoError(t, db.Create(manualOff).Error)
+			require.NoError(t, db.Create(&Ability{Group: "default", Model: "gpt-4o", ChannelId: active.Id, Enabled: true}).Error)
+			require.NoError(t, db.Create(&Ability{Group: "default", Model: "claude-sonnet", ChannelId: active.Id, Enabled: true}).Error)
+			require.NoError(t, db.Create(&Ability{Group: "default", Model: "gpt-4o", ChannelId: manualOff.Id, Enabled: false}).Error)
+
+			now := time.Now().Unix()
+			require.NoError(t, db.Create(&[]Log{
+				{UserId: 1, CreatedAt: now - 120, Type: LogTypeConsume, ModelName: "gpt-4o", UseTime: 2, ChannelId: active.Id},
+				{UserId: 1, CreatedAt: now - 60, Type: LogTypeConsume, ModelName: "gpt-4o", UseTime: 4, ChannelId: active.Id},
+				{UserId: 1, CreatedAt: now - 8*3600, Type: LogTypeError, ModelName: "gpt-4o", UseTime: 0, ChannelId: active.Id},
+				{UserId: 1, CreatedAt: now - 30, Type: LogTypeConsume, ModelName: "gpt-4o", UseTime: 1, ChannelId: manualOff.Id},
+			}).Error)
+
+			ResetHealthCaches()
+			dayItems, err := GetChannelHealthForGroup("default", 24*time.Hour)
+			require.NoError(t, err)
+			require.Len(t, dayItems, 1)
+			assert.Equal(t, active.Id, dayItems[0].Id)
+			assert.Equal(t, "active", dayItems[0].Name)
+			assert.Equal(t, 2, dayItems[0].ModelCount)
+			assert.Equal(t, int64(3), dayItems[0].Requests)
+			assert.Equal(t, int64(2), dayItems[0].Successes)
+			assert.Equal(t, float64(3000), dayItems[0].AvgLatencyMs)
+			assert.GreaterOrEqual(t, len(dayItems[0].Series), 2)
+
+			sixItems, err := GetChannelHealthForGroup("default", 6*time.Hour)
+			require.NoError(t, err)
+			require.Len(t, sixItems, 1)
+			assert.Equal(t, int64(2), sixItems[0].Requests)
+			assert.Equal(t, int64(2), sixItems[0].Successes)
 		})
 	}
 }

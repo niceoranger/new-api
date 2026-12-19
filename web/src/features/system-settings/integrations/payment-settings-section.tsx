@@ -34,6 +34,7 @@ import {
   AlertTitle,
 } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import {
   Form,
   FormControl,
@@ -1250,31 +1251,19 @@ export function PaymentSettingsSection({
                 </div>
 
                 <div className='grid gap-6 md:grid-cols-2'>
-                  <FormField
-                    control={form.control}
-                    name='Price'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>
-                          {t('Price (local currency / USD)')}
-                        </FormLabel>
-                        <FormControl>
-                          <Input
-                            type='number'
-                            step='0.01'
-                            min={0}
-                            {...safeNumberFieldProps(field)}
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'How much to charge for each US dollar of balance (Epay)'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
+                  {/* The top-up price is fixed on the server; it has no input. */}
+                  <Field className='gap-2'>
+                    <FieldLabel>{t('Price (local currency / USD)')}</FieldLabel>
+                    <Input
+                      type='number'
+                      value={1}
+                      disabled
+                      aria-label={t('Price (local currency / USD)')}
+                    />
+                    <FieldDescription>
+                      {t('Fixed at 1: ¥1 bills the same as $1 on this site')}
+                    </FieldDescription>
+                  </Field>
 
                   <FormField
                     control={form.control}

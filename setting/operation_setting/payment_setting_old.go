@@ -13,9 +13,13 @@ var PayAddress = ""
 var CustomCallbackAddress = ""
 var EpayId = ""
 var EpayKey = ""
-var Price = 7.3
+
+// The site bills ¥1 the same as $1: a unit of credit costs ¥1 and is shown as
+// $1, so a CNY list price charges the same number of units as a USD one. Both
+// values are fixed; no option can change them (see model.updateOptionMap).
+var Price = 1.0
 var MinTopUp = 1
-var USDExchangeRate = 7.3
+var USDExchangeRate = 1.0
 
 var PayMethods = []map[string]string{
 	{

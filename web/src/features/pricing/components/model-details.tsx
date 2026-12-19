@@ -36,7 +36,7 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { StaticDataTable } from '@/components/data-table'
 import { sideDrawerContentClassName } from '@/components/drawer-layout'
-import { GroupBadge } from '@/components/group-badge'
+import { GroupBadge, GroupMultiplierBadge } from '@/components/group-badge'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import {
@@ -69,6 +69,7 @@ import { formatBillingCondition } from '../lib/billing-expression/condition-disp
 import { getTierCachePricingMode } from '../lib/cache-pricing'
 import {
   formatTaskUsageUnitPrice,
+  getChannelRatios,
   getDynamicPriceEntries,
   getDynamicPriceUnitLabelKey,
   getDynamicPricingSummary,
@@ -79,7 +80,11 @@ import {
   type DynamicPriceEntry,
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
-import { getAvailableGroups, isTokenBasedModel } from '../lib/model-helpers'
+import {
+  getAvailableGroups,
+  getConfiguredGroupRatio,
+  isTokenBasedModel,
+} from '../lib/model-helpers'
 import {
   withBasePricing,
   withOrdinaryPricing,
@@ -109,6 +114,7 @@ import { DynamicPricingBreakdown } from './dynamic-pricing-breakdown'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelDetailsApi } from './model-details-api'
 import { ModelDetailsPerformance } from './model-details-performance'
+import { PriceValue } from './model-price-cell'
 
 // ----------------------------------------------------------------------------
 // Local UI helpers
@@ -955,7 +961,11 @@ function AutoGroupChain(props: { model: PricingModel; autoGroups: string[] }) {
 
 type DynamicPriceOptions = Parameters<typeof getDynamicPriceEntries>[1]
 type DynamicPricingTier = ReturnType<typeof getDynamicPricingTiers>[number]
-type DynamicFormattedPricesByTier = Map<DynamicPricingTier, Map<string, string>>
+type GroupPriceRow = {
+  tier: DynamicPricingTier
+  channelRatio: number
+  prices: Map<string, DynamicPriceEntry>
+}
 
 function getDynamicPriceFields(
   tiers: DynamicPricingTier[],
@@ -979,20 +989,21 @@ function getDynamicPriceFields(
   ]
 }
 
-function getDynamicFormattedPricesByTier(
+function getGroupPriceRows(
   tiers: DynamicPricingTier[],
+  channelRatios: number[],
   options: DynamicPriceOptions
-): DynamicFormattedPricesByTier {
-  return new Map(
-    tiers.map((tier) => [
+): GroupPriceRow[] {
+  return tiers.flatMap((tier) =>
+    channelRatios.map((channelRatio) => ({
       tier,
-      new Map(
-        getDynamicPriceEntries(tier, options).map((entry) => [
-          entry.field,
-          entry.formatted,
-        ])
+      channelRatio,
+      prices: new Map(
+        getDynamicPriceEntries(tier, { ...options, channelRatio }).map(
+          (entry) => [entry.field, entry]
+        )
       ),
-    ])
+    }))
   )
 }
 
@@ -1090,6 +1101,8 @@ function ProviderGroupPricingSection(
   props: GroupPricingSectionProps & { hideTitle?: boolean }
 ) {
   const { t, i18n } = useTranslation()
+  // Price formatters read the display currency from the store.
+  useSystemConfigStore((state) => state.config.currency)
   const showRechargePrice = props.showRechargePrice ?? false
 
   const availableGroups = useMemo(
@@ -1192,32 +1205,16 @@ function ProviderGroupPricingSection(
       props.model.billing_usage_schema,
       props.model.billing_usage_examples
     )
-    const priceFields = getDynamicPriceFields(dynamicTiers, {
+    const priceOptions = {
       modelName: props.model.model_name,
       tokenUnit: props.tokenUnit,
       showRechargePrice,
       priceRate: props.priceRate,
       usdExchangeRate: props.usdExchangeRate,
-      groupRatioMultiplier: 1,
+      priceCurrency: props.model.price_currency,
       usageSchema: props.model.billing_usage_schema,
-    })
-    const formattedPricesByGroup = new Map(
-      availableGroups.map((group) => {
-        const ratio = props.groupRatio[group] || 1
-        return [
-          group,
-          getDynamicFormattedPricesByTier(dynamicTiers, {
-            modelName: props.model.model_name,
-            tokenUnit: props.tokenUnit,
-            showRechargePrice,
-            priceRate: props.priceRate,
-            usdExchangeRate: props.usdExchangeRate,
-            groupRatioMultiplier: ratio,
-            usageSchema: props.model.billing_usage_schema,
-          }),
-        ] as const
-      })
-    )
+    }
+    const priceFields = getDynamicPriceFields(dynamicTiers, priceOptions)
 
     return (
       <section>
@@ -1227,26 +1224,32 @@ function ProviderGroupPricingSection(
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
         <div className='space-y-3'>
           {availableGroups.map((group) => {
-            const ratio = props.groupRatio[group] || 1
-            const formattedPricesByTier =
-              formattedPricesByGroup.get(group) ??
-              new Map<DynamicPricingTier, Map<string, string>>()
+            const ratio = getConfiguredGroupRatio(props.groupRatio, group)
+            const channelRatios = getChannelRatios(props.model, group)
+            const hasDiscount = channelRatios[0] < 1
+            const hasFullPrice = hasDiscount && channelRatios.includes(1)
+            const rows = getGroupPriceRows(dynamicTiers, channelRatios, {
+              ...priceOptions,
+              groupRatioMultiplier: ratio,
+            })
 
             return (
               <div key={group} className='overflow-hidden rounded-lg border'>
                 <div className='bg-muted/20 flex items-center justify-between gap-3 border-b px-3 py-2'>
                   <GroupBadge group={group} size='sm' />
                   <span className='text-muted-foreground font-mono text-xs'>
+                    {hasDiscount && `${t('Group Ratio')} `}
                     {ratio}x
                   </span>
                 </div>
                 <StaticDataTable
                   className='rounded-none border-0'
+                  tableProps={{ 'aria-label': group }}
                   tableClassName='text-sm'
                   headerRowClassName='hover:bg-transparent'
-                  data={dynamicTiers}
-                  getRowKey={(tier, tierIndex) =>
-                    `${group}-${tier.label}-${tierIndex}`
+                  data={rows}
+                  getRowKey={(row, index) =>
+                    `${group}-${row.tier.label}-${index}`
                   }
                   columns={[
                     ...(hasSimpleTaskPricing(props.model)
@@ -1260,7 +1263,7 @@ function ProviderGroupPricingSection(
                             className: thClass,
                             cellClassName:
                               'text-muted-foreground py-2.5 whitespace-normal break-words',
-                            cell: (tier: DynamicPricingTier) => {
+                            cell: ({ tier }: GroupPriceRow) => {
                               if ('unitPrices' in tier) {
                                 return (
                                   taskTierConditions(
@@ -1283,6 +1286,27 @@ function ProviderGroupPricingSection(
                             },
                           },
                         ]),
+                    ...(hasDiscount
+                      ? [
+                          {
+                            id: 'channelRatio',
+                            header: t('Channel multiplier'),
+                            className: thClass,
+                            cell: (row: GroupPriceRow) => (
+                              <span className='flex flex-wrap items-center gap-1'>
+                                <GroupMultiplierBadge
+                                  ratio={row.channelRatio}
+                                />
+                                {row.channelRatio === 1 && (
+                                  <span className='text-muted-foreground text-xs'>
+                                    {t('Original price')}
+                                  </span>
+                                )}
+                              </span>
+                            ),
+                          },
+                        ]
+                      : []),
                     ...priceFields.map((fieldEntry) => {
                       const unitLabelKey =
                         getDynamicPriceUnitLabelKey(fieldEntry)
@@ -1314,10 +1338,23 @@ function ProviderGroupPricingSection(
                         ),
                         className: `${thClass} text-right`,
                         cellClassName: 'py-2.5 text-right font-mono',
-                        cell: (tier: (typeof dynamicTiers)[number]) =>
-                          formattedPricesByTier
-                            .get(tier)
-                            ?.get(fieldEntry.field) ?? '-',
+                        cell: (row: GroupPriceRow) => {
+                          const entry = row.prices.get(fieldEntry.field)
+                          if (!entry) return '-'
+                          if (
+                            hasFullPrice ||
+                            row.channelRatio !== channelRatios[0] ||
+                            !entry.originalFormatted
+                          ) {
+                            return entry.formatted
+                          }
+                          return (
+                            <PriceValue
+                              value={entry.formatted}
+                              original={entry.originalFormatted}
+                            />
+                          )
+                        },
                       }
                     }),
                   ]}
@@ -1352,6 +1389,7 @@ function ProviderGroupPricingSection(
                               showRechargePrice,
                               priceRate: props.priceRate,
                               usdExchangeRate: props.usdExchangeRate,
+                              priceCurrency: props.model.price_currency,
                               groupRatioMultiplier: ratio,
                             })}`,
                         },
@@ -1564,6 +1602,7 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
               <DynamicPricingBreakdown
                 modelName={baseModel.model_name}
                 billingExpr={baseModel.billing_expr}
+                priceCurrency={baseModel.price_currency}
                 usageSchema={baseModel.billing_usage_schema}
                 taskPriceOptions={{
                   showRechargePrice,

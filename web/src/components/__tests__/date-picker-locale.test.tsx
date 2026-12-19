@@ -67,8 +67,15 @@ test('uses Chinese calendar locales for zhCN and zhTW in both date pickers', asy
   expect(await openCalendar()).toHaveTextContent('zh-TW')
 })
 
-test('keeps French on the French calendar locale', async () => {
+test('uses the English calendar locale for English and unsupported languages', async () => {
+  await setInterfaceLanguage('en')
+  const datePicker = render(
+    <DatePicker selected={selected} onSelect={() => undefined} />
+  )
+  expect(await openCalendar()).toHaveTextContent('en-US')
+  datePicker.unmount()
+
   await setInterfaceLanguage('fr')
   render(<DatePicker selected={selected} onSelect={() => undefined} />)
-  expect(await openCalendar()).toHaveTextContent('fr')
+  expect(await openCalendar()).toHaveTextContent('en-US')
 })

@@ -21,6 +21,7 @@ import type { Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import {
   Form,
   FormControl,
@@ -53,7 +54,6 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
 import { useUpdateOption } from '../hooks/use-update-option'
-import { safeNumberFieldProps } from '../utils/numeric-field'
 
 const createPricingSchema = (t: (key: string) => string) =>
   z
@@ -229,35 +229,20 @@ export function PricingSection({ defaultValues }: PricingSectionProps) {
               )}
             />
 
+            {/* The exchange rate is fixed at 1 on the server; it has no input. */}
             {displayType !== 'TOKENS' && (
-              <FormField
-                control={form.control}
-                name='USDExchangeRate'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      {displayType === 'CNY'
-                        ? t('CNY per USD')
-                        : displayType === 'USD'
-                          ? t('USD Exchange Rate')
-                          : t('USD Exchange Rate')}
-                    </FormLabel>
-                    <FormControl>
-                      <Input
-                        type='number'
-                        step='0.01'
-                        {...safeNumberFieldProps(field)}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Real exchange rate between USD and your payment gateway currency'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+              <Field className='gap-2'>
+                <FieldLabel>{t('USD Exchange Rate')}</FieldLabel>
+                <Input
+                  type='number'
+                  value={1}
+                  disabled
+                  aria-label={t('USD Exchange Rate')}
+                />
+                <FieldDescription>
+                  {t('Fixed at 1: ¥1 bills the same as $1 on this site')}
+                </FieldDescription>
+              </Field>
             )}
 
             {displayType === 'CUSTOM' && (

@@ -206,9 +206,11 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 
 	if tieredResult != nil {
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
-			quota, clamp := common.QuotaFromDecimalChecked(decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup).
-				Mul(decimal.NewFromFloat(snap.GroupRatio)).
-				Add(summary.ToolCallSurchargeQuota))
+			modelQuota := decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup).Mul(decimal.NewFromFloat(snap.GroupRatio))
+			if snap.ChannelRatio > 0 && snap.ChannelRatio < 1 {
+				modelQuota = modelQuota.Mul(decimal.NewFromFloat(snap.ChannelRatio))
+			}
+			quota, clamp := common.QuotaFromDecimalChecked(modelQuota.Add(summary.ToolCallSurchargeQuota))
 			noteQuotaClamp(relayInfo, clamp)
 			return quota
 		}
@@ -439,12 +441,13 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		}
 	}
 
+	var standardToolQuota decimal.Decimal
 	for _, item := range summary.ToolSurchargeItems {
-		q := decimal.NewFromFloat(item.Price).
+		base := decimal.NewFromFloat(item.Price).
 			Mul(decimal.NewFromInt(int64(item.Count))).
-			Div(decimal.NewFromInt(1000)).
-			Mul(decimal.NewFromFloat(summary.GroupRatio)).
-			Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+			Div(decimal.NewFromInt(1000))
+		standardToolQuota = standardToolQuota.Add(base.Mul(decimal.NewFromFloat(common.QuotaPerUnit)))
+		q := base.Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 		extraContent = append(extraContent, common.NewMessage("{{name}} called {{count}} times, cost {{quota}}", map[string]any{
 			"name":  item.Name,
 			"count": item.Count,
@@ -570,7 +573,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 	if tieredBillingApplied {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
-
+		if settleErr == nil && relayInfo.QuotaClamp == nil {
+			appendStandardQuota(other, tieredResult, standardToolQuota)
+		}
 	}
 
 	attachQuotaSaturation(ctx, relayInfo, other)

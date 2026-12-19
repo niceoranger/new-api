@@ -45,6 +45,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { parseChannelConnectionInfo } from '@/lib/channel-connection-info'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
@@ -428,7 +429,7 @@ it('keeps expired status when the server refuses reactivation', async () => {
   expect(post).not.toHaveBeenCalled()
 })
 
-it('exports the public API origin from the shared status, ignoring stale local storage and display routes', async () => {
+it('copies the public origin for New API and a Responses base for Magpie, ignoring stale storage and display routes', async () => {
   const user = userEvent.setup()
   localStorage.setItem(
     'status',
@@ -450,9 +451,20 @@ it('exports the public API origin from the shared status, ignoring stale local s
     screen.getByRole('menuitem', { name: 'Copy Connection Info' })
   )
   await waitFor(() => expect(copy).toHaveBeenCalledOnce())
-  expect(JSON.parse(await navigator.clipboard.readText())).toEqual({
+  const text = await navigator.clipboard.readText()
+  const apiKey = 'sk-fake-key-for-test-only'
+  expect(JSON.parse(text)).toEqual({
     _type: 'newapi_channel_conn',
-    key: 'sk-fake-key-for-test-only',
+    key: apiKey,
+    url: 'https://api.example.com',
+    provider: {
+      responses: {
+        options: { baseURL: 'https://api.example.com/v1', apiKey },
+      },
+    },
+  })
+  expect(parseChannelConnectionInfo(text)).toEqual({
+    key: apiKey,
     url: 'https://api.example.com',
   })
 })
@@ -461,15 +473,22 @@ it.each([
   [
     { server_address: 'http://192.168.10.8:8080/proxy/' },
     'http://192.168.10.8:8080/proxy/',
+    'http://192.168.10.8:8080/proxy/v1',
   ],
   [
     { server_address: 'https://site.example.com/gateway/' },
     'https://site.example.com/gateway/',
+    'https://site.example.com/gateway/v1',
   ],
-  [{}, window.location.origin],
+  [
+    { server_address: 'https://site.example.com/proxy/v1/' },
+    'https://site.example.com/proxy/v1/',
+    'https://site.example.com/proxy/v1',
+  ],
+  [{}, window.location.origin, `${window.location.origin}/v1`],
 ])(
-  'preserves the existing connection info URL %s without a public API setting',
-  async (siteStatus, expected) => {
+  'keeps the New API URL and appends /v1 only once for Magpie with %s',
+  async (siteStatus, expected, baseURL) => {
     const user = userEvent.setup()
     await renderKeysPage(1, {}, siteStatus)
     const copy = vi.spyOn(navigator.clipboard, 'writeText')
@@ -480,9 +499,25 @@ it.each([
     await waitFor(() => expect(copy).toHaveBeenCalledOnce())
     expect(JSON.parse(await navigator.clipboard.readText())).toMatchObject({
       url: expected,
+      provider: { responses: { options: { baseURL } } },
     })
   }
 )
+
+it('does not copy either connection format if key access is denied', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage()
+  post.mockResolvedValue({
+    data: { success: false, message: 'Verification required' },
+  })
+  const copy = vi.spyOn(navigator.clipboard, 'writeText')
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(
+    screen.getByRole('menuitem', { name: 'Copy Connection Info' })
+  )
+  expect(await screen.findByText('Verification required')).toBeVisible()
+  expect(copy).not.toHaveBeenCalled()
+})
 
 it('does not fall back to localStorage status when exporting credentials', async () => {
   const user = userEvent.setup()

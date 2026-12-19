@@ -25,15 +25,13 @@ import en from './locales/en.json'
 
 type LocaleResource = { translation: Record<string, string> }
 
-const localeLoaders: Record<string, () => Promise<{ default: LocaleResource }>> =
-  {
-    zhCN: () => import('./locales/zh.json'),
-    zhTW: () => import('./locales/zh-TW.json'),
-    fr: () => import('./locales/fr.json'),
-    ru: () => import('./locales/ru.json'),
-    ja: () => import('./locales/ja.json'),
-    vi: () => import('./locales/vi.json'),
-  }
+const localeLoaders: Record<
+  string,
+  () => Promise<{ default: LocaleResource }>
+> = {
+  zhCN: () => import('./locales/zh.json'),
+  zhTW: () => import('./locales/zh-TW.json'),
+}
 
 async function readLocaleBundle(
   language: string,
@@ -85,7 +83,7 @@ i18n
     resources,
     partialBundledLanguages: true,
     fallbackLng: 'en',
-    supportedLngs: ['en', 'zhCN', 'fr', 'ru', 'ja', 'vi', 'zhTW'],
+    supportedLngs: ['en', 'zhCN', 'zhTW'],
     load: 'currentOnly',
     nsSeparator: false, // Allow literal colons in keys (e.g., URLs, labels)
     debug: import.meta.env.DEV,

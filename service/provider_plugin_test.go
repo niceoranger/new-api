@@ -20,6 +20,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -474,6 +475,7 @@ func TestRefreshMergesItsResult(t *testing.T) {
 	line := credentialLine(t, jsplugin.Credential{
 		Plugin: "refresh-merge", Data: json.RawMessage(`{"refresh":"refresh-0"}`), Query: map[string]string{"old": "1"},
 		ExpiresAt: 1, AccountID: "acct-1", Label: "kept label",
+		AccountLogin: &jsplugin.AccountLogin{Email: "user@example.com", Password: "secret-password"},
 	})
 	channel := createProviderChannel(t, "refresh-merge", server.URL, line, false)
 
@@ -483,6 +485,7 @@ func TestRefreshMergesItsResult(t *testing.T) {
 	stored := storedCredential(t, channel.Id, 0)
 	assert.Equal(t, "acct-1", stored.AccountID)
 	assert.Equal(t, "kept label", stored.Label)
+	assert.Equal(t, &jsplugin.AccountLogin{Email: "user@example.com", Password: "secret-password"}, stored.AccountLogin)
 	assert.Equal(t, "Bearer access-1", stored.Headers["Authorization"])
 	assert.Empty(t, stored.Query, "the result replaces headers and query")
 	assert.Greater(t, stored.ExpiresAt, time.Now().Unix())
@@ -608,7 +611,7 @@ func TestRefreshReloginDisablesAndNotifies(t *testing.T) {
 			assert.LessOrEqual(t, server.refreshCalls.Load(), calls+1)
 
 			// A login clears the flag and enables what was disabled.
-			view, err := StorePluginLoginCredential(channel.Id, key, &index, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{"refresh":"new"}`), AccountID: "acct-1"})
+			view, err := StorePluginLoginCredential(channel.Id, key, &index, false, jsplugin.CredentialResult{Credential: json.RawMessage(`{"refresh":"new"}`), AccountID: "acct-1"}, nil)
 			require.NoError(t, err)
 			assert.Equal(t, index, view.Index)
 			after = storedChannel(t, channel.Id)
@@ -778,6 +781,11 @@ func TestDropPluginCredentials(t *testing.T) {
 		IsMultiKey: true, MultiKeySize: 3, MultiKeyPollingIndex: 2, MultiKeyStatusList: map[int]int{2: common.ChannelStatusAutoDisabled},
 		MultiKeyDisabledReason: map[int]string{2: "quota"}, MultiKeyDisabledTime: map[int]int64{2: 7},
 	}}
+	multi.SetBalanceDetail(&model.ChannelBalanceDetail{Keys: map[string]model.ChannelBalanceDetail{
+		"0": {BalanceResult: jsplugin.BalanceResult{Windows: []jsplugin.BalanceWindow{{Used: 10}}}},
+		"1": {Error: "plugin credential needs a new login"},
+		"2": {BalanceResult: jsplugin.BalanceResult{Windows: []jsplugin.BalanceWindow{{Used: 30}}}},
+	}})
 	DropPluginCredentials(multi)
 	assert.Equal(t, "sk-1\nsk-2", multi.Key)
 	assert.Equal(t, common.ChannelStatusEnabled, multi.Status)
@@ -785,6 +793,11 @@ func TestDropPluginCredentials(t *testing.T) {
 	assert.Equal(t, map[int]int{1: common.ChannelStatusAutoDisabled}, multi.ChannelInfo.MultiKeyStatusList)
 	assert.Equal(t, map[int]string{1: "quota"}, multi.ChannelInfo.MultiKeyDisabledReason)
 	assert.Zero(t, multi.ChannelInfo.MultiKeyPollingIndex)
+	// The dropped line's record leaves with it, and the others follow their lines.
+	records := multi.GetBalanceDetail().Keys
+	assert.Len(t, records, 2)
+	assert.Equal(t, 10.0, records["0"].Windows[0].Used)
+	assert.Equal(t, 30.0, records["1"].Windows[0].Used)
 
 	static := &model.Channel{Type: constant.ChannelTypeTaskPlugin, Key: "sk-1", Status: common.ChannelStatusEnabled}
 	DropPluginCredentials(static)
@@ -801,6 +814,97 @@ func registerScheduledPlugin(t *testing.T, hooks string) *jsplugin.LoadedPlugin 
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
 	return plugin
+}
+
+func TestResponsesQuotaIsolationAndRecovery(t *testing.T) {
+	useNodeSync(t)
+	require.NoError(t, i18n.Init())
+	registry, scheduler, master := jsplugin.DefaultRegistry, scheduledPlugins, common.IsMasterNode
+	jsplugin.DefaultRegistry, scheduledPlugins, common.IsMasterNode = jsplugin.NewRegistry(), &pluginScheduler{}, true
+	t.Cleanup(func() {
+		scheduledPlugins.workers.Wait()
+		jsplugin.DefaultRegistry, scheduledPlugins, common.IsMasterNode = registry, scheduler, master
+	})
+	plugin, err := jsplugin.DefaultRegistry.Register(`export const meta = {apiVersion: 1, key: "codex", name: "Test", version:"1.0.0", author:{name:"test"}, relay:[{incoming_path:"/v1/responses",upstream_path:"/responses"}]};
+export function scheduled(ctx) {
+  return {next:60, balance:{windows:[{name:{en:"window"},used:25,limit:100}]}};
+}`, jsplugin.Options{})
+	require.NoError(t, err)
+	first := credentialLine(t, jsplugin.Credential{Plugin: "codex", AccountID: "test-account-one"})
+	second := credentialLine(t, jsplugin.Credential{Plugin: "codex", AccountID: "test-account-two"})
+	ch := createProviderChannel(t, plugin.Meta.Key, "https://vendor.example", first+"\n"+second, true)
+	ch.ChannelInfo.MultiKeyMode = constant.MultiKeyModeRandom
+	ch.BalanceUpdatedTime = time.Now().Unix()
+	ch.SetBalanceDetail(&model.ChannelBalanceDetail{Keys: map[string]model.ChannelBalanceDetail{
+		"0": {BalanceResult: jsplugin.BalanceResult{Windows: []jsplugin.BalanceWindow{{Used: 5, Limit: 100}, {Used: 100, Limit: 100}}}},
+	}})
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"input":"hello","prompt_cache_key":"same"}`))
+	defer common.CleanupBodyStorage(c)
+	InitResponsesRouting(c, "test")
+	r := ResponsesRoute(c)
+	defer r.Release()
+	_, index, apiErr := r.SelectKey(c, ch)
+	require.Nil(t, apiErr)
+	require.Equal(t, 1, index, "a full weekly window excludes an otherwise healthy account")
+	common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, index)
+	RememberResponsesOwner(c, "bound-response")
+	id := r.selected
+	defer responseHealth.cooling.Delete(id)
+	r.failure = responsesFailure{kind: "usage_limit_reached", status: 429, retryAt: time.Now().Add(10 * time.Minute)}
+	// Two concurrent failures for the same resource share the immediate check.
+	var checks atomic.Int32
+	require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register("count_balance_checks", func(tx *gorm.DB) {
+		if data, ok := tx.Statement.Dest.(map[string]any); ok && data["balance_updated_time"] != nil {
+			checks.Add(1)
+		}
+	}))
+	var concurrent sync.WaitGroup
+	for range 2 {
+		concurrent.Go(func() { r.ObserveRejection(c) })
+	}
+	concurrent.Wait()
+	scheduledPlugins.workers.Wait()
+	assert.EqualValues(t, 1, checks.Load())
+	detail := storedChannel(t, ch.Id).GetBalanceDetail()
+	require.NotNil(t, detail, "a quota rejection schedules an immediate check")
+	require.Len(t, detail.Keys["1"].Windows, 1)
+	_, _, apiErr = r.SelectKey(c, ch)
+	require.NotNil(t, apiErr, "a positive but lagging quota read may not override Retry-After")
+	assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+	ch.OtherInfo = ""
+	ch.Key = second + "\n" + first
+	_, index, apiErr = r.SelectKey(c, ch)
+	require.Nil(t, apiErr)
+	assert.Equal(t, 1, index, "cooldown follows the account through reorder, not the index")
+	r.Release()
+	follow, _ := gin.CreateTestContext(httptest.NewRecorder())
+	follow.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"previous_response_id":"bound-response"}`))
+	defer common.CleanupBodyStorage(follow)
+	InitResponsesRouting(follow, "test")
+	bound := ResponsesRoute(follow)
+	defer bound.Release()
+	_, _, apiErr = bound.SelectKey(follow, ch)
+	require.NotNil(t, apiErr, "prior responses cannot migrate when their owner is cooling")
+	now := time.Now()
+	responseHealth.cooling.SetWithTTL(id, responseCooldown{kind: "usage_limit_reached", started: now, until: now.Add(time.Minute)}, time.Minute)
+	id.confirmCapacity(now.Add(-time.Second), detail.Keys["1"].Windows)
+	_, _, apiErr = bound.SelectKey(follow, ch)
+	require.NotNil(t, apiErr, "a check started before the rejection cannot restore the account")
+	id.confirmCapacity(now.Add(time.Second), detail.Keys["1"].Windows)
+	_, index, apiErr = bound.SelectKey(follow, ch)
+	require.Nil(t, apiErr)
+	assert.Equal(t, 0, index, "a new check restores the original owner")
+	other, _ := gin.CreateTestContext(httptest.NewRecorder())
+	other.Set("token_id", 42)
+	other.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"previous_response_id":"bound-response"}`))
+	defer common.CleanupBodyStorage(other)
+	InitResponsesRouting(other, "test")
+	otherRoute := ResponsesRoute(other)
+	defer otherRoute.Release()
+	_, _, apiErr = otherRoute.SelectKey(other, ch)
+	require.NotNil(t, apiErr, "an unknown owner cannot be randomly assigned in a multi-account pool")
+	assert.EqualValues(t, "session_unavailable", apiErr.GetErrorCode())
 }
 
 func TestScheduledCredentialBalanceAndNodeSync(t *testing.T) {
@@ -867,6 +971,65 @@ func TestScheduledRunsOncePerKey(t *testing.T) {
 	s.workers.Wait()
 	assert.EqualValues(t, 1, calls.Load())
 	assert.Equal(t, common.ChannelStatusEnabled, storedChannel(t, channel.Id).Status)
+}
+
+func TestStoredCredentialIsCheckedAtOnce(t *testing.T) {
+	useNodeSync(t)
+	previous := scheduledPlugins
+	scheduledPlugins = &pluginScheduler{}
+	t.Cleanup(func() { scheduledPlugins.workers.Wait(); scheduledPlugins = previous })
+	var checks atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checks.Add(1)
+		used := 5
+		if r.Header.Get("X-Account") == "spent" {
+			used = 100
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"used": used})
+	}))
+	defer server.Close()
+	plugin := registerScheduledPlugin(t, `
+export function importCredential(ctx, entry) { return {credential: {account: entry}, accountId: entry, label: entry}; }
+export function login() { return {type: "done", credential: {account: "logged"}, accountId: "logged", label: "logged"}; }
+export function scheduled(ctx) {
+  if (ctx.reason !== "timer" || ctx.keyStatus !== "enabled") throw new Error("wrong context");
+  const response = utils.fetch({url: ctx.baseUrl + "/quota", headers: {"X-Account": ctx.credential.account}});
+  const result = {next: 600, balance: {windows: [{name: {en: "Weekly window"}, used: response.body.used, limit: 100, unit: "%"}]}};
+  if (response.body.used >= 100) { result.keyStatus = "auto_disabled"; result.notify = {en: "quota used up"}; }
+  return result;
+}`)
+
+	t.Run("import", func(t *testing.T) {
+		channel := createProviderChannel(t, plugin.Meta.Key, server.URL, "", false)
+		require.NoError(t, model.DB.Model(channel).Update("auto_ban", 1).Error)
+		imported, err := ImportPluginCredentials(context.Background(), channel.Id, `["fresh", "spent"]`)
+		require.NoError(t, err)
+		assert.Equal(t, 2, imported.Created)
+		assert.EqualValues(t, 2, checks.Load(), "each stored account is checked before the import returns")
+		stored := storedChannel(t, channel.Id)
+		require.NotNil(t, stored.GetBalanceDetail())
+		keys := stored.GetBalanceDetail().Keys
+		assert.Equal(t, 5.0, keys["0"].Windows[0].Used)
+		assert.Equal(t, 100.0, keys["1"].Windows[0].Used)
+		assert.Equal(t, map[int]int{1: common.ChannelStatusAutoDisabled}, stored.ChannelInfo.MultiKeyStatusList)
+		assert.Equal(t, map[int]string{1: "quota used up"}, stored.ChannelInfo.MultiKeyDisabledReason)
+		scheduledPlugins.scan([]*model.Channel{stored}, time.Now())
+		scheduledPlugins.workers.Wait()
+		assert.EqualValues(t, 2, checks.Load(), "the timer keeps the next run of a checked account")
+	})
+
+	t.Run("login", func(t *testing.T) {
+		checks.Store(0)
+		channel := createProviderChannel(t, plugin.Meta.Key, server.URL, "", false)
+		result, err := StartPluginLogin(context.Background(), loginAdmin, channel.Id, nil, false)
+		require.NoError(t, err)
+		assert.Equal(t, jsplugin.LoginStepDone, result.Step.Type)
+		assert.EqualValues(t, 1, checks.Load(), "the stored account is checked before the login returns")
+		stored := storedChannel(t, channel.Id)
+		assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+		require.NotNil(t, stored.GetBalanceDetail())
+		assert.Equal(t, 5.0, stored.GetBalanceDetail().Windows[0].Used)
+	})
 }
 
 func TestScheduledStaleRemovedAndManualKeys(t *testing.T) {

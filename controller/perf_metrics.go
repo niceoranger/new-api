@@ -2,7 +2,9 @@ package controller
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -28,7 +30,15 @@ func usablePerfMetricGroups(c *gin.Context) []string {
 }
 
 func GetPerfMetricsSummary(c *gin.Context) {
-	getPerfMetricsSummary(c, usablePerfMetricGroups(c))
+	groups := usablePerfMetricGroups(c)
+	if selectedGroup := strings.TrimSpace(c.Query("group")); selectedGroup != "" {
+		if slices.Contains(groups, selectedGroup) {
+			groups = []string{selectedGroup}
+		} else {
+			groups = []string{}
+		}
+	}
+	getPerfMetricsSummary(c, groups)
 }
 
 func GetDashboardPerfMetricsSummary(c *gin.Context) {

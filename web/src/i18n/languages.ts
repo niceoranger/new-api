@@ -19,10 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 export const INTERFACE_LANGUAGE_OPTIONS = [
   { code: 'zhCN', label: '简体中文', shortLabel: 'ZH' },
   { code: 'en', label: 'English', shortLabel: 'EN' },
-  { code: 'fr', label: 'Français', shortLabel: 'FR' },
-  { code: 'ru', label: 'Русский', shortLabel: 'RU' },
-  { code: 'ja', label: '日本語', shortLabel: 'JA' },
-  { code: 'vi', label: 'Tiếng Việt', shortLabel: 'VI' },
   { code: 'zhTW', label: '繁體中文', shortLabel: '繁' },
 ] as const
 
@@ -68,7 +64,7 @@ export function normalizeInterfaceLanguage(value?: string | null): string {
  * but `supportedLngs`/resources use the non-standard camelCase codes, so without
  * this mapping a Chinese browser would never match and fall back to English.
  * Non-Chinese codes are returned unchanged so i18next's own `supportedLngs`
- * matching still applies (e.g. `fr-FR` -> `fr`, `ja` -> `ja`).
+ * matching decides whether they are supported.
  */
 export function convertDetectedLanguage(value: string): string {
   const lower = value.trim().replaceAll('_', '-').toLowerCase()

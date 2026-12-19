@@ -19,13 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { getCurrencyLabel } from '@/lib/currency'
+import { getModelPriceCurrencyLabel } from '@/lib/currency'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import {
-  getDynamicDisplayGroupRatio,
+  getDynamicDisplayRatios,
   getDynamicPriceUnitLabelKey,
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
@@ -44,6 +44,33 @@ export type ModelPriceCellOptions = {
   selectedGroup?: string
 }
 
+type PriceValueProps = {
+  value: string
+  original?: string
+  isStartingPrice?: boolean
+}
+
+export function PriceValue(props: PriceValueProps) {
+  const { t } = useTranslation()
+  if (!props.original || props.original === props.value) return props.value
+  return (
+    <span className='inline-flex max-w-full flex-wrap items-baseline gap-x-1 whitespace-normal'>
+      <span>
+        {props.isStartingPrice
+          ? t('Minimum {{amount}}', { amount: props.value })
+          : props.value}
+      </span>{' '}
+      <s
+        title={t('Original price')}
+        data-table-text='secondary'
+        className='text-muted-foreground text-xs font-normal line-through'
+      >
+        {props.original}
+      </s>
+    </span>
+  )
+}
+
 export function ModelPriceCell(props: {
   model: PricingModel
   options?: ModelPriceCellOptions
@@ -52,8 +79,7 @@ export function ModelPriceCell(props: {
   const { t, i18n } = useTranslation()
   const model = useMemo(() => withBasePricing(props.model), [props.model])
   const currency = useSystemConfigStore((state) => state.config.currency)
-  const currencyLabel =
-    currency.quotaDisplayType === 'TOKENS' ? 'USD' : getCurrencyLabel()
+  const currencyLabel = getModelPriceCurrencyLabel(model.price_currency)
   const options = props.options ?? {}
   const tokenUnit = options.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
@@ -67,10 +93,7 @@ export function ModelPriceCell(props: {
         now: billingTime === undefined ? undefined : new Date(billingTime),
         tokenUnit,
         showCurrencySymbol: false,
-        groupRatioMultiplier: getDynamicDisplayGroupRatio(
-          model,
-          options.selectedGroup
-        ),
+        ...getDynamicDisplayRatios(model, options.selectedGroup),
       }),
     // Currency is read indirectly by the price formatter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -85,7 +108,7 @@ export function ModelPriceCell(props: {
       currency,
     ]
   )
-  let metrics: Array<{ label: string; value: string }>
+  let metrics: Array<PriceValueProps & { label: string }>
   const providerCaption = dynamic?.providerCount
     ? t('{{count}} providers', { count: dynamic.providerCount })
     : ''
@@ -141,6 +164,8 @@ export function ModelPriceCell(props: {
               ? entry.shortLabel
               : t(entry.shortLabel),
           value: `${entry.formattedRange ?? entry.formatted}${suffix}`,
+          original: entry.originalFormatted,
+          isStartingPrice: entry.isStartingPrice,
         }
       })
     if (metrics.length === 0) {
@@ -249,9 +274,9 @@ export function ModelPriceCell(props: {
             </span>
             <span
               className='min-w-0 font-mono text-sm break-words whitespace-normal tabular-nums'
-              title={metric.value}
+              title={metric.original ? undefined : metric.value}
             >
-              {metric.value}
+              <PriceValue {...metric} />
             </span>
           </span>
         ))}

@@ -101,10 +101,13 @@ export function DataTableRowActions<TData>({
     try {
       const result = await updateApiKeyStatus(apiKey.id, newStatus)
       if (result.success) {
-        const message = isEnabled
-          ? t(SUCCESS_MESSAGES.API_KEY_DISABLED)
-          : t(SUCCESS_MESSAGES.API_KEY_ENABLED)
-        toast.success(message)
+        if (isEnabled) {
+          toast.success(t(SUCCESS_MESSAGES.API_KEY_DISABLED), {
+            style: { color: 'var(--destructive)' },
+          })
+        } else {
+          toast.success(t(SUCCESS_MESSAGES.API_KEY_ENABLED))
+        }
         triggerRefresh()
       } else {
         handleServerError(result, t(ERROR_MESSAGES.STATUS_UPDATE_FAILED))
@@ -116,11 +119,11 @@ export function DataTableRowActions<TData>({
     }
   }
 
-  let statusIcon = <Power className='size-4' />
+  let statusIcon = <PowerOff className='size-4' />
   if (isTogglingStatus) {
     statusIcon = <Loader2 className='size-4 animate-spin' />
   } else if (isEnabled) {
-    statusIcon = <PowerOff className='size-4' />
+    statusIcon = <Power className='size-4' />
   }
 
   return (
@@ -136,8 +139,8 @@ export function DataTableRowActions<TData>({
               aria-label={toggleLabel}
               className={
                 isEnabled
-                  ? 'text-destructive hover:text-destructive'
-                  : 'text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400'
+                  ? 'text-success hover:text-success'
+                  : 'text-destructive hover:text-destructive'
               }
             />
           }

@@ -57,6 +57,8 @@ type PluginLoginDialogProps = {
   /** Keeps a single-key channel's account and adds the new one next to it. */
   add?: boolean
   plugin: PluginIconInput
+  /** The gateway signs in itself instead of the plugin's login in a browser. */
+  server?: boolean
   onDone?: (credential?: PluginCredentialSummary) => void
   description?: ReactNode
   onDeferFailure?: () => void
@@ -68,9 +70,11 @@ export function PluginLoginDialog(props: PluginLoginDialogProps) {
     channelId: props.channelId,
     keyIndex: props.keyIndex,
     add: props.add,
+    server: props.server,
     onDone: props.onDone,
   })
   const ended = login.state.ended
+  const server = login.state.server
   // A login the server ended keeps only its error and Start again on screen.
   const step = ended ? null : login.state.step
   const busy = login.state.status === 'busy'
@@ -134,7 +138,13 @@ export function PluginLoginDialog(props: PluginLoginDialogProps) {
   } else if (step?.type === 'done') {
     body = <PluginCredentialDetails credential={step.credential} />
   } else if (!failed) {
-    body = <LoadingState inline size='sm' message={t('Loading...')} />
+    body = (
+      <LoadingState
+        inline
+        size='sm'
+        message={server ? t('Signing in on the server...') : t('Loading...')}
+      />
+    )
   }
 
   let problem: ReactNode = null
@@ -200,6 +210,18 @@ export function PluginLoginDialog(props: PluginLoginDialogProps) {
           {busy && <Spinner data-icon='inline-start' />}
           {t('Continue')}
         </Button>
+      </>
+    )
+  }
+  // A sign-in the gateway could not finish, such as a vendor's mailed code,
+  // still has the plugin's own login in a browser.
+  if (props.server && server && !ended && step?.type !== 'done') {
+    footer = (
+      <>
+        <Button variant='outline' disabled={busy} onClick={login.useBrowser}>
+          {t('Sign in in a browser instead')}
+        </Button>
+        {footer}
       </>
     )
   }

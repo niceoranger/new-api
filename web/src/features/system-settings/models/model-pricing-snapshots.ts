@@ -16,8 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { getModelPriceCurrency } from '@/features/model-pricing/currency'
 import { splitBillingExprAndRequestRules } from '@/features/pricing/lib/billing-expr'
 import { splitPluginBillingExprKey } from '@/features/pricing/lib/plugin-pricing'
+import type { PriceCurrency } from '@/lib/currency'
 
 import { safeJsonParse } from '../utils/json-parser'
 import { formatPricingNumber } from './pricing-format'
@@ -54,6 +56,8 @@ export type ModelPricingSnapshot = {
 }
 
 export type ModelRow = ModelPricingSnapshot & {
+  /** Currency the model's list price is written in. */
+  priceCurrency?: PriceCurrency
   saved?: ModelPricingSnapshot
   draft?: ModelPricingSnapshot
   isDraftChanged: boolean
@@ -100,27 +104,25 @@ const getExpressionSummary = (
   return t('Expression pricing')
 }
 
-export const getPriceSummary = (
-  row: ModelPricingSnapshot,
-  t: (key: string) => string
-) => {
+export const getPriceSummary = (row: ModelRow, t: (key: string) => string) => {
+  const symbol = getModelPriceCurrency(row.priceCurrency).symbol
   if (row.billingMode === 'tiered_expr') {
     return getExpressionSummary(row, t)
   }
   if (row.billingMode === 'per-request') {
-    return row.price ? `$${row.price} / ${t('request')}` : t('Unset price')
+    return row.price
+      ? `${symbol}${row.price} / ${t('request')}`
+      : t('Unset price')
   }
 
   const inputPrice = ratioToPrice(row.ratio)
   if (!inputPrice) return t('Unset price')
 
-  return `${t('Input')} $${inputPrice}`
+  return `${t('Input')} ${symbol}${inputPrice}`
 }
 
-export const getPriceDetail = (
-  row: ModelPricingSnapshot,
-  t: (key: string) => string
-) => {
+export const getPriceDetail = (row: ModelRow, t: (key: string) => string) => {
+  const symbol = getModelPriceCurrency(row.priceCurrency).symbol
   if (row.billingMode === 'tiered_expr') {
     return row.requestRuleExpr
       ? t('Includes request rules')
@@ -135,11 +137,11 @@ export const getPriceDetail = (
 
   const details = [
     row.completionRatio &&
-      `${t('Output')} $${ratioToPrice(row.completionRatio, inputPrice)}`,
+      `${t('Output')} ${symbol}${ratioToPrice(row.completionRatio, inputPrice)}`,
     row.cacheRatio &&
-      `${t('Cache')} $${ratioToPrice(row.cacheRatio, inputPrice)}`,
+      `${t('Cache')} ${symbol}${ratioToPrice(row.cacheRatio, inputPrice)}`,
     row.createCacheRatio &&
-      `${t('Cache write')} $${ratioToPrice(row.createCacheRatio, inputPrice)}`,
+      `${t('Cache write')} ${symbol}${ratioToPrice(row.createCacheRatio, inputPrice)}`,
   ]
     .filter(Boolean)
     .slice(0, 2)
@@ -311,9 +313,11 @@ export const getSnapshotSignature = (snapshot?: ModelPricingSnapshot) => {
 export const buildModelRow = (
   name: string,
   saved?: ModelPricingSnapshot,
-  draft?: ModelPricingSnapshot
+  draft?: ModelPricingSnapshot,
+  priceCurrency?: PriceCurrency
 ): ModelRow => ({
   ...(saved ?? draft ?? { name, billingMode: 'per-token', hasConflict: false }),
+  priceCurrency,
   saved,
   draft,
   isDraftChanged: getSnapshotSignature(saved) !== getSnapshotSignature(draft),

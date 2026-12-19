@@ -21,6 +21,7 @@ For commercial licensing, please contact support@quantumnous.com
  */
 import type { RequestRuleTrace } from '@/features/pricing/lib/billing-expr'
 import type { PolicyEvent } from '@/features/system-settings/request-policies/api'
+import type { PriceCurrency } from '@/lib/currency'
 import type { LocalizedTextValue } from '@/lib/localized-text'
 
 import type { UsageLog } from './data/schema'
@@ -279,6 +280,8 @@ export interface LogOtherData {
   cache_creation_tokens_1h?: number
   cache_creation_tokens_12h?: number
   claude?: boolean
+  /** Currency the billed model's list price is written in; absent on older rows, which were USD. */
+  price_currency?: PriceCurrency
   model_ratio?: number
   completion_ratio?: number
   model_price?: number
@@ -306,6 +309,7 @@ export interface LogOtherData {
   // expression; the matched tier and request-rule traces come from the actual
   // settlement run.
   billing_mode?: string
+  channel_ratio?: number
   billing_unit?: 'token' | 'request'
   fixed_price?: number
   image_count?: number

@@ -19,7 +19,15 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 )
 
-const pluginScheduledFailureDelay = 15 * time.Minute
+const (
+	pluginScheduledFailureDelay = 15 * time.Minute
+	// pluginStoredCheckTimeout bounds the check of a credential that a login
+	// or an import just stored, which the caller's response waits for.
+	pluginStoredCheckTimeout = 30 * time.Second
+	// pluginImportCheckBudget bounds the checks after one import, so a large
+	// batch does not hold its response; the timer checks the rest.
+	pluginImportCheckBudget = time.Minute
+)
 
 // The scheduler keeps timing and execution flags; credentials stay in channels.
 type pluginScheduledKey struct {
@@ -125,7 +133,7 @@ func (s *pluginScheduler) scan(channels []*model.Channel, now time.Time) {
 					entry.disabledPending, entry.lastDisabled = false, now
 				}
 				s.workers.Go(func() {
-					s.run(channel, plugin, key, entry, line, reason)
+					s.run(context.Background(), channel, plugin, key, entry, line, reason)
 				})
 			default:
 			}
@@ -188,11 +196,74 @@ func (s *pluginScheduler) disabled(channel *model.Channel, usingKey string, now 
 	s.workers.Go(func() {
 		// A disable returns immediately, including when all four slots are busy.
 		s.slots <- struct{}{}
-		s.run(channel, plugin, key, entry, line, "disabled")
+		s.run(context.Background(), channel, plugin, key, entry, line, "disabled")
 	})
 }
 
-func (s *pluginScheduler) run(channel *model.Channel, plugin *jsplugin.LoadedPlugin, key pluginScheduledKey, entry *pluginScheduledEntry, line, reason string) {
+// checkNow runs the scheduled hook of the key at index of the channel at once,
+// on the caller's goroutine, and keeps the entry as a timer run would. A login
+// or an import calls it for the credential it just stored, so the account shows
+// its quota, and one that is used up is disabled, before the response returns.
+// A key that is running, or four running hooks, leave the check to the timer.
+// ctx bounds the call.
+func (s *pluginScheduler) checkNow(ctx context.Context, channelID, index int) {
+	s.checkIdentity(ctx, channelID, index, 0)
+}
+
+func (s *pluginScheduler) checkIdentity(ctx context.Context, channelID, index int, expected uint64) {
+	if !common.IsMasterNode {
+		return
+	}
+	channel, err := model.GetChannelById(channelID, true)
+	if err != nil {
+		return
+	}
+	plugin, ok := PluginOfChannel(channel)
+	if !ok || !plugin.HasProviderHook("scheduled") || !scheduledChannelEligible(channel) {
+		return
+	}
+	lines := pluginCredentialKeyLines(channel)
+	if index < 0 || index >= len(lines) || !scheduledKeyEligible(channel, plugin, index, lines[index]) {
+		return
+	}
+	if expected != 0 && scheduledKeyIdentity(plugin, lines[index]) != expected {
+		return // The slot now belongs to another account.
+	}
+	key := pluginScheduledKey{channel.Id, index}
+	s.mu.Lock()
+	if s.entries == nil {
+		s.entries = make(map[pluginScheduledKey]*pluginScheduledEntry)
+	}
+	entry := s.entries[key]
+	identity := scheduledKeyIdentity(plugin, lines[index])
+	if entry == nil || !entry.running && entry.identity != identity {
+		entry = &pluginScheduledEntry{identity: identity, lastStatus: scheduledKeyStatus(channel, index)}
+		s.entries[key] = entry
+	}
+	entry.seen = true
+	if entry.running {
+		s.mu.Unlock()
+		return
+	}
+	if s.slots == nil {
+		s.slots = make(chan struct{}, 4)
+	}
+	select {
+	case s.slots <- struct{}{}:
+	default:
+		s.mu.Unlock()
+		return
+	}
+	entry.running = true
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, pluginStoredCheckTimeout)
+	defer cancel()
+	s.run(ctx, channel, plugin, key, entry, lines[index], "timer")
+}
+
+// run calls the hook of one key and records the outcome on its entry. The
+// caller has taken a slot and marked the entry running.
+func (s *pluginScheduler) run(ctx context.Context, channel *model.Channel, plugin *jsplugin.LoadedPlugin, key pluginScheduledKey, entry *pluginScheduledEntry, line, reason string) {
 	delay := pluginScheduledFailureDelay
 	status := 0
 	disabledByHook := false
@@ -220,7 +291,7 @@ func (s *pluginScheduler) run(channel *model.Channel, plugin *jsplugin.LoadedPlu
 			}
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), pluginCredentialHookTimeout)
+	ctx, cancel := context.WithTimeout(ctx, pluginCredentialHookTimeout)
 	defer cancel()
 	var err error
 	delay, status, disabledByHook, err = runScheduledPlugin(ctx, channel, plugin, key.index, line, reason)
@@ -309,6 +380,7 @@ func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsp
 			callCtx.DisabledReason, _ = current.GetOtherInfo()["status_reason"].(string)
 		}
 	}
+	checkStarted := time.Now()
 	result, err := plugin.CallScheduled(PluginCredentialHookContext(ctx, plugin, hookCtx.BaseURL, proxy), callCtx)
 	if err != nil {
 		return 0, 0, false, err
@@ -369,6 +441,10 @@ func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsp
 	if result.Balance != nil {
 		_, balanceErr = UpdatePluginKeyBalances(stored, map[int]model.ChannelBalanceDetail{keyIndex: {BalanceResult: *result.Balance}})
 	}
+	if plugin.Meta.Key == "codex" && status == common.ChannelStatusEnabled && result.KeyStatus != "auto_disabled" && result.Balance != nil && balanceErr == nil {
+		id := responseResource{channel.Id, scheduledKeyIdentity(plugin, prepared)}
+		id.confirmCapacity(checkStarted, result.Balance.Windows)
+	}
 	if statusChanged {
 		params := map[string]any{"Name": stored.Name, "Id": stored.Id, "Reason": statusReason}
 		subject, content := i18n.MsgChannelNotifyEnabledSubject, i18n.MsgChannelNotifyEnabledContent
@@ -400,7 +476,7 @@ func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsp
 // secrets. Credential data changes on refresh; account identity stays stable.
 func scheduledKeyIdentity(plugin *jsplugin.LoadedPlugin, line string) uint64 {
 	identity := "key\x00" + line
-	if credential, ok := jsplugin.ParseCredential(line); ok {
+	if credential, ok := jsplugin.ParseCredential(line); ok && credential.AccountID != "" {
 		identity = "account\x00" + credential.AccountID
 	}
 	sum := sha256.Sum256([]byte(plugin.Meta.Key + "\x00" + identity))

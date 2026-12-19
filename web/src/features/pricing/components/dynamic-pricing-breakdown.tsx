@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
+import type { PriceCurrency } from '@/lib/currency'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -69,6 +70,8 @@ import type { BillingUsageSchema, BillingUsageUnit } from '../types'
 type DynamicPricingBreakdownProps = {
   modelName?: string
   billingExpr: string | null | undefined
+  /** Currency the model's list price is written in; missing means USD. */
+  priceCurrency?: PriceCurrency
   /**
    * Label of the tier that fired for the current request. When provided,
    * the corresponding row is highlighted and tagged as "Matched". Used by
@@ -94,7 +97,7 @@ type DynamicPricingBreakdownProps = {
   usageSchema?: BillingUsageSchema
   taskPriceOptions?: Pick<
     DynamicPriceOptions,
-    'showRechargePrice' | 'priceRate' | 'usdExchangeRate'
+    'showRechargePrice' | 'priceRate' | 'usdExchangeRate' | 'priceCurrency'
   >
   /**
    * Settlement usage facts from the consume log. Used to highlight the
@@ -295,6 +298,7 @@ function nextOccurrenceKey(
 export function DynamicPricingBreakdown({
   modelName,
   billingExpr,
+  priceCurrency,
   matchedTierLabel,
   matchedBillingUnit,
   matchedFixedPrice,
@@ -310,6 +314,16 @@ export function DynamicPricingBreakdown({
   const currency = useSystemConfigStore((s) => s.config.currency)
 
   const { symbol, rate } = useMemo(() => {
+    // A CNY list price is shown as written: the site bills ¥1 the same as $1.
+    if (priceCurrency === 'CNY' && currency.quotaDisplayType !== 'CUSTOM') {
+      return {
+        symbol: '¥',
+        rate:
+          currency.quotaDisplayType === 'CNY'
+            ? currency.usdExchangeRate || 1
+            : 1,
+      }
+    }
     if (currency.quotaDisplayType === 'CNY') {
       return { symbol: '¥', rate: currency.usdExchangeRate || 1 }
     }
@@ -320,7 +334,11 @@ export function DynamicPricingBreakdown({
       }
     }
     return { symbol: '$', rate: 1 }
-  }, [currency])
+  }, [currency, priceCurrency])
+  const breakdownPriceOptions = useMemo(
+    () => ({ ...taskPriceOptions, priceCurrency }),
+    [taskPriceOptions, priceCurrency]
+  )
 
   const { tiers, ruleGroups } = useMemo(() => {
     const split = splitBillingExprAndRequestRules(expr)
@@ -587,7 +605,7 @@ export function DynamicPricingBreakdown({
                                   symbol,
                                   rate,
                                   t,
-                                  taskPriceOptions,
+                                  breakdownPriceOptions,
                                   i18n.language
                                 )
                               : '-'}
@@ -706,7 +724,7 @@ export function DynamicPricingBreakdown({
                         symbol,
                         rate,
                         t,
-                        taskPriceOptions,
+                        breakdownPriceOptions,
                         i18n.language
                       )}
                     </span>

@@ -16,212 +16,184 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useState } from 'react'
+import { Box, CircleDollarSign, Clock3, FileText, Info } from 'lucide-react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { IconBadge } from '@/components/ui/icon-badge'
-import { Skeleton } from '@/components/ui/skeleton'
-import { getUserQuotaDates } from '@/features/dashboard/api'
-import { useModelStatCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
+import { QuotaDetailsPopover } from '@/components/quota-details-popover'
+import type { ModelUsageSummary } from '@/features/dashboard/api'
+import { MetricTile } from '@/features/dashboard/components/overview/metric-tile'
 import {
-  buildQueryParams,
   calculateDashboardStats,
-  getDefaultDays,
-} from '@/features/dashboard/lib'
-import type {
-  QuotaDataItem,
-  DashboardFilters,
-} from '@/features/dashboard/types'
+  safeDivide,
+} from '@/features/dashboard/lib/stats'
+import type { QuotaDataItem } from '@/features/dashboard/types'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
-import { computeTimeRange } from '@/lib/time'
-import { cn } from '@/lib/utils'
-import { useAuthStore } from '@/stores/auth-store'
+import {
+  formatCompactNumber,
+  formatLogQuota,
+  formatNumber,
+  formatTokenVolume,
+} from '@/lib/format'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 interface LogStatCardsProps {
-  filters?: DashboardFilters
-  onDataUpdate?: (data: QuotaDataItem[], loading: boolean) => void
+  data: QuotaDataItem[]
+  summary?: ModelUsageSummary
+  minutes: number
+  loading: boolean
+  failed: boolean
 }
 
-const MAX_INLINE_STAT_CHARS = 7
-
-function formatStatNumber(value: number, locale: Intl.LocalesArgument) {
-  const fullValue = formatNumber(value, locale)
-  const displayValue =
-    fullValue.length > MAX_INLINE_STAT_CHARS
-      ? formatCompactNumber(value, locale)
-      : fullValue
-
-  return {
-    displayValue,
-    fullValue,
-  }
+function TokenBreakdown(props: { summary: ModelUsageSummary }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const summary = props.summary
+  const counts = [
+    { label: t('Input'), tokens: summary.input_tokens },
+    { label: t('Output'), tokens: summary.output_tokens },
+  ]
+  const cache = `${t('Cache')}: ${formatTokenVolume(summary.cache_tokens, 2)}`
+  const details = [
+    ...counts,
+    { label: t('Cache'), tokens: summary.cache_tokens },
+    { label: t('Cache Read'), tokens: summary.cache_read_tokens },
+    { label: t('Cache Write'), tokens: summary.cache_write_tokens },
+  ]
+  return (
+    <div className='flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5'>
+      {counts.map((item) => (
+        <span
+          key={item.label}
+          className='whitespace-nowrap'
+          title={formatNumber(item.tokens, locale)}
+        >
+          {item.label}: {formatTokenVolume(item.tokens, 2)}
+          <span aria-hidden className='hidden @min-[14rem]/tile:inline'>
+            {' /'}
+          </span>
+        </span>
+      ))}
+      <QuotaDetailsPopover
+        title={t('Token Breakdown')}
+        triggerLabel={`${cache} · ${t('Token Breakdown')}`}
+        className='w-auto'
+        triggerClassName='gap-1 py-0 text-xs'
+        details={details.map((item) => ({
+          label: item.label,
+          value: formatNumber(item.tokens, locale),
+        }))}
+        description={
+          summary.cache_read_tokens + summary.cache_write_tokens >
+          summary.cache_tokens
+            ? t(
+                'Overlapping cache reads and writes are counted only once in the total.'
+              )
+            : undefined
+        }
+      >
+        <span>{cache}</span>
+        <Info aria-hidden />
+      </QuotaDetailsPopover>
+    </div>
+  )
 }
 
 export function LogStatCards(props: LogStatCardsProps) {
-  const { i18n } = useTranslation()
-  const statCardsConfig = useModelStatCardsConfig()
-  const user = useAuthStore((state) => state.auth.user)
-  const isAdmin = !!(user?.role && user.role >= 10)
-  const [stats, setStats] = useState<ReturnType<
-    typeof calculateDashboardStats
-  > | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(false)
-
-  const [timeRangeMinutes, setTimeRangeMinutes] = useState(0)
-
-  const { filters, onDataUpdate } = props
-
-  useEffect(() => {
-    const abortController = new AbortController()
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLoading(true)
-
-    setError(false)
-    onDataUpdate?.([], true)
-
-    const timeRange = computeTimeRange(
-      getDefaultDays(filters?.time_granularity),
-      filters?.start_timestamp,
-      filters?.end_timestamp
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  useSystemConfigStore((state) => state.config.currency)
+  // The hourly chart can lag behind the log. Never mix its totals with live details.
+  const summary = props.summary
+  const fallback = useMemo(
+    () => (summary ? undefined : calculateDashboardStats(props.data)),
+    [summary, props.data]
+  )
+  const count = summary?.count ?? fallback?.totalCount ?? 0
+  const tokens = summary
+    ? summary.input_tokens + summary.output_tokens + summary.cache_tokens
+    : (fallback?.totalTokens ?? 0)
+  const quota = summary?.quota ?? fallback?.totalQuota ?? 0
+  const cost = formatLogQuota(quota)
+  const duration = summary?.average_use_time
+  const standard = summary?.standard_quota
+  const standardCost =
+    standard != null && standard > quota ? formatLogQuota(standard) : null
+  const status = {
+    centered: true,
+    loading: props.loading,
+    failed: props.failed,
+  }
+  const ready = !props.loading && !props.failed
+  const number = (value: number) => {
+    const full = formatNumber(value, locale)
+    return (
+      <span title={full}>
+        {full.length > 7 ? formatCompactNumber(value, locale) : full}
+      </span>
     )
-    const timeDiff = (timeRange.end_timestamp - timeRange.start_timestamp) / 60
-    setTimeRangeMinutes(timeDiff)
-
-    void getUserQuotaDates(buildQueryParams(timeRange, filters), isAdmin)
-      .then((res) => {
-        if (abortController.signal.aborted) return
-        const data = res?.data || []
-        setStats(calculateDashboardStats(data))
-        onDataUpdate?.(data, false)
-      })
-      .catch(() => {
-        if (abortController.signal.aborted) return
-        setStats(null)
-        setError(true)
-        onDataUpdate?.([], false)
-      })
-      .finally(() => {
-        if (!abortController.signal.aborted) {
-          setLoading(false)
-        }
-      })
-
-    return () => {
-      abortController.abort()
-    }
-  }, [filters, isAdmin, onDataUpdate])
-
-  const adaptedStats = {
-    rpm: stats?.totalCount ?? 0,
-    quota: stats?.totalQuota ?? 0,
-    tpm: stats?.totalTokens ?? 0,
-    cacheRead: stats?.totalCacheReadTokens ?? 0,
-    cacheCreation: stats?.totalCacheCreationTokens ?? 0,
+  }
+  let costHint = null
+  if (ready && count > 0) {
+    costHint =
+      standardCost && standardCost !== cost ? (
+        <>
+          {t('Standard')} <s>{standardCost}</s>
+        </>
+      ) : (
+        <>
+          {t('Per request')} {formatLogQuota(quota / count)}
+        </>
+      )
   }
 
-  const items = statCardsConfig.map((config) => {
-    const rawValue = config.getValue(adaptedStats, timeRangeMinutes)
-    const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-    const formatted =
-      config.key === 'quota'
-        ? {
-            displayValue: formatQuota(rawValue),
-            fullValue: formatQuota(rawValue),
-          }
-        : formatStatNumber(rawValue, locale)
-
-    return {
-      key: config.key,
-      title: config.title,
-      value: formatted.displayValue,
-      fullValue: formatted.fullValue,
-      desc: config.description,
-      icon: config.icon,
-      iconTone: config.iconTone,
-    }
-  })
-
   return (
-    <div className='overflow-hidden rounded-lg border'>
-      <div className='divide-border/60 grid min-w-0 grid-cols-2 divide-x sm:grid-cols-3 lg:grid-cols-7'>
-        {items.map((it, idx) => {
-          const Icon = it.icon
-          let valueContent
-          if (loading) {
-            valueContent = (
-              <div className='mt-1 flex flex-col gap-1 sm:mt-2 sm:gap-1.5'>
-                <Skeleton className='h-5 w-16 sm:h-7 sm:w-20' />
-                <Skeleton className='hidden h-3.5 w-28 md:block' />
-              </div>
-            )
-          } else if (error) {
-            valueContent = (
-              <>
-                <div className='text-muted-foreground mt-1 font-mono text-base leading-tight font-bold tracking-tight tabular-nums sm:mt-2 sm:text-2xl sm:leading-normal'>
-                  --
-                </div>
-                <div className='text-muted-foreground/40 mt-1 hidden text-xs md:block'>
-                  {it.desc}
-                </div>
-              </>
-            )
-          } else {
-            valueContent = (
-              <>
-                <div
-                  className='text-foreground mt-1 max-w-full truncate font-mono text-base leading-tight font-bold tracking-tight tabular-nums sm:mt-2 sm:text-2xl sm:leading-normal'
-                  title={it.fullValue}
-                >
-                  {it.value}
-                </div>
-                <div className='text-muted-foreground/60 mt-1 hidden text-xs md:block'>
-                  {it.desc}
-                </div>
-              </>
-            )
-          }
-
-          return (
-            <div
-              key={it.key}
-              role='group'
-              aria-label={it.title}
-              aria-busy={loading}
-              className={cn(
-                'min-w-0 px-2.5 py-1.5 sm:px-3 sm:py-4 xl:px-4',
-                idx === items.length - 1 &&
-                  items.length % 2 !== 0 &&
-                  'col-span-2 sm:col-span-1'
-              )}
-            >
-              <div className='flex min-w-0 items-center gap-1.5 sm:gap-2'>
-                <IconBadge
-                  tone={it.iconTone}
-                  size='stat'
-                  className='size-4 rounded-sm sm:size-7 sm:rounded-md [&>svg]:size-2.5 sm:[&>svg]:size-3.5'
-                >
-                  <Icon />
-                </IconBadge>
-                <div
-                  className='text-muted-foreground truncate text-[11px] leading-4 font-medium tracking-wide uppercase sm:text-xs sm:tracking-wider'
-                  title={it.title}
-                >
-                  {it.title}
-                </div>
-              </div>
-
-              {valueContent}
-            </div>
-          )
-        })}
-      </div>
-      {/*<p className='text-muted-foreground border-t px-3 py-2 text-xs'>*/}
-      {/*  {t(*/}
-      {/*    'Cache usage is recorded only after the upgrade; historical data is not backfilled.'*/}
-      {/*  )}*/}
-      {/*</p>*/}
+    <div className='grid min-w-0 grid-cols-2 gap-3 @4xl:grid-cols-4'>
+      <MetricTile
+        {...status}
+        icon={FileText}
+        tone='blue'
+        label={t('Total requests')}
+        value={number(count)}
+        hint={
+          ready ? (
+            <>
+              {t('Average RPM')} {number(safeDivide(count, props.minutes))}
+            </>
+          ) : null
+        }
+      />
+      <MetricTile
+        {...status}
+        icon={Box}
+        tone='amber'
+        label={t('Total tokens')}
+        value={
+          <span title={formatNumber(tokens, locale)}>
+            {formatTokenVolume(tokens, 2)}
+          </span>
+        }
+        hint={ready && summary ? <TokenBreakdown summary={summary} /> : null}
+      />
+      <MetricTile
+        {...status}
+        icon={CircleDollarSign}
+        tone='emerald'
+        label={t('Total spent')}
+        value={
+          <span className='text-emerald-700 dark:text-emerald-400' title={cost}>
+            {cost}
+          </span>
+        }
+        hint={costHint}
+      />
+      <MetricTile
+        {...status}
+        icon={Clock3}
+        tone='violet'
+        label={t('Average duration')}
+        value={duration == null ? '—' : `${duration.toFixed(2)}s`}
+      />
     </div>
   )
 }

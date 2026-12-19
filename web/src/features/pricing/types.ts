@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 // ----------------------------------------------------------------------------
 // Pricing Types
 // ----------------------------------------------------------------------------
+import type { PriceCurrency } from '@/lib/currency'
 
 export type PricingVendor = {
   id: number
@@ -67,6 +68,8 @@ export type PricingModel = {
   vendor_name?: string
   vendor_icon?: string
   vendor_description?: string
+  /** Currency the model's list price is written in; missing means USD. */
+  price_currency?: PriceCurrency
   quota_type: number
   model_ratio: number
   completion_ratio: number
@@ -81,6 +84,8 @@ export type PricingModel = {
   supported_endpoint_types?: string[]
   key?: string
   group_ratio?: Record<string, number>
+  /** Distinct channel multipliers, ascending. Groups without a discount are omitted. */
+  channel_ratios?: Record<string, number[]>
   /** Billing mode (e.g. "tiered_expr") used to flag dynamic pricing */
   billing_mode?: string
   /** Raw expression describing dynamic / tiered billing */

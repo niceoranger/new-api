@@ -56,6 +56,7 @@ const codexOption: TaskPluginOption = {
   provider: true,
   login: true,
   import: true,
+  account_login: true,
 }
 const claudeOption: TaskPluginOption = {
   key: 'claude',
@@ -264,18 +265,32 @@ beforeEach(() => {
       return { data: { success: true, data: importResult } }
     }
     if (/^\/api\/channel\/\d+\/plugin_login$/.test(url)) {
+      // A server sign-in comes back as its account form.
+      const server = (body as { server?: boolean }).server === true
       return {
         data: {
           success: true,
           data: {
-            flow: 'flow-1',
-            step: {
-              type: 'device',
-              user_code: 'ABCD-EFGH',
-              verification_uri: 'https://auth.openai.com/codex/device',
-              interval: 30,
-              expires_at: Math.floor(Date.now() / 1000) + 600,
-            },
+            flow: server ? 'server-flow' : 'flow-1',
+            step: server
+              ? {
+                  type: 'fields',
+                  fields: [
+                    {
+                      name: 'password',
+                      label: 'Password',
+                      type: 'password',
+                      required: true,
+                    },
+                  ],
+                }
+              : {
+                  type: 'device',
+                  user_code: 'ABCD-EFGH',
+                  verification_uri: 'https://auth.openai.com/codex/device',
+                  interval: 30,
+                  expires_at: Math.floor(Date.now() / 1000) + 600,
+                },
           },
         },
       }
@@ -316,13 +331,58 @@ test('shows pool channels with each account status and quota window', async () =
   const rowB = findAccountRow('dev-b@example.com')
   expect(within(rowA).getByText('Enabled')).toBeVisible()
   expect(within(rowA).getByText('5-hour window')).toBeVisible()
-  expect(within(rowA).getByText('36% used')).toBeVisible()
+  expect(within(rowA).getByText('Quota 65%')).toBeVisible()
   expect(within(rowA).getByText(/Resets at/)).toBeVisible()
   expect(within(rowB).getByText('Needs login')).toBeVisible()
   expect(
     within(rowB).getByText('ChatGPT account quota is used up')
   ).toBeVisible()
-  expect(within(rowB).getByText('100% used')).toBeVisible()
+  expect(within(rowB).getByText('Quota 0%')).toBeVisible()
+})
+
+test('shows the quota failure reason under the last reading and under Not synced', async () => {
+  channels = [
+    poolChannel({
+      id: 7,
+      name: 'Main Pool',
+      channel_info: multiKeyInfo,
+      balance_detail: {
+        keys: {
+          '0': {
+            windows: [{ name: { en: 'Weekly window' }, used: 20, limit: 100 }],
+            error: 'ChatGPT usage request failed with status 403',
+          },
+          '1': { windows: [], error: 'plugin credential needs a new login' },
+        },
+      },
+    }),
+  ]
+  credentials = {
+    7: [
+      { index: 0, label: 'dev-a@example.com' },
+      { index: 1, label: 'dev-b@example.com' },
+    ],
+  }
+  keyStatuses = {
+    7: [
+      { index: 0, status: 1 },
+      { index: 1, status: 1 },
+    ],
+  }
+  await renderPool()
+  await screen.findByText('dev-a@example.com')
+
+  const rowA = findAccountRow('dev-a@example.com')
+  expect(within(rowA).getByText('Quota 80%')).toBeVisible()
+  expect(
+    within(rowA).getByText('ChatGPT usage request failed with status 403')
+  ).toBeVisible()
+
+  const rowB = findAccountRow('dev-b@example.com')
+  expect(within(rowB).getByText('Not synced')).toBeVisible()
+  expect(
+    within(rowB).getByText('plugin credential needs a new login')
+  ).toBeVisible()
 })
 
 test('pool cards scroll in the page content area instead of being clipped', async () => {
@@ -372,7 +432,7 @@ test('refreshing quota and disabling an account call the channel APIs', async ()
   )
 })
 
-test('adding an account opens the login dialog with the device code', async () => {
+test('adding a Codex account signs in on the server and asks for the password', async () => {
   const user = userEvent.setup()
   await renderPool()
   await screen.findByText('dev-a@example.com')
@@ -380,12 +440,79 @@ test('adding an account opens the login dialog with the device code', async () =
   await user.click(screen.getByRole('button', { name: 'Add account' }))
 
   const dialog = await screen.findByRole('dialog', { name: 'Log in to Codex' })
-  expect(await within(dialog).findByText('ABCD-EFGH')).toBeVisible()
+  expect(await within(dialog).findByLabelText('Password *')).toBeVisible()
+  expect(
+    within(dialog).getByText(
+      'The account is signed in from this server, which keeps its password and 2FA secret to sign in again.'
+    )
+  ).toBeVisible()
+  expect(
+    within(dialog).getByRole('button', {
+      name: 'Sign in in a browser instead',
+    })
+  ).toBeVisible()
   expect(api.post).toHaveBeenCalledWith(
     '/api/channel/7/plugin_login',
-    { add: true },
+    { add: true, server: true },
     expect.anything()
   )
+})
+
+test('logging in again signs in on the server for a plugin the gateway signs in to', async () => {
+  const user = userEvent.setup()
+  await renderPool()
+  await screen.findByText('dev-a@example.com')
+
+  await user.click(
+    within(findAccountRow('dev-a@example.com')).getByRole('button', {
+      name: 'Log in again',
+    })
+  )
+
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Log in again to Codex',
+  })
+  expect(await within(dialog).findByLabelText('Password *')).toBeVisible()
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/channel/7/plugin_login',
+    { key_index: 0, server: true },
+    expect.anything()
+  )
+})
+
+test('logging in again on another provider keeps the login in a browser', async () => {
+  channels = [
+    poolChannel({
+      id: 9,
+      name: 'Claude Pool',
+      models: 'claude-sonnet-4-5',
+      setting: JSON.stringify({ task_plugin_key: 'claude' }),
+    }),
+  ]
+  credentials = {
+    9: [{ index: 0, label: 'max@example.com', account_id: 'acct-max' }],
+  }
+  keyStatuses = { 9: [{ index: 0, status: 1 }] }
+  const user = userEvent.setup()
+  await renderPool()
+  await screen.findByText('max@example.com')
+
+  await user.click(screen.getByRole('button', { name: 'Log in again' }))
+
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Log in again to Claude',
+  })
+  expect(await within(dialog).findByText('ABCD-EFGH')).toBeVisible()
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/channel/9/plugin_login',
+    { key_index: 0 },
+    expect.anything()
+  )
+  expect(
+    within(dialog).queryByRole('button', {
+      name: 'Sign in in a browser instead',
+    })
+  ).not.toBeInTheDocument()
 })
 
 test('an empty pool offers creating a channel and validates its form', async () => {

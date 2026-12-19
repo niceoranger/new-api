@@ -23,7 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadgeTypeContext } from '@/components/status-badge'
 
-import { CHANNEL_STATUS } from '../constants'
+import { CHANNEL_STATUS, CHANNEL_TYPE_TASK_PLUGIN } from '../constants'
 import { isTagAggregateRow, parseGroupsList } from '../lib'
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
@@ -34,7 +34,7 @@ const SENSITIVE_MASK = '••••'
 /**
  * Bespoke channel card for the card view. Reuses every column's existing cell
  * renderer via `flexRender`, so the table's information and interactions are
- * preserved: row selection, provider/multi-key/IO.NET type badge, id,
+ * preserved: row selection, provider/multi-key/IO.NET type badge,
  * name/remark + warning icons, status (with tooltips), groups, inline
  * priority/weight spinners, balance refresh, response/test times, tag
  * expand-collapse, and the per-row (or per-tag) actions menu.
@@ -51,6 +51,8 @@ function ChannelCardComponent({
   const { t } = useTranslation()
   const { sensitiveVisible } = useChannels()
   const isTagRow = isTagAggregateRow(row.original)
+  const showQuotaAccountCounts =
+    !isTagRow && row.original.type === CHANNEL_TYPE_TASK_PLUGIN
   const cells = row.getAllCells()
 
   const renderCell = (id: string) => {
@@ -110,14 +112,7 @@ function ChannelCardComponent({
           priority/response and weight/last tested on the right. */}
         <StatusBadgeTypeContext.Provider value='text'>
           <div className='grid grid-cols-[minmax(0,1fr)_auto_auto] items-start gap-3'>
-            <div className='min-w-0 overflow-hidden text-sm'>
-              {!isTagRow && (
-                <div className={labelClass}>
-                  #{sensitiveVisible ? row.original.id : SENSITIVE_MASK}
-                </div>
-              )}
-              {nameCell}
-            </div>
+            <div className='min-w-0 overflow-hidden text-sm'>{nameCell}</div>
             <div
               data-column-id='priority'
               className='flex min-w-0 flex-col gap-1'
@@ -131,7 +126,11 @@ function ChannelCardComponent({
             </div>
             <dl className='col-span-3 grid grid-cols-subgrid gap-y-1'>
               <div className='row-span-2 grid min-w-0 grid-rows-subgrid'>
-                <dt className={labelClass}>{t('Used / Remaining')}</dt>
+                <dt className={labelClass}>
+                  {showQuotaAccountCounts
+                    ? t('Quota status')
+                    : t('Used / Remaining')}
+                </dt>
                 <dd className='min-w-0 text-sm tabular-nums [&_[data-slot=status-badge]]:!ml-0 [&>div]:ml-0 [&>div]:flex-wrap [&>div]:gap-x-3'>
                   {balanceCell ?? (
                     <span className='text-muted-foreground'>-</span>

@@ -23,14 +23,22 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { VChart } from '@visactor/react-vchart'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ThemeProvider } from '@/context/theme-provider'
+import type { QuotaDataItem } from '@/features/dashboard/types'
 import { api } from '@/lib/api'
 import { formatQuota } from '@/lib/format'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useThemeColor } from '@/lib/theme-color'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -53,6 +61,15 @@ function at(year: number, month: number, day: number, hour = 0): number {
 
 let client: QueryClient
 let usageRequests: Array<{ start: number; end: number }>
+let usageRows: QuotaDataItem[]
+let healthRows: Array<{
+  status: number
+  response_time: number
+  success_rate?: number
+  requests?: number
+  successes?: number
+}>
+let failedEndpoints: Set<string>
 
 // Shape of the chart spec this overview renders, reduced to the inked parts.
 type TrendSpec = {
@@ -67,6 +84,9 @@ beforeEach(() => {
   vi.setSystemTime(NOW)
   window.localStorage.clear()
   usageRequests = []
+  usageRows = []
+  healthRows = []
+  failedEndpoints = new Set()
   vi.mocked(VChart).mockClear()
   // What `useThemeColor` hands back for the clear-blue ink in light mode.
   vi.mocked(useThemeColor).mockReturnValue('rgba(25, 53, 74, 1.00)')
@@ -83,6 +103,9 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false } },
   })
   vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (failedEndpoints.has(url)) {
+      return { data: { success: false, message: 'Unavailable' } }
+    }
     switch (url) {
       case '/api/status':
         return {
@@ -113,10 +136,10 @@ beforeEach(() => {
           start: params.start_timestamp,
           end: params.end_timestamp,
         })
-        return { data: { success: true, data: [] } }
+        return { data: { success: true, data: usageRows } }
       }
       case '/api/channels/status':
-        return { data: { success: true, data: [] } }
+        return { data: { success: true, data: healthRows } }
       case '/api/notice':
         return { data: 'Welcome to **the gateway**' }
       default:
@@ -153,6 +176,83 @@ async function renderOverview(theme?: 'light' | 'dark') {
 }
 
 describe('console overview', () => {
+  it('keeps the six account metrics separate from the selected trend period', async () => {
+    usageRows = [
+      {
+        created_at: at(2026, 11, 1, 23),
+        count: 7,
+        quota: 500000,
+        token_used: 30,
+      },
+      {
+        created_at: at(2026, 11, 2),
+        count: 2,
+        quota: 1000000,
+        token_used: 150,
+      },
+    ]
+    healthRows = [
+      { status: 1, response_time: 1200, success_rate: 98 },
+      { status: 2, response_time: 4000, success_rate: 96 },
+    ]
+    await renderOverview()
+    const tiles = within(
+      screen.getByRole('region', { name: 'Usage at a glance' })
+    )
+    expect(tiles.getAllByRole('group')).toHaveLength(6)
+    const requests = tiles.getByRole('group', { name: 'console.todayRequests' })
+    expect(await within(requests).findByText('2')).toBeVisible()
+    expect(
+      tiles.getByRole('group', { name: 'console.todayCost' })
+    ).toHaveTextContent(formatQuota(1000000))
+    expect(
+      tiles.getByRole('group', { name: 'console.todayTokens' })
+    ).toHaveTextContent('150')
+    expect(
+      tiles.getByRole('group', { name: 'console.health.latency' })
+    ).toHaveTextContent('1.20s')
+    expect(
+      screen.getByRole('region', { name: 'Channel health' })
+    ).toHaveTextContent('97%')
+    expect(screen.getByRole('list', { name: 'Groups' })).toHaveTextContent(
+      'Default group'
+    )
+    await userEvent
+      .setup()
+      .click(screen.getByRole('tab', { name: 'Last 30 days' }))
+    expect(within(requests).getByText('2')).toBeVisible()
+  })
+
+  it('shows missing data instead of zero when the usage service rejects a request', async () => {
+    failedEndpoints.add('/api/data/self')
+    await renderOverview()
+    const requests = screen.getByRole('group', {
+      name: 'console.todayRequests',
+    })
+    expect(await within(requests).findByText('—')).toBeVisible()
+    expect(screen.getByRole('group', { name: 'API Keys' })).toHaveTextContent(
+      '3'
+    )
+  })
+
+  it('hides disabled key and wallet shortcuts and skips the key query', async () => {
+    client.setQueryData(STATUS_QUERY_KEY, {
+      SidebarModulesAdmin: JSON.stringify({
+        console: { enabled: true, token: false },
+        personal: { enabled: true, topup: false },
+      }),
+    })
+    await renderOverview()
+    await waitFor(() => expect(usageRequests).toHaveLength(2))
+    expect(screen.queryByText('Create API Key')).not.toBeInTheDocument()
+    expect(screen.queryByText('Recharge')).not.toBeInTheDocument()
+    expect(
+      vi
+        .mocked(api.get)
+        .mock.calls.some(([url]) => url.startsWith('/api/token/'))
+    ).toBe(false)
+  })
+
   it('opens on the last 7 days under the dashboard title', async () => {
     await renderOverview()
 

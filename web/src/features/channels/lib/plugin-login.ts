@@ -75,7 +75,8 @@ export type PluginLoginInput =
   | { poll: true }
 
 export type PluginLoginRequest =
-  | { kind: 'start' }
+  /** `server` signs in from the gateway instead of walking the plugin's login. */
+  | { kind: 'start'; server?: boolean }
   | { kind: 'continue'; input: PluginLoginInput }
 
 export type PluginLoginState = {
@@ -90,6 +91,8 @@ export type PluginLoginState = {
   error: unknown
   /** The server ended this flow, so only a new login can go on. */
   ended: boolean
+  /** The flow on screen signs in from the gateway, not in a browser. */
+  server: boolean
 }
 
 export type PluginLoginEvent =
@@ -106,6 +109,7 @@ export const INITIAL_PLUGIN_LOGIN_STATE: PluginLoginState = {
   request: null,
   error: null,
   ended: false,
+  server: false,
 }
 
 function pollInterval(value: number | undefined, fallback: number): number {
@@ -154,12 +158,17 @@ export function pluginLoginReducer(
           ...INITIAL_PLUGIN_LOGIN_STATE,
           status: 'busy',
           request: event.request,
+          server: event.request.server ?? false,
         }
       }
       return { ...state, status: 'busy', request: event.request, error: null }
     case 'started':
       return applyStep(
-        { ...INITIAL_PLUGIN_LOGIN_STATE, flow: event.flow },
+        {
+          ...INITIAL_PLUGIN_LOGIN_STATE,
+          flow: event.flow,
+          server: state.server,
+        },
         event.step
       )
     case 'received':

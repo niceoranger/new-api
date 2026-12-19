@@ -40,6 +40,7 @@ import {
   type ModelRatioData,
 } from '@/features/system-settings/models/model-pricing-sheet'
 import { api } from '@/lib/api'
+import type { PriceCurrency } from '@/lib/currency'
 import { usePricingPreferencesStore } from '@/stores/pricing-preferences-store'
 import {
   DEFAULT_CURRENCY_CONFIG,
@@ -95,7 +96,8 @@ it('reads preview prices and billing metadata from the common data envelope', as
 
 function renderEditor(
   data: Partial<ModelRatioData> = {},
-  usageSchema?: BillingUsageSchema
+  usageSchema?: BillingUsageSchema,
+  priceCurrency?: PriceCurrency
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -116,6 +118,7 @@ function renderEditor(
           ...entry,
         }}
         usageSchema={usageSchema}
+        priceCurrency={priceCurrency}
         onDirtyChange={dirty}
       />
     </QueryClientProvider>
@@ -630,6 +633,29 @@ it('defaults to USD, remembers a currency choice and restores it when reopened',
   ).toHaveTextContent('Site currency (CNY)')
 })
 
+it('edits a CNY-priced model in CNY as written, whatever the console currency or the saved choice', async () => {
+  // The fixture console shows CNY at 7 and the saved choice is the site currency,
+  // which would show the price as 14 and convert it back on save.
+  usePricingPreferencesStore.setState({ currency: 'site' })
+  const editor = renderEditor({}, undefined, 'CNY')
+  const selector = screen.getByRole('combobox', { name: 'Pricing currency' })
+  expect(selector).toHaveTextContent('Chinese yuan (CNY)')
+  expect(selector).toBeDisabled()
+  expect(screen.getByRole('textbox', { name: 'Input price' })).toHaveValue('2')
+  expect(await commit(editor.ref)).toMatchObject({ ratio: '1' })
+})
+
+it('keeps the raw expression in the model’s own currency when prices are entered in another', async () => {
+  const expr = 'tier("custom", max(p * 2, 100))'
+  const editor = renderEditor({
+    billingMode: 'tiered_expr',
+    billingExpr: expr,
+  })
+  await selectCurrency('Site currency (CNY)')
+  expect(screen.getByText('Expression (USD)')).toBeVisible()
+  expect(await commit(editor.ref)).toMatchObject({ billingExpr: expr })
+})
+
 it('opens currency help by keyboard and restores focus after Escape', async () => {
   renderEditor()
   const user = userEvent.setup()
@@ -640,7 +666,7 @@ it('opens currency help by keyboard and restores focus after Escape', async () =
     name: 'About pricing currency',
   })
   expect(
-    within(dialog).getByText(/The system always bills in USD/)
+    within(dialog).getByText(/This site bills ¥1 the same as \$1/)
   ).toBeVisible()
   expect(
     within(dialog).getByText('Current exchange rate: 1 USD = 7 CNY')

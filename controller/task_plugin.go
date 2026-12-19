@@ -1004,6 +1004,7 @@ func GetTaskPluginOptions(c *gin.Context) {
 				"login":           parts.Login,
 				"refresh":         parts.Refresh,
 				"import":          parts.Import,
+				"account_login":   service.SupportsAccountLogin(meta.Key) && parts.Import,
 
 				// The channel form of a provider or task channel.
 				"channelConfig":      loaded.Meta.ChannelConfig,

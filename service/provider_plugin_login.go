@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/accountlogin"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 )
@@ -81,10 +82,12 @@ type PluginLoginResult struct {
 // every write, so the compare-and-swap on the whole payload never confuses
 // two states.
 type pluginLoginPayload struct {
-	Seq             int64               `json:"seq"`
-	ChannelID       int                 `json:"channel_id"`
-	KeyIndex        *int                `json:"key_index"`
-	Add             bool                `json:"add,omitempty"`
+	Seq       int64 `json:"seq"`
+	ChannelID int   `json:"channel_id"`
+	KeyIndex  *int  `json:"key_index"`
+	Add       bool  `json:"add,omitempty"`
+	// Server signs in on the gateway instead of walking the plugin's login.
+	Server          bool                `json:"server,omitempty"`
 	CodeVerifier    string              `json:"code_verifier"`
 	Nonce           string              `json:"nonce"`
 	Session         json.RawMessage     `json:"session,omitempty"`
@@ -136,48 +139,82 @@ func randomURLToken() (string, error) {
 // credential, an index logs in again on that key line. add keeps the account
 // of a single-key channel next to the new one; see StorePluginLoginCredential.
 func StartPluginLogin(ctx context.Context, identity PluginLoginIdentity, channelID int, keyIndex *int, add bool) (PluginLoginResult, error) {
-	if add && keyIndex != nil {
-		return PluginLoginResult{}, common.NewMessage("Adding an account cannot target an existing credential")
-	}
-	channel, err := model.GetChannelById(channelID, true)
-	if err != nil {
-		return PluginLoginResult{}, common.NewMessage("Channel does not exist")
-	}
-	plugin, err := loginPluginOfChannel(channel)
+	flow, err := newPluginLoginFlow(identity, channelID, keyIndex, add, false)
 	if err != nil {
 		return PluginLoginResult{}, err
 	}
-	var credential json.RawMessage
+	step, err := flow.call(ctx, nil)
+	if err != nil {
+		return PluginLoginResult{}, err
+	}
+	return flow.result(step), nil
+}
+
+// StartPluginAccountLogin signs in to an account from the gateway, for a
+// plugin the gateway signs in itself: the line logged in again signs in with
+// the account kept on it, and any other login asks for the account first.
+func StartPluginAccountLogin(ctx context.Context, identity PluginLoginIdentity, channelID int, keyIndex *int, add bool) (PluginLoginResult, error) {
+	flow, err := newPluginLoginFlow(identity, channelID, keyIndex, add, true)
+	if err != nil {
+		return PluginLoginResult{}, err
+	}
+	step, err := flow.accountStep(ctx)
+	if err != nil {
+		return PluginLoginResult{}, err
+	}
+	return flow.result(step), nil
+}
+
+// newPluginLoginFlow opens a login flow on a channel and holds it until its
+// first step returns.
+func newPluginLoginFlow(identity PluginLoginIdentity, channelID int, keyIndex *int, add, server bool) (*pluginLoginFlow, error) {
+	if add && keyIndex != nil {
+		return nil, common.NewMessage("Adding an account cannot target an existing credential")
+	}
+	channel, err := model.GetChannelById(channelID, true)
+	if err != nil {
+		return nil, common.NewMessage("Channel does not exist")
+	}
+	plugin, err := loginPluginOfChannel(channel)
+	if err != nil {
+		return nil, err
+	}
+	// The sign-in's credential reaches the plugin through its import hook.
+	if server && (!SupportsAccountLogin(plugin.Meta.Key) || !plugin.HasProviderHook("importCredential")) {
+		return nil, common.NewMessage("This plugin's accounts are signed in in a browser")
+	}
+	flow := pluginLoginFlow{plugin: plugin, channel: channel, identity: identity}
 	if keyIndex != nil {
 		lines := pluginCredentialKeyLines(channel)
 		if *keyIndex < 0 || *keyIndex >= len(lines) {
-			return PluginLoginResult{}, common.NewMessage("Credential index out of range")
+			return nil, common.NewMessage("Credential index out of range")
 		}
 		if stored, ok := jsplugin.ParseCredential(lines[*keyIndex]); ok && stored.Plugin == plugin.Meta.Key {
-			credential = stored.Data
+			flow.credential, flow.label, flow.accountLogin = stored.Data, stored.Label, stored.AccountLogin
 		}
 	}
 	verifier, err := randomURLToken()
 	if err != nil {
-		return PluginLoginResult{}, err
+		return nil, err
 	}
 	nonce, err := randomURLToken()
 	if err != nil {
-		return PluginLoginResult{}, err
+		return nil, err
 	}
 	now := time.Now()
-	payload := pluginLoginPayload{
+	flow.payload = pluginLoginPayload{
 		ChannelID:    channelID,
 		KeyIndex:     keyIndex,
 		Add:          add,
+		Server:       server,
 		CodeVerifier: verifier,
 		Nonce:        nonce,
 		// The first call holds the flow until it returns its first step.
-		ClaimedUntil: now.Add(pluginLoginClaimTTL).Unix(),
+		ClaimedUntil: now.Add(pluginLoginHold(server)).Unix(),
 	}
-	encoded, err := common.Marshal(payload)
+	encoded, err := common.Marshal(flow.payload)
 	if err != nil {
-		return PluginLoginResult{}, err
+		return nil, err
 	}
 	token, _, err := model.CreateAuthFlow(model.AuthFlowCreate{
 		Purpose:   model.AuthFlowPurposePluginLogin,
@@ -188,14 +225,10 @@ func StartPluginLogin(ctx context.Context, identity PluginLoginIdentity, channel
 		ExpiresAt: now.Add(PluginLoginFlowTTL),
 	})
 	if err != nil {
-		return PluginLoginResult{}, err
+		return nil, err
 	}
-	flow := pluginLoginFlow{token: token, plugin: plugin, channel: channel, identity: identity, payload: payload, stored: string(encoded), credential: credential}
-	step, err := flow.call(ctx, nil)
-	if err != nil {
-		return PluginLoginResult{}, err
-	}
-	return flow.result(step), nil
+	flow.token, flow.stored = token, string(encoded)
+	return &flow, nil
 }
 
 // ContinuePluginLogin submits the browser's input to the current step.
@@ -240,6 +273,13 @@ func ContinuePluginLogin(ctx context.Context, identity PluginLoginIdentity, chan
 	case input.Fields != nil && !input.Poll && input.CallbackURL == "":
 		if flow.payload.Step != jsplugin.LoginStepFields {
 			return PluginLoginResult{}, common.NewMessage("This login step does not accept this input")
+		}
+		if flow.payload.Server {
+			step, err := flow.submitAccount(ctx, input.Fields)
+			if err != nil {
+				return PluginLoginResult{}, err
+			}
+			return flow.result(step), nil
 		}
 		if pluginInput, err = flow.fieldsInput(input.Fields); err != nil {
 			return PluginLoginResult{}, err
@@ -316,6 +356,11 @@ type pluginLoginFlow struct {
 	payload    pluginLoginPayload
 	stored     string
 	credential json.RawMessage
+	// label and accountLogin are those of the line a login replaces.
+	label        string
+	accountLogin *jsplugin.AccountLogin
+	// login is the account a sign-in on the gateway stores with its credential.
+	login *jsplugin.AccountLogin
 }
 
 func (f *pluginLoginFlow) match() model.AuthFlowMatch {
@@ -367,7 +412,7 @@ func loadPluginLoginFlow(identity PluginLoginIdentity, token, pluginKey string) 
 		lines := pluginCredentialKeyLines(channel)
 		if *payload.KeyIndex < len(lines) {
 			if credential, ok := jsplugin.ParseCredential(lines[*payload.KeyIndex]); ok && credential.Plugin == plugin.Meta.Key {
-				flow.credential = credential.Data
+				flow.credential, flow.label, flow.accountLogin = credential.Data, credential.Label, credential.AccountLogin
 			}
 		}
 	}
@@ -457,12 +502,21 @@ func (f *pluginLoginFlow) fieldsInput(fields map[string]string) (any, error) {
 // claimAndCall takes the current step for this submit, so a repeated or
 // concurrent submit of it cannot call the plugin again, and calls login.
 func (f *pluginLoginFlow) claimAndCall(ctx context.Context, input any) (PluginLoginStepView, error) {
+	return f.claimAndRun(ctx, func(ctx context.Context) (PluginLoginStepView, error) {
+		return f.call(ctx, input)
+	})
+}
+
+// claimAndRun takes the current step for this submit, so a repeated or
+// concurrent submit of it cannot run it again, and runs it: the plugin's
+// login, or the sign-in of a server flow.
+func (f *pluginLoginFlow) claimAndRun(ctx context.Context, run func(context.Context) (PluginLoginStepView, error)) (PluginLoginStepView, error) {
 	if f.claimed() {
 		return PluginLoginStepView{}, common.NewMessage("Login step is already in progress")
 	}
 	claimed := f.payload
 	claimed.Seq++
-	claimed.ClaimedUntil = time.Now().Add(pluginLoginClaimTTL).Unix()
+	claimed.ClaimedUntil = time.Now().Add(pluginLoginHold(f.payload.Server)).Unix()
 	encoded, err := common.Marshal(claimed)
 	if err != nil {
 		return PluginLoginStepView{}, err
@@ -475,7 +529,16 @@ func (f *pluginLoginFlow) claimAndCall(ctx context.Context, input any) (PluginLo
 		return PluginLoginStepView{}, common.NewMessage("Login step is already in progress")
 	}
 	f.payload, f.stored = claimed, string(encoded)
-	return f.call(ctx, input)
+	return run(ctx)
+}
+
+// pluginLoginHold is how long a submit holds its step; a sign-in on the
+// gateway runs a browser before the plugin call.
+func pluginLoginHold(server bool) time.Duration {
+	if server {
+		return pluginAccountLoginTimeout + pluginLoginClaimTTL
+	}
+	return pluginLoginClaimTTL
 }
 
 // claimed reports a submit that is still running on the current step.
@@ -483,7 +546,7 @@ func (f *pluginLoginFlow) claimed() bool {
 	return f.payload.ClaimedUntil > time.Now().Unix()
 }
 
-// call runs login while the flow is claimed and stores its result.
+// call runs the plugin's login while the flow is claimed and stores its step.
 func (f *pluginLoginFlow) call(ctx context.Context, input any) (PluginLoginStepView, error) {
 	codeChallenge := sha256.Sum256([]byte(f.payload.CodeVerifier))
 	hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pluginCredentialHookTimeout)
@@ -508,6 +571,12 @@ func (f *pluginLoginFlow) call(ctx context.Context, input any) (PluginLoginStepV
 		}
 		return PluginLoginStepView{}, common.NewMessage("Plugin login failed: {{error}}", map[string]any{"error": "the plugin returned an invalid step"})
 	}
+	return f.store(step)
+}
+
+// store writes the step a login returned and frees the flow for its next
+// submit; a done step stores the credential.
+func (f *pluginLoginFlow) store(step jsplugin.LoginStep) (PluginLoginStepView, error) {
 	if step.Type == jsplugin.LoginStepDone {
 		return f.finish(step)
 	}
@@ -595,17 +664,97 @@ func (f *pluginLoginFlow) finish(step jsplugin.LoginStep) (PluginLoginStepView, 
 		revoke()
 		return PluginLoginStepView{}, common.NewMessage("Login flow is invalid or has expired")
 	}
-	view, err := StorePluginLoginCredential(f.payload.ChannelID, f.plugin.Meta.Key, f.payload.KeyIndex, f.payload.Add, *step.Result)
+	view, err := StorePluginLoginCredential(f.payload.ChannelID, f.plugin.Meta.Key, f.payload.KeyIndex, f.payload.Add, *step.Result, f.login)
 	if err != nil {
 		f.logFailure("store_failed")
 		revoke()
 		return PluginLoginStepView{}, err
 	}
+	scheduledPlugins.checkNow(context.Background(), f.payload.ChannelID, view.Index)
 	return PluginLoginStepView{Type: jsplugin.LoginStepDone, Credential: &view}, nil
 }
 
 func (f *pluginLoginFlow) logFailure(category string) {
 	common.SysLog(common.LogText("plugin login failed: plugin=%s channel_id=%d step=%s category=%s", f.plugin.Meta.Key, f.payload.ChannelID, f.payload.Step, category))
+}
+
+// accountStep is the first step of a server flow: the sign-in itself when the
+// line keeps its account, else the form that asks for the account.
+func (f *pluginLoginFlow) accountStep(ctx context.Context) (PluginLoginStepView, error) {
+	if f.accountLogin != nil && f.accountLogin.Password != "" {
+		return f.signIn(ctx, *f.accountLogin)
+	}
+	email := f.accountEmail()
+	fields := make([]jsplugin.LoginField, 0, 3)
+	if email == "" {
+		fields = append(fields, jsplugin.LoginField{Name: "email", Label: jsplugin.LocalizedText{"en": "Email", "zh": "邮箱", "zh-TW": "郵箱"}, Type: "text", Required: true})
+	}
+	fields = append(fields,
+		jsplugin.LoginField{Name: "password", Label: jsplugin.LocalizedText{"en": "Password", "zh": "密码", "zh-TW": "密碼"}, Type: "password", Required: true,
+			Description: jsplugin.LocalizedText{"en": "The account is signed in from the gateway, which keeps its password and 2FA secret to sign in again",
+				"zh": "账号由网关登录，密码和两步验证密钥会保存下来用于以后登录", "zh-TW": "帳號由閘道登入，密碼和兩步驗證金鑰會保存下來用於以後登入"}},
+		jsplugin.LoginField{Name: "totp_secret", Label: jsplugin.LocalizedText{"en": "2FA secret", "zh": "两步验证密钥", "zh-TW": "兩步驗證金鑰"}, Type: "password",
+			Placeholder: jsplugin.LocalizedText{"en": "Only for an account with an authenticator app", "zh": "仅用于开了验证器的账号", "zh-TW": "僅用於開了驗證器的帳號"}},
+	)
+	return f.store(jsplugin.LoginStep{Type: jsplugin.LoginStepFields, Fields: fields})
+}
+
+// accountEmail is the email of the account a server flow signs in to when its
+// form does not ask for one: the account of the line, or its label when that
+// is an email.
+func (f *pluginLoginFlow) accountEmail() string {
+	if f.accountLogin != nil && f.accountLogin.Email != "" {
+		return f.accountLogin.Email
+	}
+	if strings.Contains(f.label, "@") {
+		return f.label
+	}
+	return ""
+}
+
+// submitAccount signs in with the account the form of a server flow submitted.
+func (f *pluginLoginFlow) submitAccount(ctx context.Context, fields map[string]string) (PluginLoginStepView, error) {
+	if _, err := f.fieldsInput(fields); err != nil {
+		return PluginLoginStepView{}, err
+	}
+	login, err := accountLoginOf(f.accountEmail(), fields)
+	if err != nil {
+		return PluginLoginStepView{}, err
+	}
+	return f.claimAndRun(ctx, func(ctx context.Context) (PluginLoginStepView, error) {
+		return f.signIn(ctx, login)
+	})
+}
+
+// accountLoginOf reads the account of a server flow from its form; the email
+// is the line's unless the form asks for one. The account is checked as the
+// batch import checks an account line.
+func accountLoginOf(email string, fields map[string]string) (jsplugin.AccountLogin, error) {
+	if value := strings.TrimSpace(fields["email"]); value != "" {
+		email = value
+	}
+	encoded, err := common.Marshal(map[string]string{"email": email, "password": fields["password"], "totp_secret": fields["totp_secret"]})
+	if err != nil {
+		return jsplugin.AccountLogin{}, err
+	}
+	credential, err := accountlogin.ParseCredentialLine(string(encoded))
+	if err != nil {
+		return jsplugin.AccountLogin{}, common.NewMessage("Sign-in failed: {{error}}", map[string]any{"error": err.Error()})
+	}
+	return jsplugin.AccountLogin{Email: credential.Email, Password: credential.Password, TOTPSecret: credential.TOTPSecret}, nil
+}
+
+// signIn signs in on the gateway and stores the credential with the
+// account. A failed sign-in leaves the step to be submitted again.
+func (f *pluginLoginFlow) signIn(ctx context.Context, login jsplugin.AccountLogin) (PluginLoginStepView, error) {
+	result, err := signInPluginAccount(ctx, f.channel, f.plugin, accountlogin.Credential{Email: login.Email, Password: login.Password, TOTPSecret: login.TOTPSecret})
+	if err != nil {
+		f.logFailure("account_login")
+		f.release(f.payload)
+		return PluginLoginStepView{}, common.NewMessage("Sign-in failed: {{error}}", map[string]any{"error": truncateText(pluginAccountLoginFailure(err), 512)})
+	}
+	f.login = &login
+	return f.store(jsplugin.LoginStep{Type: jsplugin.LoginStepDone, Result: &result})
 }
 
 // pluginAccountLoggedIn reports whether a credential of the plugin on any
@@ -631,8 +780,9 @@ func pluginAccountLoggedIn(pluginKey, accountID string) bool {
 // otherwise the key), and re-enables what the host disabled for want of a
 // login. add on a single-key channel holding one line keeps that line as the
 // first key and turns the channel multi-key: a plugin credential is always
-// one line, so no key is split or dropped.
-func StorePluginLoginCredential(channelID int, pluginKey string, keyIndex *int, add bool, result jsplugin.CredentialResult) (PluginCredentialView, error) {
+// one line, so no key is split or dropped. login is the account the gateway
+// signed in with; a line logged in again without one keeps the account it has.
+func StorePluginLoginCredential(channelID int, pluginKey string, keyIndex *int, add bool, result jsplugin.CredentialResult, login *jsplugin.AccountLogin) (PluginCredentialView, error) {
 	var view PluginCredentialView
 	err := model.UpdateTaskPluginChannelLocked(channelID, func(channel *model.Channel, others []*model.Channel) error {
 		if channel.GetSetting().TaskPluginKey != pluginKey {
@@ -644,15 +794,21 @@ func StorePluginLoginCredential(channelID int, pluginKey string, keyIndex *int, 
 		lines := pluginCredentialKeyLines(channel)
 		index := len(lines)
 		toMultiKey := false
+		account := login
 		switch {
 		case keyIndex != nil:
 			if *keyIndex < 0 || *keyIndex >= len(lines) {
 				return common.NewMessage("Credential index out of range")
 			}
 			index = *keyIndex
-			if stored, ok := jsplugin.ParseCredential(lines[index]); ok && stored.Plugin == pluginKey &&
-				stored.AccountID != "" && result.AccountID != "" && stored.AccountID != result.AccountID {
-				return common.NewMessage("Logged in to a different account than the credential being replaced")
+			if stored, ok := jsplugin.ParseCredential(lines[index]); ok && stored.Plugin == pluginKey {
+				// The account just signed in with is the newer one.
+				if login == nil {
+					account = stored.AccountLogin
+				}
+				if stored.AccountID != "" && result.AccountID != "" && stored.AccountID != result.AccountID {
+					return common.NewMessage("Logged in to a different account than the credential being replaced")
+				}
 			}
 		case channel.ChannelInfo.IsMultiKey:
 			// The credential becomes a new line.
@@ -683,13 +839,14 @@ func StorePluginLoginCredential(channelID int, pluginKey string, keyIndex *int, 
 			}
 		}
 		credential := jsplugin.Credential{
-			Plugin:    pluginKey,
-			Data:      result.Credential,
-			Headers:   result.Headers,
-			Query:     result.Query,
-			ExpiresAt: result.ExpiresAt,
-			AccountID: result.AccountID,
-			Label:     result.Label,
+			Plugin:       pluginKey,
+			Data:         result.Credential,
+			Headers:      result.Headers,
+			Query:        result.Query,
+			ExpiresAt:    result.ExpiresAt,
+			AccountID:    result.AccountID,
+			Label:        result.Label,
+			AccountLogin: account,
 		}
 		line, err := credential.Line()
 		if err != nil {

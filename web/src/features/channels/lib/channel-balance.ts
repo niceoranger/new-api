@@ -25,7 +25,11 @@ import {
 } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
-import type { ChannelBalanceResult, ChannelBalanceWindow } from '../types'
+import type {
+  ChannelBalanceDetail,
+  ChannelBalanceResult,
+  ChannelBalanceWindow,
+} from '../types'
 
 /**
  * A balance amount in the currency the upstream reports it in. A USD amount
@@ -88,4 +92,73 @@ export function formatChannelBalanceSummary(
     return i18next.t('{{percent}}% used', { percent })
   }
   return formatCurrencyFromUSD(usdBalance, options)
+}
+
+function getWindowRemainingPercent(
+  window: ChannelBalanceWindow
+): number | null {
+  if (!(window.limit > 0)) return null
+  const remaining = ((window.limit - window.used) / window.limit) * 100
+  return Math.max(0, Math.min(100, remaining))
+}
+
+function isWeeklyWindow(window: ChannelBalanceWindow): boolean {
+  const labels =
+    typeof window.name === 'string'
+      ? [window.name]
+      : Object.values(window.name ?? {})
+  return labels.some((label) => /weekly|每周|每週/i.test(label))
+}
+
+export type QuotaAccountState = 'tight' | 'sufficient'
+
+/** Classifies one account from its quota windows; null when neither. */
+export function classifyQuotaAccount(
+  account: ChannelBalanceResult
+): QuotaAccountState | null {
+  const windows = (account.windows ?? []).filter((window) => window.limit > 0)
+  if (windows.length === 0) {
+    return account.unlimited === true ? 'sufficient' : null
+  }
+  const weekly = windows.filter(isWeeklyWindow)
+  const primary =
+    windows.find((window) => !isWeeklyWindow(window)) ?? windows[0]
+  const primaryRemaining = getWindowRemainingPercent(primary)
+  if (primaryRemaining === null) return null
+  const weeklyTight = weekly.some((window) => {
+    const remaining = getWindowRemainingPercent(window)
+    return remaining !== null && remaining < 10
+  })
+  if (primaryRemaining < 50 || weeklyTight) return 'tight'
+  if (primaryRemaining > 50) return 'sufficient'
+  return null
+}
+
+export type ChannelQuotaAccountCounts = {
+  tight: number
+  sufficient: number
+}
+
+/**
+ * Counts the accounts of a channel whose remaining quota is tight or
+ * sufficient. A multi-key channel has one account per key; a single-key
+ * channel has one account in its top-level result.
+ */
+export function countChannelQuotaAccounts(
+  detail: ChannelBalanceDetail | null | undefined
+): ChannelQuotaAccountCounts | null {
+  if (!detail) return null
+  const keyed = detail.keys ? Object.values(detail.keys) : []
+  const accounts = keyed.length > 0 ? keyed : [detail]
+  let tight = 0
+  let sufficient = 0
+  let classified = false
+  for (const account of accounts) {
+    const state = classifyQuotaAccount(account)
+    if (state === null) continue
+    classified = true
+    if (state === 'tight') tight += 1
+    else sufficient += 1
+  }
+  return classified ? { tight, sufficient } : null
 }
