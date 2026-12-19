@@ -200,7 +200,7 @@ it('keeps the API key pinned and exposes stream diagnostics and exact token coun
     '18,171',
     '1,366',
     '215.6K',
-    '92%',
+    '92.2%',
     '4.55s',
     '28s',
     '48.8 t/s',
@@ -397,7 +397,7 @@ it('ignores a username for personal logs and refreshes a failed query into a mob
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
   expect(screen.getByText('/v1/chat/completions')).toBeVisible()
   expect(screen.getByText('Metered')).toBeVisible()
-  expect(screen.getByText('92%')).toBeVisible()
+  expect(screen.getByText('92.2%')).toBeVisible()
   await user.click(token)
   expect(await screen.findByRole('dialog', { name: 'Token' })).toBeVisible()
 })

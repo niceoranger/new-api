@@ -16,10 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { TrendingDown } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { StatusBadge } from '@/components/status-badge'
 import { getModelPriceCurrencyLabel } from '@/lib/currency'
+import { formatPercent } from '@/lib/format'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { DEFAULT_TOKEN_UNIT } from '../constants'
@@ -29,6 +32,7 @@ import {
   getDynamicPriceUnitLabelKey,
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
+  type DynamicPriceEntry,
 } from '../lib/dynamic-price'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
@@ -71,10 +75,32 @@ export function PriceValue(props: PriceValueProps) {
   )
 }
 
+export function ModelDiscountBadge(props: { entries: DynamicPriceEntry[] }) {
+  const { t } = useTranslation()
+  const offer = props.entries.find((entry) => entry.discountPercent != null)
+  if (!offer?.discountPercent) return null
+
+  const percent = formatPercent(offer.discountPercent)
+  return (
+    <StatusBadge
+      icon={TrendingDown}
+      label={
+        offer.isStartingPrice
+          ? t('Up to {{percent}} off', { percent })
+          : t('{{percent}} off', { percent })
+      }
+      variant='red'
+      copyable={false}
+      className='bg-destructive/10 shrink-0 text-xs font-semibold text-[color-mix(in_oklab,var(--destructive)_72%,var(--foreground))] tabular-nums'
+    />
+  )
+}
+
 export function ModelPriceCell(props: {
   model: PricingModel
   options?: ModelPriceCellOptions
   showExpression?: boolean
+  showDiscount?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const model = useMemo(() => withBasePricing(props.model), [props.model])
@@ -109,6 +135,7 @@ export function ModelPriceCell(props: {
     ]
   )
   let metrics: Array<PriceValueProps & { label: string }>
+  let discountBadge = null
   const providerCaption = dynamic?.providerCount
     ? t('{{count}} providers', { count: dynamic.providerCount })
     : ''
@@ -145,29 +172,29 @@ export function ModelPriceCell(props: {
     const hasRequestPrice = dynamic.primaryEntries.some(
       (entry) => entry.unit === 'request' || entry.unit === 'image'
     )
-    metrics = dynamic.primaryEntries
-      .slice(0, hasRequestPrice ? 3 : 2)
-      .map((entry) => {
-        const unit = getDynamicPriceUnitLabelKey(entry)
-        const unitLabel = taskUsageUnitLabel(
-          entry,
-          i18n.language,
-          unit ? t(unit) : ''
-        )
-        let suffix = unitLabel ? `/${unitLabel}` : ''
-        if (hasRequestPrice && entry.unit === 'token') {
-          suffix = `/${t('{{unit}} tokens', { unit: tokenUnitLabel })}`
-        }
-        return {
-          label:
-            entry.labelKind === 'schema'
-              ? entry.shortLabel
-              : t(entry.shortLabel),
-          value: `${entry.formattedRange ?? entry.formatted}${suffix}`,
-          original: entry.originalFormatted,
-          isStartingPrice: entry.isStartingPrice,
-        }
-      })
+    const entries = dynamic.primaryEntries.slice(0, hasRequestPrice ? 3 : 2)
+    if (props.showDiscount) {
+      discountBadge = <ModelDiscountBadge entries={entries} />
+    }
+    metrics = entries.map((entry) => {
+      const unit = getDynamicPriceUnitLabelKey(entry)
+      const unitLabel = taskUsageUnitLabel(
+        entry,
+        i18n.language,
+        unit ? t(unit) : ''
+      )
+      let suffix = unitLabel ? `/${unitLabel}` : ''
+      if (hasRequestPrice && entry.unit === 'token') {
+        suffix = `/${t('{{unit}} tokens', { unit: tokenUnitLabel })}`
+      }
+      return {
+        label:
+          entry.labelKind === 'schema' ? entry.shortLabel : t(entry.shortLabel),
+        value: `${entry.formattedRange ?? entry.formatted}${suffix}`,
+        original: entry.originalFormatted,
+        isStartingPrice: entry.isStartingPrice,
+      }
+    })
     if (metrics.length === 0) {
       return (
         <span className='text-muted-foreground text-sm'>
@@ -281,11 +308,14 @@ export function ModelPriceCell(props: {
           </span>
         ))}
       </span>
-      <span
-        className='text-muted-foreground block text-xs font-normal break-words whitespace-normal sm:truncate'
-        title={caption}
-      >
-        {caption}
+      <span className='flex flex-wrap items-center gap-x-2 gap-y-1'>
+        <span
+          className='text-muted-foreground min-w-0 text-xs font-normal break-words whitespace-normal sm:truncate'
+          title={caption}
+        >
+          {caption}
+        </span>
+        {discountBadge}
       </span>
     </span>
   )

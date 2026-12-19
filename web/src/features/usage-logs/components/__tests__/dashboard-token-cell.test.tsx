@@ -53,7 +53,7 @@ it('adds separately reported Anthropic cache reads and writes to the input denom
   const trigger = screen.getByRole('button', {
     name: /Uncached input 20, Output 8/,
   })
-  expect(within(trigger).getByText('60%')).toBeVisible()
+  expect(within(trigger).getByText('60.0%')).toBeVisible()
   await user.click(trigger)
   const dialog = await screen.findByRole('dialog')
   expect(within(dialog).getByText('100')).toBeVisible()
@@ -75,7 +75,7 @@ it('caps overlapping reads and legacy split writes at total input without hiding
   const trigger = screen.getByRole('button', {
     name: /Uncached input 0, Output 8/,
   })
-  expect(within(trigger).getByText('90%')).toBeVisible()
+  expect(within(trigger).getByText('90.0%')).toBeVisible()
   await user.click(trigger)
   const dialog = await screen.findByRole('dialog')
   expect(within(dialog).getByText('18')).toBeVisible()
@@ -90,11 +90,21 @@ it('prefers the reported input total and does not display an impossible cache hi
       other={{ input_tokens_total: 80, cache_tokens: 60 }}
     />
   )
-  expect(screen.getByText('75%')).toBeVisible()
+  expect(screen.getByText('75.0%')).toBeVisible()
   expect(screen.getByText('20')).toBeVisible()
   rerender(<DashboardTokenCell log={log} other={{ cache_tokens: 60 }} />)
   expect(screen.queryByText(/%/)).not.toBeInTheDocument()
   expect(screen.getByText('60')).toBeVisible()
+})
+
+it('rounds cache hit rate to one decimal place', () => {
+  render(
+    <DashboardTokenCell
+      log={{ ...log, prompt_tokens: 300 }}
+      other={{ cache_tokens: 200 }}
+    />
+  )
+  expect(screen.getByText('66.7%')).toBeVisible()
 })
 
 it('updates full counts when the interface language changes and keeps compact cache units stable', async () => {

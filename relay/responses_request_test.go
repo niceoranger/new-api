@@ -10,11 +10,16 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pkg/requestpatch"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
@@ -23,6 +28,185 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestCodexResponsesCacheAffinity(t *testing.T) {
+	const raw = `{"model":"gpt-6.3-astra","prompt_cache_key":"private-cache-key","input":"hello"}`
+	const modelName = "gpt-6.3-astra"
+	const logPath = "admin_info.codex_cache"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Test-Session", r.Header.Get("Session-Id"))
+		w.Header().Set("Test-Thread", r.Header.Get("Thread-Id"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"completed","usage":{"input_tokens":1500,"output_tokens":10,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":1024}}}`)
+	}))
+	defer upstream.Close()
+
+	// Exercise the shared HTTP sender without needing a live Codex account.
+	for _, tc := range []struct {
+		name, clientSession, clientThread, override, source string
+		legacy, remove, off, ordinary                       bool
+	}{
+		{name: "generate", source: "prompt_cache_key"},
+		{name: "client", clientSession: "native-session", clientThread: "native-thread", source: "client"},
+		{name: "legacy aliases", clientSession: "old-session", clientThread: "old-thread", legacy: true, source: "client"},
+		{name: "channel override", clientSession: "original", override: "configured-session", source: "override"},
+		{name: "explicit removal", clientSession: "removed-session", remove: true, source: "removed"},
+		{name: "affinity disabled", off: true},
+		{name: "non Codex provider", ordinary: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+			c.Request.Header.Set("Content-Type", "application/json")
+			if tc.legacy {
+				c.Request.Header.Set("Session_id", tc.clientSession)
+				c.Request.Header.Set("Thread_id", tc.clientThread)
+			} else if tc.clientSession != "" {
+				c.Request.Header.Set("Session-Id", tc.clientSession)
+				c.Request.Header.Set("Thread-Id", tc.clientThread)
+			}
+			defer common.CleanupBodyStorage(c)
+			c.Set("id", 7)
+			c.Set("token_id", 2)
+			service.InitResponsesRouting(c, modelName)
+			if tc.off {
+				service.RequestPolicy(c).SessionMode = "off"
+			}
+			info := &relaycommon.RelayInfo{
+				RelayMode: relayconstant.RelayModeResponses, OriginModelName: modelName, RequestURLPath: "/v1/responses",
+				ChannelMeta: &relaycommon.ChannelMeta{
+					ChannelType: constant.ChannelTypeTaskPlugin, ChannelBaseUrl: upstream.URL,
+					ChannelSetting: dto.ChannelSettings{TaskPluginKey: "codex"},
+				},
+			}
+			if tc.ordinary {
+				info.ChannelSetting.TaskPluginKey = "another-provider"
+			}
+			if tc.override != "" {
+				info.HeadersOverride = map[string]any{"Session-Id": tc.override}
+			}
+			if tc.remove {
+				info.RequestPluginHeaders = []requestpatch.Effect{{Remove: []string{"session-id"}}}
+			}
+			adaptor := &openai.Adaptor{}
+			adaptor.Init(info)
+			result, err := adaptor.DoRequest(c, info, strings.NewReader(raw))
+			require.NoError(t, err)
+			resp := result.(*http.Response)
+			session, thread := resp.Header.Get("Test-Session"), resp.Header.Get("Test-Thread")
+			usage, apiErr := openai.OaiResponsesHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			assert.Equal(t, 1024, usage.PromptTokensDetails.CacheCreationTokensTotal())
+			other := model.NewLogOther()
+			service.AppendRelayLogAdminInfo(c, info, other)
+			log := other.JSONString()
+			diag := gjson.Get(log, logPath)
+			if tc.source == "" {
+				assert.Empty(t, session)
+				assert.Empty(t, thread)
+				assert.False(t, diag.Exists())
+				return
+			}
+			assert.Equal(t, tc.source, diag.Get("session_source").String())
+			assert.Equal(t, "0", diag.Get("cached_tokens").Raw)
+			assert.Equal(t, "1024", diag.Get("cache_write_tokens").Raw)
+			assert.False(t, gjson.Get(log, "codex_cache").Exists())
+			assert.NotContains(t, log, "private-cache-key")
+			if tc.remove {
+				assert.Empty(t, session)
+				assert.Empty(t, thread)
+				assert.False(t, diag.Get("session_id_present").Bool())
+				return
+			}
+			require.NotEmpty(t, session)
+			assert.True(t, diag.Get("session_id_present").Bool())
+			assert.NotEmpty(t, diag.Get("session_fp").String())
+			assert.NotContains(t, log, session)
+			assert.NotContains(t, log, thread)
+			switch tc.source {
+			case "client":
+				assert.Equal(t, tc.clientSession, session)
+				assert.Equal(t, tc.clientThread, thread)
+			case "override":
+				assert.Equal(t, tc.override, session)
+				assert.Equal(t, session, thread)
+			case "prompt_cache_key":
+				assert.NotContains(t, session, "private-cache-key")
+				assert.Equal(t, session, thread)
+			}
+		})
+	}
+}
+
+func TestCodexSessionScope(t *testing.T) {
+	const body = `{"prompt_cache_key":"stable"}`
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeCodex}}
+	session := func(user, token int, modelName, raw string) string {
+		t.Helper()
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+		defer common.CleanupBodyStorage(c)
+		c.Set("id", user)
+		c.Set("token_id", token)
+		service.InitResponsesRouting(c, modelName)
+		h := http.Header{}
+		service.ResponsesRoute(c).ApplyCodexCacheHeaders(c, info, h)
+		assert.Equal(t, h.Get("Session-Id"), h.Get("Thread-Id"))
+		return h.Get("Session-Id")
+	}
+	first := session(7, 2, "astra", body)
+	require.NotEmpty(t, first)
+	assert.Equal(t, first, session(7, 2, "astra", `{"input":"next turn","prompt_cache_key":"stable"}`))
+	assert.NotEqual(t, first, session(8, 2, "astra", body))
+	assert.NotEqual(t, first, session(7, 3, "astra", body))
+	assert.NotEqual(t, first, session(7, 2, "other", body))
+	assert.NotEqual(t, first, session(7, 2, "astra", `{"prompt_cache_key":"other"}`))
+	for _, raw := range []string{`{}`, `{"prompt_cache_key":" "}`, `{"prompt_cache_key":null}`, `{"prompt_cache_key":42}`, `{"conversation":"thread"}`} {
+		assert.Empty(t, session(7, 2, "astra", raw), raw)
+	}
+}
+
+func TestCodexCacheUsageStream(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for _, tc := range []struct {
+		name, details, read, write string
+	}{
+		{"reported hit", `{"cached_tokens":1024,"cache_write_tokens":0}`, "1024", "0"},
+		{"explicit miss", `{"cached_tokens":0}`, "0", "null"},
+		{"unreported", `{}`, "null", "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"prompt_cache_key":"stable"}`))
+			defer common.CleanupBodyStorage(c)
+			service.InitResponsesRouting(c, "astra")
+			route := service.ResponsesRoute(c)
+			info := &relaycommon.RelayInfo{
+				IsStream: true, DisablePing: true, RelayMode: relayconstant.RelayModeResponses,
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeCodex},
+			}
+			route.ApplyCodexCacheHeaders(c, info, http.Header{})
+			data := `data: {"type":"response.created","response":{"status":"in_progress","usage":{"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}}` + "\n\n" +
+				`data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1500,"output_tokens":10,"input_tokens_details":` + tc.details + `}}}` + "\n\ndata: [DONE]\n\n"
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(data))}
+			usage, apiErr := openai.OaiResponsesStreamHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			assert.Equal(t, 1500, usage.PromptTokens)
+			other := model.NewLogOther()
+			service.AppendRelayLogAdminInfo(c, info, other)
+			diag := gjson.Get(other.JSONString(), "admin_info.codex_cache")
+			assert.Equal(t, tc.read, diag.Get("cached_tokens").Raw)
+			assert.Equal(t, tc.write, diag.Get("cache_write_tokens").Raw)
+			info.ChannelType = constant.ChannelTypeOpenAI
+			route.ApplyCodexCacheHeaders(c, info, http.Header{})
+			retry := model.NewLogOther()
+			service.AppendRelayLogAdminInfo(c, info, retry)
+			assert.False(t, gjson.Get(retry.JSONString(), "admin_info.codex_cache").Exists())
+		})
+	}
+}
 
 func TestPrepareResponsesRequestDeepSeekEffectiveReasoning(t *testing.T) {
 	settings := model_setting.GetGlobalSettings()

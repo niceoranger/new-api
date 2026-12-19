@@ -75,12 +75,6 @@ function catalogData() {
 /** Answers the requests the pages make beyond the seeded queries. */
 function stubResponse(url: string) {
   if (url === '/api/status') return STATUS
-  if (url === '/api/perf-metrics/summary') {
-    return {
-      success: true,
-      data: { models: [], groups: [], recent_success_series: {} },
-    }
-  }
   // `/api/pricing` is only requested without seeded catalog data; keep it
   // pending so the page stays in its loading state.
   return new Promise(() => {})
@@ -160,6 +154,24 @@ describe('model list page', () => {
     expect(screen.getByRole('heading', { name: BETA })).toBeVisible()
   })
 
+  it('opens pricing and API details from the list without showing or fetching performance data', async () => {
+    const user = userEvent.setup()
+    await renderAt(`/pricing?search=${ALPHA}`, { catalog: true })
+
+    await user.click(screen.getByRole('button', { name: 'Details' }))
+    expect(
+      await screen.findByRole('tab', { name: 'Overview' })
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'API' })).toBeVisible()
+    expect(
+      screen.queryByRole('tab', { name: 'Performance' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Average latency')).not.toBeInTheDocument()
+    expect(
+      vi.mocked(api.get).mock.calls.map(([url]) => url)
+    ).not.toContainEqual(expect.stringMatching(/^\/api\/perf-metrics/))
+  })
+
   it('narrows the list from the search field without taking ⌘K from the console search', async () => {
     const user = userEvent.setup()
     await renderAt('/pricing', { catalog: true })
@@ -211,6 +223,12 @@ describe('model list page', () => {
 })
 
 describe('model details page', () => {
+  it('keeps performance available on the standalone model page', async () => {
+    await renderAt(`/pricing/${ALPHA}`, { catalog: true })
+    expect(screen.getByRole('tab', { name: 'Performance' })).toBeVisible()
+    expect(screen.getByText('Average latency')).toBeVisible()
+  })
+
   it('returns to the list with the filters it was opened with', async () => {
     const user = userEvent.setup()
     const router = await renderAt(`/pricing/${ALPHA}?sort=name&view=table`, {

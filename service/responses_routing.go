@@ -134,17 +134,19 @@ var responseOwners = hot.NewHotCache[[32]byte, responseResource](hot.LRU, 100000
 // ResponsesRouting is scoped to a single POST /v1/responses, not a WebSocket,
 // task submission, or SDK probe. The initial channel owns the failover list.
 type ResponsesRouting struct {
-	primary    int
-	backups    []int
-	group      string
-	model      string
-	stateful   bool
-	previous   bool
-	owner      responseResource
-	preference [32]byte
-	selected   responseResource
-	failure    responsesFailure
-	active     bool
+	primary      int
+	backups      []int
+	group        string
+	model        string
+	stateful     bool
+	previous     bool
+	owner        responseResource
+	preference   [32]byte
+	cacheBinding [32]byte
+	codexCache   *codexCacheDiagnostics
+	selected     responseResource
+	failure      responsesFailure
+	active       bool
 }
 
 func ResponsesRoute(c *gin.Context) *ResponsesRouting {
@@ -183,6 +185,12 @@ func InitResponsesRouting(c *gin.Context, modelName string) {
 		r.stateful = true
 		r.owner, _ = responseOwners.MustGet(responseBinding(c, modelName, "response", id))
 	}
+	if cache := fields[3].String(); cache != "" {
+		r.preference = responseBinding(c, modelName, "cache", cache)
+		if fields[3].Type == ojson.String && strings.TrimSpace(cache) != "" {
+			r.cacheBinding = r.preference
+		}
+	}
 	if id := fields[1].String(); id != "" {
 		r.stateful = true
 		if fields[2].String() != "" {
@@ -192,8 +200,6 @@ func InitResponsesRouting(c *gin.Context, modelName string) {
 		if r.owner.channel == 0 {
 			r.owner, _ = responseOwners.MustGet(r.preference)
 		}
-	} else if cache := fields[3].String(); cache != "" {
-		r.preference = responseBinding(c, modelName, "cache", cache)
 	}
 	c.Set(responsesRouteKey, r)
 }
@@ -257,6 +263,7 @@ func (r *ResponsesRouting) blocked(c *gin.Context, cooldown responseCooldown) *t
 func (r *ResponsesRouting) SelectKey(c *gin.Context, ch *model.Channel) (string, int, *types.NewAPIError) {
 	r.Release()
 	r.failure = responsesFailure{}
+	r.codexCache = nil
 	if r.primary == 0 {
 		r.primary, r.backups = ch.Id, common.ResponsesFailoverRoutes[ch.Id]
 		r.group = c.GetString("auto_group")

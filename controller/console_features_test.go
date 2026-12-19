@@ -427,6 +427,32 @@ func TestUserRequestSummaryDatabaseMatrix(t *testing.T) {
 
 			end := time.Now().Unix()
 			start := end - 3600
+			logs := []model.Log{
+				{UserId: 1, CreatedAt: end - 2*86400, Type: model.LogTypeConsume, PromptTokens: 30, UseTime: 3},
+				{UserId: 1, CreatedAt: start - 1, Type: model.LogTypeConsume, PromptTokens: 50, UseTime: 10},
+				{UserId: 1, CreatedAt: start, Type: model.LogTypeConsume, Quota: 10},
+				{UserId: 1, CreatedAt: start, Type: model.LogTypeConsume, PromptTokens: 80, CompletionTokens: 5, UseTime: 2},
+				{UserId: 1, CreatedAt: end, Type: model.LogTypeConsume, TokenId: 3, TokenName: "Model test", PromptTokens: 40, CompletionTokens: 25},
+				{UserId: 1, CreatedAt: end, Type: model.LogTypeConsume, TokenName: "Model test", PromptTokens: 90, UseTime: 80},
+				{UserId: 1, CreatedAt: end, Type: model.LogTypeError, PromptTokens: 60, UseTime: 40},
+				{UserId: 1, CreatedAt: end + 1, Type: model.LogTypeConsume, CompletionTokens: 90, UseTime: 20},
+				{UserId: 1, CreatedAt: end - 3*86400, Type: model.LogTypeConsume, UseTime: 120},
+				{UserId: 2, CreatedAt: end, Type: model.LogTypeConsume, PromptTokens: 1000, UseTime: 60},
+			}
+			for i := range logs {
+				require.NoError(t, model.LOG_DB.Create(&logs[i]).Error)
+			}
+			query := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d&user_id=2", start, end)
+			own := callLogHandler(t, GetUserRequestSummary, 1, common.RoleCommonUser, query)[0]
+			require.Equal(t, true, own["success"])
+			assert.Equal(t, map[string]any{"prompt_tokens": 120.0, "completion_tokens": 30.0, "average_use_time": 3.75}, own["data"])
+			empty := callLogHandler(t, GetUserRequestSummary, 3, common.RoleAdminUser, query)[0]
+			assert.Equal(t, map[string]any{"prompt_tokens": 0.0, "completion_tokens": 0.0, "average_use_time": nil}, empty["data"])
+			invalid := callLogHandler(t, GetUserRequestSummary, 1, common.RoleCommonUser, "start_timestamp=10&end_timestamp=9")[0]
+			assert.Equal(t, false, invalid["success"])
+
+			// A dedicated period avoids mixing historical overview latency with
+			// the dashboard and exercises both cache accounting conventions.
 			periodStart := start - 7200
 			periodEnd := periodStart + 60
 			for _, log := range []model.Log{

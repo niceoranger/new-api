@@ -42,7 +42,10 @@ import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getChannelStatus } from '@/features/channel-status/api'
-import { getUserQuotaDates } from '@/features/dashboard/api'
+import {
+  getUserQuotaDates,
+  getUserRequestSummary,
+} from '@/features/dashboard/api'
 import { getApiKeys } from '@/features/keys/api'
 import { ApiEndpointStrip } from '@/features/keys/components/api-endpoint-strip'
 import { formatLatency } from '@/features/performance-metrics/lib/format'
@@ -51,10 +54,10 @@ import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { toIntlLocale } from '@/i18n/languages'
 import {
-  formatCompactNumber,
   formatNumber,
   formatPercent,
   formatQuota,
+  formatTokenVolume,
 } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -138,7 +141,7 @@ function useChannelHealth() {
         : '—',
     }
   }, [query.data])
-  return { ...health, loading: query.isLoading, failed: query.isError }
+  return { ...health, loading: query.isLoading }
 }
 
 const shortcutClass =
@@ -363,6 +366,18 @@ export function ConsoleOverview() {
 
   // All windows use the same snapshot. Today's figures stay independent of the chart tabs.
   const [nowSec] = useState(() => Math.floor(Date.now() / 1000))
+  const midnight = new Date(nowSec * 1000).setHours(0, 0, 0, 0) / 1000
+  const summaryQuery = useQuery({
+    queryKey: ['overview', 'request-summary', user?.id, midnight, nowSec],
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(
+        await getUserRequestSummary(
+          { start_timestamp: midnight, end_timestamp: nowSec },
+          signal
+        )
+      ).data,
+    staleTime: 60_000,
+  })
   const usageWindow = useMemo(
     () => getUsageWindow(rangeDays, nowSec),
     [nowSec, rangeDays]
@@ -405,7 +420,6 @@ export function ConsoleOverview() {
     [usageQuery.data]
   )
   const { today, monthUsage } = useMemo(() => {
-    const midnight = new Date(nowSec * 1000).setHours(0, 0, 0, 0) / 1000
     const rows = monthQuery.data ?? []
     return {
       today: sumUsage(
@@ -415,7 +429,14 @@ export function ConsoleOverview() {
       ),
       monthUsage: sumUsage(rows).quota,
     }
-  }, [monthQuery.data, nowSec])
+  }, [midnight, monthQuery.data, nowSec])
+  const summary = summaryQuery.data
+  const duration = summary?.average_use_time
+  // The hourly usage rollup can lag behind logs. Keep the total and split on
+  // the same snapshot, using the rollup only if the summary is unavailable.
+  const todayTokens = summary
+    ? summary.prompt_tokens + summary.completion_tokens
+    : today.tokens
   const todayState = {
     loading: monthQuery.isLoading,
     failed: monthQuery.isError,
@@ -515,18 +536,46 @@ export function ConsoleOverview() {
               icon={Box}
               tone='amber'
               label={t('console.todayTokens')}
-              {...todayState}
-              value={formatCompactNumber(today.tokens, locale)}
-              hint={t('console.tokenHint')}
+              loading={
+                summaryQuery.isLoading || (!summary && todayState.loading)
+              }
+              failed={!summary && todayState.failed}
+              value={
+                <span title={formatNumber(todayTokens, locale)}>
+                  {formatTokenVolume(todayTokens)}
+                </span>
+              }
+              hint={
+                summary ? (
+                  <span className='flex flex-col @min-[10rem]/tile:block'>
+                    <span
+                      className='whitespace-nowrap'
+                      title={formatNumber(summary.prompt_tokens, locale)}
+                    >
+                      {t('Input')} {formatTokenVolume(summary.prompt_tokens)}
+                    </span>
+                    <span className='hidden @min-[10rem]/tile:inline'> / </span>
+                    <span
+                      className='whitespace-nowrap'
+                      title={formatNumber(summary.completion_tokens, locale)}
+                    >
+                      {t('Output')}{' '}
+                      {formatTokenVolume(summary.completion_tokens)}
+                    </span>
+                  </span>
+                ) : (
+                  t('console.tokenHint')
+                )
+              }
             />
             <MetricTile
               icon={Clock3}
               tone='rose'
               label={t('console.health.latency')}
-              value={health.latency}
-              loading={health.loading}
-              failed={health.failed}
-              hint={t('console.health.serving')}
+              value={duration == null ? '—' : `${duration.toFixed(1)}s`}
+              loading={summaryQuery.isLoading}
+              failed={summaryQuery.isError}
+              hint={t('Average duration of past requests')}
             />
           </section>
           <div className='grid min-w-0 items-start gap-4 @4xl/overview:grid-cols-[minmax(0,2fr)_minmax(17rem,1fr)] @4xl/overview:gap-5'>

@@ -82,6 +82,29 @@ func GetUserQuotaDates(c *gin.Context) {
 	return
 }
 
+func GetUserRequestSummary(c *gin.Context) {
+	dayStart, end, ok := parseQuotaTimeRange(c)
+	if !ok {
+		return
+	}
+	end = min(end, common.GetTimestamp())
+	historyStart, err := limitLogTimeRange(0, end)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if dayStart < historyStart || dayStart > end {
+		common.ApiErrorMsg(c, "invalid time range")
+		return
+	}
+	summary, err := model.GetUserRequestSummary(c.Request.Context(), c.GetInt("id"), historyStart, dayStart, end)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, summary)
+}
+
 func GetUserModelUsageSummary(c *gin.Context) {
 	// Even an administrator using the self route only has access to their own records.
 	getModelUsageSummary(c, common.RoleCommonUser)

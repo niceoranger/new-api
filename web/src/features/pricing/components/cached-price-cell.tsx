@@ -32,7 +32,11 @@ import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, stripTrailingZeros } from '../lib/price'
 import type { PricingModel } from '../types'
-import { PriceValue, type ModelPriceCellOptions } from './model-price-cell'
+import {
+  ModelDiscountBadge,
+  PriceValue,
+  type ModelPriceCellOptions,
+} from './model-price-cell'
 
 export function CachedPriceCell(props: {
   model: PricingModel
@@ -122,6 +126,9 @@ export function CachedPriceCell(props: {
         <div className='text-muted-foreground/50 text-[10px]'>
           / {tokenUnitLabel}
         </div>
+        {!dynamicSummary.primaryEntries.some(
+          (entry) => entry.discountPercent
+        ) && <ModelDiscountBadge entries={cacheEntries} />}
       </div>
     )
   }

@@ -36,6 +36,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 
 	service.RememberResponsesOwner(c, responsesResponse.ID)
+	service.ResponsesRoute(c).ObserveCodexCacheUsage(responseBody, "usage.input_tokens_details")
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 
@@ -94,7 +95,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			}
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 		}
-		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
+		raw := common.StringToByteSlice(data)
+		accumulator.Observe(&streamResponse, raw)
+		// Initial events may carry placeholder zeroes. Only a terminal response
+		// can distinguish an explicit cache miss from an unreported counter.
+		if streamResponse.Response != nil && streamResponse.Response.Usage != nil && info.StreamStatus.ResponseOutcome() != "" {
+			service.ResponsesRoute(c).ObserveCodexCacheUsage(raw, "response.usage.input_tokens_details")
+		}
 		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
 			sr.Stop(err)
 			return

@@ -206,6 +206,7 @@ func TestDashboardSummaryReadAccess(t *testing.T) {
 				want int
 			}{
 				{"/api/data/perf-metrics/summary", tc.wantAdmin},
+				{"/api/data/self/summary", tc.wantSelf},
 				{"/api/data/model-summary", tc.wantAdmin},
 				{"/api/data/model-summary/self", tc.wantSelf},
 			} {

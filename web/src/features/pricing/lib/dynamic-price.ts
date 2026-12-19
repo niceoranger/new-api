@@ -82,6 +82,7 @@ export type DynamicPriceEntry = {
   value: number
   formatted: string
   originalFormatted?: string
+  discountPercent?: number
   isStartingPrice?: boolean
   formattedRange?: string
   minValue?: number
@@ -356,7 +357,7 @@ function formatExpressionPrice(
   format: typeof formatDynamicUnitPrice
 ): Pick<
   DynamicPriceEntry,
-  'formatted' | 'originalFormatted' | 'isStartingPrice'
+  'formatted' | 'originalFormatted' | 'discountPercent' | 'isStartingPrice'
 > {
   const originalFormatted = format(value, options)
   const ratio = options.channelRatio ?? 1
@@ -364,9 +365,13 @@ function formatExpressionPrice(
 
   const formatted = format(value * ratio, options)
   if (formatted === originalFormatted) return { formatted }
+
+  // Match the displayed percentage precision without advertising 0% or 100% off.
+  const percent = Math.round((1 - ratio) * 10_000) / 100
   return {
     formatted,
     originalFormatted,
+    discountPercent: percent > 0 && percent < 100 ? percent : undefined,
     isStartingPrice: options.isStartingPrice,
   }
 }

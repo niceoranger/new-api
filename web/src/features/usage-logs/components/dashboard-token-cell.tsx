@@ -48,7 +48,9 @@ function tokenBreakdown(log: UsageLog, other: LogOtherData | null) {
     (other?.usage_semantic === 'anthropic' ? prompt + read + write : prompt)
   const cached = Math.min(total, read + write)
   const hitRate =
-    total > 0 && read <= total ? `${Math.round((read / total) * 100)}%` : '—'
+    total > 0 && read <= total
+      ? `${((read / total) * 100).toFixed(1)}%`
+      : '—'
   return {
     input: total - cached,
     output: tokenCount(log.completion_tokens),

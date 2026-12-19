@@ -32,6 +32,23 @@ import type {
 // Quota & Usage Data
 // ----------------------------------------------------------------------------
 
+export interface UserRequestSummary {
+  prompt_tokens: number
+  completion_tokens: number
+  average_use_time: number | null
+}
+
+export async function getUserRequestSummary(
+  params: { start_timestamp: number; end_timestamp: number },
+  signal?: AbortSignal
+) {
+  const res = await api.get<{
+    success: boolean
+    data: UserRequestSummary
+  }>('/api/data/self/summary', { params, signal })
+  return res.data
+}
+
 export interface ModelUsageSummary {
   count: number
   input_tokens: number

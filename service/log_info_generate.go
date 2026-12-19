@@ -97,6 +97,9 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 	}
 
 	AppendChannelAffinityAdminInfo(ctx, other)
+	if route := ResponsesRoute(ctx); route != nil && route.codexCache != nil {
+		other.SetAdmin("codex_cache", *route.codexCache)
+	}
 	if events := RequestPolicy(ctx).Events(); len(events) > 0 {
 		other.SetAdmin("request_policy", events)
 	}

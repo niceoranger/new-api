@@ -733,6 +733,33 @@ func streamLogs(tx *gorm.DB, order string, fn func(*Log) error) error {
 	return rows.Err()
 }
 
+type UserRequestSummary struct {
+	InputTokens    int64    `json:"prompt_tokens"`
+	OutputTokens   int64    `json:"completion_tokens"`
+	AverageUseTime *float64 `json:"average_use_time"`
+}
+
+// GetUserRequestSummary sums today's tokens and averages duration in seconds
+// over the allowed history. Exclude channel probes and tokenless, untimed
+// billing entries. Grouping leaves the average nil when there are no samples.
+func GetUserRequestSummary(ctx context.Context, userID int, historyStart, dayStart, end int64) (UserRequestSummary, error) {
+	var summary UserRequestSummary
+	err := LOG_DB.WithContext(ctx).Model(&Log{}).
+		Select(`SUM(CASE WHEN created_at >= ? THEN prompt_tokens ELSE 0 END) AS input_tokens,
+			SUM(CASE WHEN created_at >= ? THEN completion_tokens ELSE 0 END) AS output_tokens,
+			AVG(use_time) AS average_use_time`, dayStart, dayStart).
+		Where("user_id = ? AND type = ?", userID, LogTypeConsume).
+		Where("created_at BETWEEN ? AND ?", historyStart, end).
+		Where("token_id <> 0 OR token_name <> ?", "Model test").
+		Where("use_time > 0 OR prompt_tokens > 0 OR completion_tokens > 0").
+		Group("user_id").Scan(&summary).Error
+	if err != nil {
+		common.SysError(common.LogText("failed to query log stat: %s", err.Error()))
+		return UserRequestSummary{}, common.NewMessage("Failed to query statistics")
+	}
+	return summary, nil
+}
+
 type Stat struct {
 	Quota int `json:"quota"`
 	Rpm   int `json:"rpm"`

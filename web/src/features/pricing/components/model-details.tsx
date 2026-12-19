@@ -1543,7 +1543,9 @@ export interface ModelDetailsContentProps {
   showRechargePrice?: boolean
 }
 
-export function ModelDetailsContent(props: ModelDetailsContentProps) {
+export function ModelDetailsContent(
+  props: ModelDetailsContentProps & { showPerformance?: boolean }
+) {
   const { t } = useTranslation()
   const showRechargePrice = props.showRechargePrice ?? false
   // The group pricing tabs list a model-level base price beside the plugin
@@ -1568,8 +1570,9 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
       <ModelHeader model={props.model} />
 
       <Tabs defaultValue='overview' className='gap-4'>
-        <TabsList className='bg-muted/60 grid w-full grid-cols-3 gap-1 rounded-lg p-1 group-data-horizontal/tabs:h-auto'>
+        <TabsList className='bg-muted/60 grid w-full auto-cols-fr grid-flow-col gap-1 rounded-lg p-1 group-data-horizontal/tabs:h-auto'>
           {TAB_VALUES.map((value) => {
+            if (value === 'performance' && !props.showPerformance) return null
             const Icon = TAB_META[value].icon
             return (
               <TabsTrigger
@@ -1585,7 +1588,7 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
         </TabsList>
 
         <TabsContent value='overview' className='space-y-6 outline-none'>
-          <OverviewSummaryGrid model={props.model} />
+          {props.showPerformance && <OverviewSummaryGrid model={props.model} />}
 
           <section className='bg-card/60 space-y-5 rounded-xl border p-4 shadow-sm'>
             <SectionTitle>{t('Pricing')}</SectionTitle>
@@ -1626,9 +1629,11 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
           <ModelBackendDetailsSection model={props.model} />
         </TabsContent>
 
-        <TabsContent value='performance' className='outline-none'>
-          <ModelDetailsPerformance model={props.model} />
-        </TabsContent>
+        {props.showPerformance && (
+          <TabsContent value='performance' className='outline-none'>
+            <ModelDetailsPerformance model={props.model} />
+          </TabsContent>
+        )}
 
         <TabsContent value='api' className='outline-none'>
           <ModelDetailsApi
@@ -1741,6 +1746,7 @@ export function ModelDetails() {
   } else {
     body = (
       <ModelDetailsContent
+        showPerformance
         model={model}
         groupRatio={groupRatio || {}}
         usableGroup={usableGroup || {}}

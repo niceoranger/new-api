@@ -24,6 +24,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -32,9 +33,11 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { VChart } from '@visactor/react-vchart'
+import i18n from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ThemeProvider } from '@/context/theme-provider'
+import type { UserRequestSummary } from '@/features/dashboard/api'
 import type { QuotaDataItem } from '@/features/dashboard/types'
 import { api } from '@/lib/api'
 import { formatQuota } from '@/lib/format'
@@ -62,6 +65,7 @@ function at(year: number, month: number, day: number, hour = 0): number {
 let client: QueryClient
 let usageRequests: Array<{ start: number; end: number }>
 let usageRows: QuotaDataItem[]
+let requestStats: UserRequestSummary
 let healthRows: Array<{
   status: number
   response_time: number
@@ -85,6 +89,11 @@ beforeEach(() => {
   window.localStorage.clear()
   usageRequests = []
   usageRows = []
+  requestStats = {
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    average_use_time: null,
+  }
   healthRows = []
   failedEndpoints = new Set()
   vi.mocked(VChart).mockClear()
@@ -138,6 +147,8 @@ beforeEach(() => {
         })
         return { data: { success: true, data: usageRows } }
       }
+      case '/api/data/self/summary':
+        return { data: { success: true, data: requestStats } }
       case '/api/channels/status':
         return { data: { success: true, data: healthRows } }
       case '/api/notice':
@@ -191,6 +202,11 @@ describe('console overview', () => {
         token_used: 150,
       },
     ]
+    requestStats = {
+      prompt_tokens: 120,
+      completion_tokens: 30,
+      average_use_time: 15,
+    }
     healthRows = [
       { status: 1, response_time: 1200, success_rate: 98 },
       { status: 2, response_time: 4000, success_rate: 96 },
@@ -208,12 +224,14 @@ describe('console overview', () => {
     expect(
       tiles.getByRole('group', { name: 'console.todayTokens' })
     ).toHaveTextContent('150')
-    expect(
-      tiles.getByRole('group', { name: 'console.health.latency' })
-    ).toHaveTextContent('1.20s')
-    expect(
-      screen.getByRole('region', { name: 'Channel health' })
-    ).toHaveTextContent('97%')
+    const response = tiles.getByRole('group', {
+      name: 'console.health.latency',
+    })
+    expect(await within(response).findByText('15.0s')).toBeVisible()
+    expect(response).toHaveTextContent('Average duration of past requests')
+    const health = screen.getByRole('region', { name: 'Channel health' })
+    expect(health).toHaveTextContent('97%')
+    expect(health).toHaveTextContent('1.20s')
     expect(screen.getByRole('list', { name: 'Groups' })).toHaveTextContent(
       'Default group'
     )
@@ -221,6 +239,68 @@ describe('console overview', () => {
       .setup()
       .click(screen.getByRole('tab', { name: 'Last 30 days' }))
     expect(within(requests).getByText('2')).toBeVisible()
+    expect(response).toHaveTextContent('15.0s')
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/data/self/summary',
+      expect.objectContaining({
+        params: { start_timestamp: at(2026, 11, 2), end_timestamp: NOW_SEC },
+      })
+    )
+  })
+
+  it('keeps each token count with its label and preserves K/M units across language changes', async () => {
+    // The hourly rollup has not caught up to the live request totals yet.
+    usageRows = [{ created_at: NOW_SEC, token_used: 483_200 }]
+    requestStats = {
+      prompt_tokens: 2_986_500,
+      completion_tokens: 13_500,
+      average_use_time: 0,
+    }
+    await renderOverview()
+    const tokens = within(
+      screen.getByRole('group', { name: 'console.todayTokens' })
+    )
+    expect(await tokens.findByText('3.0M')).toBeVisible()
+    expect(tokens.getByText('Input 3.0M')).toHaveClass('whitespace-nowrap')
+    expect(tokens.getByText('/')).toHaveClass(
+      'hidden',
+      '@min-[10rem]/tile:inline'
+    )
+    expect(tokens.getByText('Output 13.5K')).toHaveClass('whitespace-nowrap')
+    expect(
+      screen.getByRole('group', { name: 'console.health.latency' })
+    ).toHaveTextContent('0.0s')
+    for (const language of [
+      'zhCN',
+      'zhTW',
+      'fr',
+      'ja',
+      'ru',
+      'vi',
+      'invalid_locale',
+      'en',
+    ]) {
+      await act(() => i18n.changeLanguage(language))
+      expect(tokens.getByText('3.0M')).toBeVisible()
+      expect(tokens.getByText(/13\.5K/)).toBeVisible()
+    }
+  })
+
+  it('keeps the usage total but never substitutes channel timing when request details fail', async () => {
+    failedEndpoints.add('/api/data/self/summary')
+    healthRows = [{ status: 1, response_time: 1200 }]
+    usageRows = [{ created_at: NOW_SEC, token_used: 483_200 }]
+    await renderOverview()
+    const tokens = screen.getByRole('group', { name: 'console.todayTokens' })
+    expect(await within(tokens).findByText('483.2K')).toBeVisible()
+    expect(tokens).not.toHaveTextContent('Input 0')
+    const response = screen.getByRole('group', {
+      name: 'console.health.latency',
+    })
+    expect(await within(response).findByText('—')).toBeVisible()
+    expect(
+      screen.getByRole('region', { name: 'Channel health' })
+    ).toHaveTextContent('1.20s')
   })
 
   it('shows missing data instead of zero when the usage service rejects a request', async () => {
@@ -315,6 +395,11 @@ describe('console overview', () => {
     await renderOverview()
 
     expect(await screen.findByText('No usage in this period')).toBeVisible()
+    const tokens = screen.getByRole('group', { name: 'console.todayTokens' })
+    expect(tokens).toHaveTextContent('Input 0 / Output 0')
+    expect(
+      screen.getByRole('group', { name: 'console.health.latency' })
+    ).toHaveTextContent('—')
     expect(screen.getAllByText(formatQuota(500000)).length).toBeGreaterThan(0)
     expect(screen.getByText('the gateway').tagName).toBe('STRONG')
 
