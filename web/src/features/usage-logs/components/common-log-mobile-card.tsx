@@ -61,6 +61,7 @@ type LogField = {
 export function CommonLogMobileCard<TData>(props: {
   log: UsageLog
   cells: Map<string, Cell<TData, unknown>>
+  dashboard?: boolean
 }) {
   const { t } = useTranslation()
   const context = useUsageLogsContext()
@@ -69,9 +70,14 @@ export function CommonLogMobileCard<TData>(props: {
   const other = parseLogOther(log.other)
   const displayable = isDisplayableLogType(log.type)
   const timing = isTimingLogType(log.type)
-  const model = formatModelName(log)
+  const model = formatModelName(log, other)
   const config = getLogTypeConfig(log.type)
   const group = log.group || other?.group || ''
+  const groupVisible = props.cells.has(props.dashboard ? 'group' : 'token_name')
+  const renderCell = (id: string) => {
+    const cell = props.cells.get(id)
+    return cell && flexRender(cell.column.columnDef.cell, cell.getContext())
+  }
   const groupRatio =
     other?.user_group_ratio != null && other.user_group_ratio !== -1
       ? other.user_group_ratio
@@ -113,7 +119,7 @@ export function CommonLogMobileCard<TData>(props: {
     group: {
       label: t('Group'),
       value: group,
-      visible: displayable && props.cells.has('token_name') && !!group,
+      visible: displayable && groupVisible && !!group,
       sensitive: true,
     },
   }
@@ -167,13 +173,20 @@ export function CommonLogMobileCard<TData>(props: {
       >
         {fields.time.visible && (
           <div className='flex min-w-0 flex-col items-start justify-between gap-1'>
-            <StatusBadge
-              label={t(config.label)}
-              variant={config.color as StatusVariant}
-              copyable={false}
-              showDot
-              className='h-5 px-0 text-xs'
-            />
+            {props.dashboard ? (
+              <div className='flex flex-wrap items-center gap-1'>
+                {renderCell('is_stream')}
+                {renderCell('billing_mode')}
+              </div>
+            ) : (
+              <StatusBadge
+                label={t(config.label)}
+                variant={config.color as StatusVariant}
+                copyable={false}
+                showDot
+                className='h-5 px-0 text-xs'
+              />
+            )}
             <Button
               variant='ghost'
               aria-label={`${t('Time')}: ${fields.time.value}`}
@@ -185,7 +198,13 @@ export function CommonLogMobileCard<TData>(props: {
             </Button>
           </div>
         )}
-        {timing &&
+        {props.dashboard && (
+          <div className='flex min-w-0 items-center justify-end'>
+            {renderCell('use_time')}
+          </div>
+        )}
+        {!props.dashboard &&
+          timing &&
           (props.cells.has('use_time') || props.cells.has('is_stream')) && (
             <div className='col-start-2 flex min-w-0 flex-col items-end gap-1 [overflow-wrap:anywhere]'>
               {props.cells.has('is_stream') && (
@@ -281,14 +300,40 @@ export function CommonLogMobileCard<TData>(props: {
           {groupRatio != null &&
             groupRatio !== 1 &&
             Number.isFinite(groupRatio) &&
-            props.cells.has('token_name') && (
+            groupVisible && (
               <div className='text-muted-foreground col-span-2 [overflow-wrap:anywhere]'>
                 {t('Group Ratio')}: {groupRatio}×
               </div>
             )}
         </div>
       )}
-      {showTokens && (
+      {props.dashboard && (
+        <>
+          <div className='text-muted-foreground flex flex-wrap gap-x-3 gap-y-1 text-xs [overflow-wrap:anywhere] empty:hidden'>
+            {props.cells.has('reasoning_effort') && other?.reasoning_effort && (
+              <span>
+                {t('Reasoning Effort')}:{' '}
+                <span className='text-foreground capitalize'>
+                  {other.reasoning_effort}
+                </span>
+              </span>
+            )}
+            {props.cells.has('ip') && log.ip && context.sensitiveVisible && (
+              <span>
+                {t('IP')}: <span className='text-foreground'>{log.ip}</span>
+              </span>
+            )}
+            {props.cells.has('request_path') && other?.request_path && (
+              <span>
+                {t('Endpoint')}:{' '}
+                <span className='text-foreground'>{other.request_path}</span>
+              </span>
+            )}
+          </div>
+          {renderCell('prompt_tokens')}
+        </>
+      )}
+      {!props.dashboard && showTokens && (
         <div className='text-muted-foreground flex flex-wrap gap-x-3 gap-y-1 text-xs [overflow-wrap:anywhere]'>
           <span>
             {t('Input')}{' '}

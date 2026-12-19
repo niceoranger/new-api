@@ -30,7 +30,12 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { formatUseTime } from '@/lib/format'
+import {
+  formatLatency,
+  formatThroughput,
+} from '@/features/performance-metrics/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber, formatUseTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { getFirstResponseTimeColor, getResponseTimeColor } from '../lib/format'
@@ -64,10 +69,11 @@ interface TimingMetricsCellProps {
    */
   indicator?: 'bar' | 'dot'
   compact?: boolean
+  showThroughput?: boolean
 }
 
 export function TimingMetricsCell(props: TimingMetricsCellProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const indicator = props.indicator ?? 'bar'
   const showFirstToken = props.isStream
   const firstTokenSeconds =
@@ -76,20 +82,33 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
     firstTokenSeconds == null
       ? 'neutral'
       : getFirstResponseTimeColor(firstTokenSeconds)
-  const totalTimeVariant = getResponseTimeColor(
-    props.useTimeSec,
-    props.completionTokens
-  )
-  const firstTokenLabel =
-    firstTokenSeconds == null ? t('N/A') : formatUseTime(firstTokenSeconds)
-  const totalTimeLabel = formatUseTime(props.useTimeSec)
+  const hasDuration = Number.isFinite(props.useTimeSec) && props.useTimeSec > 0
+  const totalTimeVariant =
+    props.showThroughput && !hasDuration
+      ? 'neutral'
+      : getResponseTimeColor(props.useTimeSec, props.completionTokens)
+  let firstTokenLabel: string
+  let totalTimeLabel: string
+  if (props.showThroughput) {
+    const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+    firstTokenLabel = formatLatency(props.frtMs ?? 0)
+    totalTimeLabel = hasDuration
+      ? `${formatNumber(props.useTimeSec, locale)}s`
+      : '—'
+  } else {
+    firstTokenLabel =
+      firstTokenSeconds == null ? t('N/A') : formatUseTime(firstTokenSeconds)
+    totalTimeLabel = formatUseTime(props.useTimeSec)
+  }
 
   const labels = (
     <div
       className={cn(
         'flex min-h-8 min-w-0 flex-col justify-center gap-0.5 text-xs leading-tight',
         props.compact &&
-          'min-h-0 flex-row flex-wrap items-center gap-x-2.5 gap-y-1'
+          'min-h-0 flex-row flex-wrap items-center gap-x-2.5 gap-y-1',
+        props.showThroughput &&
+          'grid grid-cols-[auto_auto] gap-x-2 !text-xs leading-4 [&>div]:contents'
       )}
     >
       {showFirstToken && (
@@ -121,11 +140,23 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
             )}
           />
         )}
-        <span className='text-muted-foreground shrink-0'>{t('Duration')}</span>
+        <span className='text-muted-foreground shrink-0'>
+          {props.showThroughput ? t('Total time') : t('Duration')}
+        </span>
         <span className={cn('tabular-nums', textColorMap[totalTimeVariant])}>
           {totalTimeLabel}
         </span>
       </div>
+      {props.showThroughput && props.completionTokens > 0 && (
+        <div>
+          <span className='text-muted-foreground'>{t('Output TPS')}</span>
+          <span className='tabular-nums'>
+            {hasDuration
+              ? formatThroughput(props.completionTokens / props.useTimeSec)
+              : '—'}
+          </span>
+        </div>
+      )}
     </div>
   )
 
@@ -159,6 +190,7 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
 interface StreamTpsCellProps {
   isStream: boolean
   compact?: boolean
+  typeOnly?: boolean
   /** Task logs are asynchronous jobs; stream vs non-stream does not apply. */
   isTask?: boolean
   /** The task request returned its result inline, so it is a synchronous call. */
@@ -179,6 +211,8 @@ export function StreamTpsCell(props: StreamTpsCellProps) {
   let streamLabel = props.isStream ? t('Stream') : t('Non-stream')
   if (props.isTask) {
     streamLabel = props.isSyncTask ? t('Sync') : t('Async')
+  } else if (props.typeOnly) {
+    streamLabel = props.isStream ? t('Streamed') : t('Non-streaming')
   }
 
   return (
@@ -192,7 +226,11 @@ export function StreamTpsCell(props: StreamTpsCellProps) {
       <span
         className={cn(
           'inline-flex items-center gap-1 font-medium',
-          props.isStream ? 'text-info' : 'text-muted-foreground'
+          props.isStream ? 'text-info' : 'text-muted-foreground',
+          props.typeOnly && 'bg-muted rounded px-2 py-1 !text-xs',
+          props.typeOnly &&
+            props.isStream &&
+            'bg-blue-100 text-blue-800 dark:bg-blue-500/25 dark:text-blue-200'
         )}
       >
         {streamLabel}
@@ -219,12 +257,13 @@ export function StreamTpsCell(props: StreamTpsCellProps) {
           </TooltipProvider>
         )}
       </span>
-      {(!props.compact ||
-        (props.isStream && props.tokensPerSecond != null)) && (
-        <span className='text-muted-foreground/60 px-0.5 tabular-nums'>
-          {tpsLabel}
-        </span>
-      )}
+      {!props.typeOnly &&
+        (!props.compact ||
+          (props.isStream && props.tokensPerSecond != null)) && (
+          <span className='text-muted-foreground/60 px-0.5 tabular-nums'>
+            {tpsLabel}
+          </span>
+        )}
     </div>
   )
 }

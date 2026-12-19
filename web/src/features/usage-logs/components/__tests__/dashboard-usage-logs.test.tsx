@@ -24,7 +24,14 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -52,6 +59,22 @@ const log = usageLogSchema.parse({
   completion_tokens: 80,
   use_time: 2,
 })
+
+const streamingLog = {
+  ...log,
+  ip: '192.0.2.8',
+  is_stream: true,
+  prompt_tokens: 233771,
+  completion_tokens: 1366,
+  use_time: 28,
+  other: JSON.stringify({
+    request_path: '/v1/chat/completions',
+    reasoning_effort: 'max',
+    billing_unit: 'token',
+    cache_tokens: 215600,
+    frt: 4550,
+  }),
+}
 
 function renderPanel(role: number, username?: string) {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
@@ -96,7 +119,8 @@ it('paginates admin consumption logs locally and passes applied filters to the e
   })
   const router = renderPanel(ROLE.ADMIN, 'alice')
   expect(await screen.findByText('sample-model')).toBeVisible()
-  expect(screen.getByText('120 / 80')).toBeVisible()
+  expect(screen.getByText('120')).toBeVisible()
+  expect(screen.getByText('80')).toBeVisible()
   expect(screen.getByText('$0.01')).toBeVisible()
   expect(screen.getByText('alice')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Go to next page' }))
@@ -145,6 +169,141 @@ it('paginates admin consumption logs locally and passes applied filters to the e
   await user.click(screen.getByRole('button', { name: 'Reset' }))
   await waitFor(() => expect(get).toHaveBeenCalledTimes(4))
   expect(get.mock.calls[3][0]).toBe(get.mock.calls[0][0])
+})
+
+it('keeps the API key pinned and exposes stream diagnostics and exact token counts from a personal log', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [streamingLog], total: 1 } },
+  })
+  renderPanel(ROLE.USER)
+  const row = await screen.findByRole('row', { name: /sample-model/ })
+  const headers = screen.getAllByRole('columnheader')
+  expect(headers.map((header) => header.textContent)).toEqual([
+    'API Key',
+    'Model',
+    'Reasoning Effort',
+    'Endpoint',
+    'IP',
+    'Group',
+    'Type',
+    'Billing Mode',
+    'Tokens',
+    'Cost',
+    'Details',
+    'Latency',
+    'Time',
+  ])
+  expect(headers[0]).toHaveClass('sticky', 'left-0')
+  expect(within(row).getAllByRole('cell')[0]).toHaveClass('sticky', 'left-0')
+  expect(screen.queryByText('alice')).not.toBeInTheDocument()
+  for (const value of [
+    'max',
+    '/v1/chat/completions',
+    '192.0.2.8',
+    'premium',
+    'Metered',
+    '18,171',
+    '1,366',
+    '215.6K',
+    '92%',
+    '4.55s',
+    '28s',
+    '48.8 t/s',
+  ]) {
+    expect(within(row).getByText(value)).toBeVisible()
+  }
+  const breakdown = within(row).getByRole('button', { name: /Token Breakdown/ })
+  breakdown.focus()
+  await user.keyboard('{Enter}')
+  const details = await screen.findByRole('dialog', { name: 'Token Breakdown' })
+  expect(within(details).getByText('215,600')).toBeVisible()
+  expect(within(details).getByText('233,771')).toBeVisible()
+  await user.keyboard('{Escape}')
+  await user.click(within(row).getByRole('button', { name: 'View details' }))
+  expect(
+    await screen.findByRole('dialog', { name: /Log Details/ })
+  ).toBeVisible()
+})
+
+it('keeps long names bounded and lets the viewer hide the IP without hiding the endpoint', async () => {
+  const user = userEvent.setup()
+  const longName = 'enterprise-assistant-production-with-a-long-model-name'
+  const longPath = `/v1/models/${longName}:streamGenerateContent`
+  const item = {
+    ...streamingLog,
+    model_name: longName,
+    token_name: `team-${longName}`,
+    other: JSON.stringify({ request_path: longPath }),
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [item], total: 1 } },
+  })
+  renderPanel(ROLE.USER)
+  const key = await screen.findByRole('button', {
+    name: `API Key: ${item.token_name}`,
+  })
+  expect(within(key).getByText(item.token_name)).toHaveClass('truncate')
+  const model = screen.getByRole('cell', { name: longName })
+  expect(within(model).getByText(longName)).toHaveClass('line-clamp-2')
+  expect(within(model).getByText(longName).closest('.min-w-36')).not.toBeNull()
+  expect(screen.getByText(longPath)).toHaveClass('truncate')
+  await user.click(screen.getByRole('button', { name: 'View' }))
+  await user.click(await screen.findByRole('menuitemcheckbox', { name: 'IP' }))
+  expect(screen.queryByText(streamingLog.ip)).not.toBeInTheDocument()
+  expect(screen.getByText(longPath)).toBeVisible()
+})
+
+it('sorts the current page by model and time without changing the server filters', async () => {
+  const user = userEvent.setup()
+  const earlier = {
+    ...log,
+    id: 2,
+    model_name: 'alpha',
+    created_at: log.created_at - 60,
+  }
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [log, earlier], total: 11 } },
+  })
+  renderPanel(ROLE.USER)
+  await screen.findByText('alpha')
+  expect(screen.getByText('Sorting applies to this page only')).toBeVisible()
+  expect(screen.getAllByRole('row')[1]).toHaveTextContent('sample-model')
+  await user.click(screen.getByRole('button', { name: 'Model' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Asc' }))
+  expect(screen.getAllByRole('row')[1]).toHaveTextContent('alpha')
+  await user.click(screen.getByRole('button', { name: 'Time' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Desc' }))
+  expect(screen.getAllByRole('row')[1]).toHaveTextContent('sample-model')
+  expect(get).toHaveBeenCalledTimes(1)
+})
+
+it('shows missing measurements as unavailable and never infers a price for an old record', async () => {
+  const task = {
+    ...log,
+    id: 2,
+    model_name: 'image-task',
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    other: JSON.stringify({ is_task: true, billing_unit: 'request' }),
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: { items: [{ ...log, use_time: 0 }, task], total: 2 },
+    },
+  })
+  renderPanel(ROLE.USER)
+  const row = await screen.findByRole('row', { name: /sample-model/ })
+  expect(within(row).queryByText('First token')).not.toBeInTheDocument()
+  expect(within(row).queryByText('Metered')).not.toBeInTheDocument()
+  expect(row).not.toHaveTextContent(/NaN|Infinity|0 t\/s/)
+  const taskRow = screen.getByRole('row', { name: /image-task/ })
+  expect(within(taskRow).getByText('Async')).toBeVisible()
+  expect(within(taskRow).getByText('Per-request')).toBeVisible()
+  expect(
+    within(taskRow).queryByRole('button', { name: /Token Breakdown/ })
+  ).not.toBeInTheDocument()
 })
 
 it('shows all users by default for admins and clears records and drafts when switching to a regular viewer', async () => {
@@ -223,7 +382,7 @@ it('ignores a username for personal logs and refreshes a failed query into a mob
     .spyOn(api, 'get')
     .mockResolvedValueOnce({ data: { success: false } })
     .mockResolvedValue({
-      data: { success: true, data: { items: [log], total: 1 } },
+      data: { success: true, data: { items: [streamingLog], total: 1 } },
     })
   renderPanel(ROLE.USER, 'another-user')
   expect(await screen.findByText('Failed to load logs')).toBeVisible()
@@ -239,6 +398,9 @@ it('ignores a username for personal logs and refreshes a failed query into a mob
   expect(get).toHaveBeenCalledTimes(2)
   expect(get.mock.calls[1][0]).toBe(get.mock.calls[0][0])
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  expect(screen.getByText('/v1/chat/completions')).toBeVisible()
+  expect(screen.getByText('Metered')).toBeVisible()
+  expect(screen.getByText('92%')).toBeVisible()
   await user.click(token)
   expect(await screen.findByRole('dialog', { name: 'Token' })).toBeVisible()
 })

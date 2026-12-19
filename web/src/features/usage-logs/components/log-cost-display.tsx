@@ -41,6 +41,7 @@ interface LogCostDisplayProps {
   quota: number
   other: LogOtherData | null
   showBillingSource?: boolean
+  plain?: boolean
 }
 
 function ToolSurchargeMarker() {
@@ -114,11 +115,15 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
     <TooltipProvider>
       <div className='inline-flex w-fit items-center gap-1.5'>
         <StatusBadge
-          type='badge'
+          type={props.plain ? 'text' : 'badge'}
           variant='neutral'
           size='lg'
           copyable={false}
-          className='border-border/80 bg-muted/60 text-foreground rounded-md border font-semibold tabular-nums'
+          className={
+            props.plain
+              ? 'font-semibold text-emerald-700 tabular-nums dark:text-emerald-400'
+              : 'border-border/80 bg-muted/60 text-foreground rounded-md border font-semibold tabular-nums'
+          }
         >
           {source ? (
             <Tooltip>

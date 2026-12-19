@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { RotateCw } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTablePage, useDataTable } from '@/components/data-table'
@@ -31,8 +31,12 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { DEFAULT_LOGS_DATA } from '../constants'
 import type { UsageLog } from '../data/schema'
+import { parseLogOther } from '../lib/format'
 import { fetchLogsByCategory } from '../lib/utils'
-import { useCommonLogsColumns } from './columns/common-logs-columns'
+import {
+  useDashboardLogsColumns,
+  type DashboardLog,
+} from './columns/dashboard-logs-columns'
 import { UserInfoDialog } from './dialogs/user-info-dialog'
 import { LogsFilterInput, LogsFilterToolbar } from './logs-filter-toolbar'
 import { UsageLogsMobileList } from './usage-logs-mobile-card'
@@ -50,6 +54,17 @@ interface DashboardUsageLogsProps {
 
 const emptyFilters = { model: '', token: '', group: '' }
 const firstPage = { pageIndex: 0, pageSize: 10 }
+const emptyRows: DashboardLog[] = []
+
+function dashboardColumnClassName(id: string, kind: 'header' | 'cell') {
+  if (id === 'content') return 'w-px px-0'
+  if (kind === 'header') return 'text-muted-foreground h-11 px-3 !text-xs'
+  if (id === 'quota') return 'w-px py-3 pr-0 pl-3'
+  if (id === 'token_name') {
+    return 'border-r p-3 dark:bg-slate-900 dark:group-hover:bg-slate-800'
+  }
+  return 'p-3'
+}
 
 export function DashboardUsageLogs(props: DashboardUsageLogsProps) {
   const userId = useAuthStore((state) => state.auth.user?.id)
@@ -100,19 +115,23 @@ function DashboardLogTable(
       if (!result.success) {
         throw createServerError(result, t('Failed to load logs'))
       }
-      return result.data ?? DEFAULT_LOGS_DATA
+      const data = result.data ?? DEFAULT_LOGS_DATA
+      const records = (data.items ?? []) as UsageLog[]
+      const items = records.map((log) => ({
+        ...log,
+        metadata: parseLogOther(log.other),
+      }))
+      return { items, total: data.total }
     },
   })
 
-  const commonColumns = useCommonLogsColumns(isAdminView, isRootView)
-  // Channel affinity actions belong to the full logs page.
-  const columns = useMemo(
-    () => commonColumns.filter((column) => column.id !== 'channel'),
-    [commonColumns]
-  )
-  const { table } = useDataTable({
+  const columns = useDashboardLogsColumns(isAdminView, isRootView)
+  const { table } = useDataTable<DashboardLog>({
     columns,
-    data: (logs.data?.items ?? DEFAULT_LOGS_DATA.items) as UsageLog[],
+    data: logs.data?.items ?? emptyRows,
+    enableSorting: true,
+    withSortedRowModel: true,
+    initialSorting: [{ id: 'created_at', desc: true }],
     getRowId: (log) => `${log.id}:${log.request_id}`,
     pagination,
     onPaginationChange: setPagination,
@@ -154,11 +173,14 @@ function DashboardLogTable(
         fixedHeight={false}
         paginationInFooter={false}
         compactPagination
-        getColumnClassName={() => 'py-2'}
+        getColumnClassName={dashboardColumnClassName}
+        tableHeaderClassName='[background-color:var(--table-header)]'
+        tableClassName='bg-card dark:bg-background dark:[--table-header:var(--color-slate-800)] [&_tbody>tr:hover]:bg-blue-500/5 dark:[&_tbody>tr:hover]:bg-slate-800'
         mobile={
           <UsageLogsMobileList
             table={table}
             logCategory='common'
+            dashboard
             isLoading={logs.isLoading}
             emptyTitle={emptyTitle}
             emptyDescription=''
@@ -167,7 +189,16 @@ function DashboardLogTable(
         toolbar={
           <LogsFilterToolbar
             table={table}
-            stats={<h2 className='text-sm font-semibold'>{t('Usage Logs')}</h2>}
+            stats={
+              <div className='flex flex-wrap items-baseline gap-x-3 gap-y-1'>
+                <h2 className='text-sm font-semibold'>{t('Usage Logs')}</h2>
+                {table.getPageCount() > 1 && (
+                  <span className='text-muted-foreground hidden text-xs sm:inline'>
+                    {t('Sorting applies to this page only')}
+                  </span>
+                )}
+              </div>
+            }
             primaryFilters={(['model', 'token', 'group'] as const).map(
               (field) => (
                 <LogsFilterInput
