@@ -229,6 +229,12 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	formOrFile := false
 	if pluginRoute {
 		if first, err = a.plugin.CallConvertRequest(ctx, a.hookContext(c, info), input); err != nil {
+			var hookErr *jsplugin.HookError
+			if service.CodexImageProvider(c) != nil && errors.As(err, &hookErr) {
+				if detail, invalid := strings.CutPrefix(hookErr.Message, "invalid_request: "); invalid && detail != "" {
+					return nil, types.NewErrorWithStatusCode(errors.New(detail), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+			}
 			return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 		if first.WebSocket != nil {
@@ -259,7 +265,13 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 		}
 	}
 	if pluginRoute {
-		return a.runChain(c, info, first, body, a.contentType, files)
+		response, err := a.runChain(c, info, first, body, a.contentType, files)
+		// A broken Codex image stream may already have generated billable
+		// output. Actual HTTP refusals still return a response, not a Go error.
+		if err != nil && first.Stream != nil && *first.Stream && service.CodexImageProvider(c) != nil {
+			return nil, types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+		}
+		return response, err
 	}
 
 	a.useTarget(first.Path, first.URL)

@@ -216,19 +216,23 @@ func TestCodexPluginDeclaresProviderPart(t *testing.T) {
 	plugin, err := jsplugin.CompilePlugin(source, jsplugin.Options{})
 	require.NoError(t, err)
 
+	assert.Equal(t, "1.1.0", plugin.Meta.Version)
 	assert.True(t, plugin.Meta.HasProviderPart())
 	assert.False(t, plugin.Meta.HasTaskPart())
 	assert.Equal(t, "https://chatgpt.com", plugin.Meta.BaseURL)
 	assert.Contains(t, plugin.Meta.AllowedHosts, "auth.openai.com")
-	require.Len(t, plugin.Meta.Relay, 3)
+	require.Len(t, plugin.Meta.Relay, 6)
 	upstreams := map[string]string{}
 	for _, route := range plugin.Meta.Relay {
 		upstreams[route.IncomingPath] = route.UpstreamPath
 	}
 	assert.Equal(t, map[string]string{
-		"/v1/responses":         "/backend-api/codex/responses",
-		"/v1/responses/compact": "/backend-api/codex/responses/compact",
-		"/v1/alpha/search":      "/backend-api/codex/alpha/search",
+		"/v1/responses":          "/backend-api/codex/responses",
+		"/v1/responses/compact":  "/backend-api/codex/responses/compact",
+		"/v1/alpha/search":       "/backend-api/codex/alpha/search",
+		"/v1/models":             "/backend-api/codex/models",
+		"/v1/images/generations": "/backend-api/codex/responses",
+		"/v1/images/edits":       "/backend-api/codex/responses",
 	}, upstreams)
 	for _, hook := range []string{"login", "refresh", "signRequest", "prepareRequest", "buildBalanceRequest", "parseBalance", "scheduled"} {
 		assert.True(t, plugin.HasProviderHook(hook), hook)
@@ -520,6 +524,88 @@ func codexUsagePayload(usedPrimary float64, resetAt int64, limitReached bool) ma
 	}
 }
 
+func TestCodexPluginImageConverter(t *testing.T) {
+	plugin := compileTestCodexPlugin(t, "")
+	ctx := context.Background()
+
+	converted, err := plugin.CallConvertRequest(ctx, jsplugin.HookContext{Path: "/v1/images/generations"}, jsplugin.ConvertInput{
+		Path:  "/v1/images/generations",
+		Body:  []byte(`{"model":"gpt-image-2.5","prompt":"a cat on the moon","n":1,"size":"1024x1024","quality":"high"}`),
+		Model: "gpt-image-2.5",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, converted.Stream)
+	assert.True(t, *converted.Stream)
+	assert.Equal(t, "text/event-stream", converted.Headers["Accept"])
+	var request map[string]any
+	require.NoError(t, common.Unmarshal(converted.Body, &request))
+	assert.Equal(t, "gpt-6.3-astra", request["model"])
+	assert.Equal(t, true, request["stream"])
+	assert.Equal(t, false, request["store"])
+	assert.Contains(t, request["instructions"], "square 1:1")
+	tools, ok := request["tools"].([]any)
+	require.True(t, ok)
+	require.Len(t, tools, 1)
+	tool := tools[0].(map[string]any)
+	assert.Equal(t, "image_generation", tool["type"])
+	assert.Equal(t, "gpt-image-2.5", tool["model"])
+	assert.Equal(t, "generate", tool["action"])
+	assert.Equal(t, "1024x1024", tool["size"])
+	assert.Equal(t, "high", tool["quality"])
+	require.NotEmpty(t, converted.State)
+
+	multipart, err := plugin.CallConvertRequest(ctx, jsplugin.HookContext{Path: "/v1/images/edits"}, jsplugin.ConvertInput{
+		Path:  "/v1/images/edits",
+		Model: "gpt-image-2",
+		Form: &jsplugin.RequestForm{
+			Fields: map[string][]string{"model": {"gpt-image-2"}, "prompt": {"add a moon"}},
+			Files:  []jsplugin.RequestFile{{Field: "image", Filename: "cat.png", ContentType: "image/png", Size: 3}},
+		},
+	})
+	require.NoError(t, err)
+	var edit map[string]any
+	require.NoError(t, common.Unmarshal(multipart.Body, &edit))
+	editInput := edit["input"].([]any)[0].(map[string]any)
+	content := editInput["content"].([]any)
+	require.Len(t, content, 2)
+	imagePart := content[1].(map[string]any)
+	assert.Equal(t, "input_image", imagePart["type"])
+	assert.Equal(t, map[string]any{"$file": "image", "encoding": "dataUrl"}, imagePart["image_url"])
+	editTools := edit["tools"].([]any)
+	require.Len(t, editTools, 1)
+	assert.Equal(t, "edit", editTools[0].(map[string]any)["action"])
+
+	hook := jsplugin.HookContext{Path: "/v1/images/generations", State: converted.State}
+	_, state, upstreamErr, err := plugin.CallConvertStreamEvent(ctx, hook, &jsplugin.StreamEvent{Data: `{"type":"response.output_item.done","item":{"type":"image_generation_call","id":"ig_1","status":"completed","size":"1254x1254","quality":"medium","result":"QUFB","revised_prompt":"cat"}}`}, false)
+	require.NoError(t, err)
+	require.Nil(t, upstreamErr)
+	hook.State = state
+	response, _, upstreamErr, err := plugin.CallConvertStreamEvent(ctx, hook, &jsplugin.StreamEvent{Data: `{"type":"response.completed","response":{"created_at":123,"status":"completed","output":[],"usage":{"total_tokens":999},"tool_usage":{"image_gen":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}}`}, false)
+	require.NoError(t, err)
+	require.Nil(t, upstreamErr)
+	assert.JSONEq(t, `{"created":123,"size":"1254x1254","quality":"medium","data":[{"b64_json":"QUFB","revised_prompt":"cat"}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}`, string(response.Body))
+
+	models, upstreamErr, err := plugin.CallConvertResponse(ctx, jsplugin.HookContext{Path: "/v1/models"}, http.StatusOK, nil, []byte(`{"models":[{"slug":"gpt-6.3-astra"},{"slug":"gpt-image-2.5"},{"slug":"gpt-image-2-codex"},{"slug":"gpt-image-2"}]}`))
+	require.NoError(t, err)
+	require.Nil(t, upstreamErr)
+	assert.JSONEq(t, `{"object":"list","data":[{"id":"gpt-6.3-astra","object":"model"},{"id":"gpt-image-2","object":"model"}]}`, string(models.Body))
+}
+
+func TestCodexImageValidation(t *testing.T) {
+	plugin := compileTestCodexPlugin(t, "")
+	for _, body := range []string{
+		`{"prompt":"draw", "n":-1}`, `{"prompt":"draw", "n":129}`, `{"prompt":"draw", "n":1.5}`,
+		`{"prompt":"draw", "n":"2"}`, `{"prompt":"draw", "size":"bad"}`, `{"prompt":"draw", "output_compression":101}`,
+		`{"prompt":" "}`, `{"prompt":"draw", "mask":"https://example.com/mask.png"}`,
+		`{"prompt":"draw", "images":[{"$file":"other"}]}`, `{"prompt":"draw", "image":"file:///tmp/cat"}`,
+	} {
+		_, err := plugin.CallConvertRequest(t.Context(), jsplugin.HookContext{Path: "/v1/images/generations"}, jsplugin.ConvertInput{Body: []byte(body)})
+		require.Error(t, err, body)
+	}
+	_, err := plugin.CallConvertRequest(t.Context(), jsplugin.HookContext{Path: "/v1/images/edits"}, jsplugin.ConvertInput{Body: []byte(`{"prompt":"edit"}`)})
+	require.ErrorContains(t, err, "input image")
+}
+
 func TestCodexPluginBalanceHooks(t *testing.T) {
 	plugin := compileTestCodexPlugin(t, "")
 	ctx := context.Background()
@@ -608,6 +694,33 @@ func TestCodexPluginScheduledQuotaRotation(t *testing.T) {
 		assert.Empty(t, result.KeyStatus)
 		require.NotNil(t, result.Balance)
 		assert.Empty(t, result.Notify)
+	})
+
+	t.Run("image-only window leaves conversation capacity intact", func(t *testing.T) {
+		reset := time.Now().Add(time.Hour).Unix()
+		payload := codexUsagePayload(15, reset, false)
+		payload["additional_rate_limits"] = []any{map[string]any{
+			"metered_feature": "image_generation", "limit_name": "GPT Image",
+			"rate_limit": map[string]any{"primary_window": map[string]any{"used_percent": 100, "reset_at": reset}},
+		}}
+		setUsage(payload)
+		input := jsplugin.ScheduledContext{CredentialContext: hookCtx, Reason: "timer", KeyStatus: "enabled"}
+		result, err := plugin.CallScheduled(ctx, input)
+		require.NoError(t, err)
+		assert.Empty(t, result.KeyStatus)
+		require.NotNil(t, result.Balance)
+		require.Len(t, result.Balance.Windows, 2)
+		var updated map[string]any
+		require.NoError(t, common.Unmarshal(result.Credential, &updated))
+		assert.EqualValues(t, reset, updated["image_quota_reset_at"])
+
+		input.Credential = result.Credential
+		setUsage(codexUsagePayload(15, reset, false))
+		result, err = plugin.CallScheduled(ctx, input)
+		require.NoError(t, err)
+		updated = nil
+		require.NoError(t, common.Unmarshal(result.Credential, &updated))
+		assert.NotContains(t, updated, "image_quota_reset_at")
 	})
 
 	t.Run("exhausted account is disabled until its reset", func(t *testing.T) {

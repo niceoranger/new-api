@@ -88,7 +88,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	return parseRelayError(ctx, resp, showBodyWhenFail, nil)
 }
 
-func parseRelayError(ctx context.Context, resp *http.Response, showBodyWhenFail bool, failure *responsesFailure) (newApiErr *types.NewAPIError) {
+func parseRelayError(ctx context.Context, resp *http.Response, showBodyWhenFail bool, inspect func(body, nested []byte)) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
 
 	responseBody, err := io.ReadAll(resp.Body)
@@ -117,10 +117,10 @@ func parseRelayError(ctx context.Context, resp *http.Response, showBodyWhenFail 
 		return
 	}
 
+	if inspect != nil {
+		inspect(responseBody, errResponse.Error)
+	}
 	if common.GetJsonType(errResponse.Error) == "object" {
-		if failure != nil && resp.StatusCode == http.StatusTooManyRequests {
-			failure.parseLimit(errResponse.Error)
-		}
 		// General format error (OpenAI, Anthropic, Gemini, etc.)
 		oaiError := errResponse.TryToOpenAIError()
 		if oaiError != nil {

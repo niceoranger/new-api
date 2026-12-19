@@ -147,8 +147,18 @@ func RecordPolicyFailure(c *gin.Context, channelID int, err *types.NewAPIError, 
 			event.RetryAt = route.failure.retryAt.Unix()
 		}
 	}
+	imageLimit, _ := err.Err.(*codexImageRejection)
+	if imageLimit != nil {
+		event.Decision.Reason, event.RetryAt = codexImageQuotaCode, imageLimit.until.Unix()
+		if common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey) {
+			event.KeyIndex = common.GetPointer(common.GetContextKeyInt(c, constant.ContextKeyChannelMultiKeyIndex))
+		}
+	}
 	state.AddEvent(event)
 	event.Decision, event.Health = decision, "unchanged"
+	if imageLimit != nil {
+		event.Health = "image_cooldown"
+	}
 	if route := ResponsesRoute(c); route != nil && route.failure.kind != "" && route.selected.channel != 0 {
 		event.Health = "deployment_cooldown"
 		if route.failure.kind == "usage_limit_reached" && route.selected.identity != 0 {

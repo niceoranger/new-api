@@ -36,14 +36,16 @@ type responsesFailure struct {
 	retryAt time.Time
 }
 
-func (f *responsesFailure) parseLimit(raw []byte) {
-	var limit struct {
-		Type     string `json:"type"`
-		Code     any    `json:"code"`
-		ResetsAt int64  `json:"resets_at"`
-		ResetsIn int64  `json:"resets_in_seconds"`
-	}
-	if common.Unmarshal(raw, &limit) != nil {
+type upstreamLimit struct {
+	Type     string `json:"type"`
+	Code     any    `json:"code"`
+	ResetsAt int64  `json:"resets_at"`
+	ResetsIn int64  `json:"resets_in_seconds"`
+}
+
+func (f *responsesFailure) parseLimit(_, raw []byte) {
+	var limit upstreamLimit
+	if f.status != http.StatusTooManyRequests || common.GetJsonType(raw) != "object" || common.Unmarshal(raw, &limit) != nil {
 		return
 	}
 	code, _ := limit.Code.(string)
@@ -55,13 +57,30 @@ func (f *responsesFailure) parseLimit(raw []byte) {
 	default:
 		return
 	}
-	now := time.Now()
+	f.retryAt = limit.retryAt(time.Now(), f.retryAt)
+}
+
+func (limit upstreamLimit) retryAt(now, retryAfter time.Time) time.Time {
 	if limit.ResetsIn > 0 && limit.ResetsIn <= 30*86400 {
 		limit.ResetsAt = max(limit.ResetsAt, now.Unix()+limit.ResetsIn)
 	}
-	if limit.ResetsAt > max(now.Unix(), f.retryAt.Unix()) && limit.ResetsAt <= now.Unix()+30*86400 {
-		f.retryAt = time.Unix(limit.ResetsAt, 0)
+	if limit.ResetsAt > max(now.Unix(), retryAfter.Unix()) && limit.ResetsAt <= now.Unix()+30*86400 {
+		return time.Unix(limit.ResetsAt, 0)
 	}
+	return retryAfter
+}
+
+func upstreamRetryAfter(header http.Header, now time.Time) time.Time {
+	raw := strings.TrimSpace(header.Get("Retry-After"))
+	if raw != "" {
+		if seconds, err := strconv.ParseInt(raw, 10, 32); err == nil && seconds > 0 && seconds <= 30*86400 {
+			return now.Add(time.Duration(seconds) * time.Second)
+		}
+		if at, err := http.ParseTime(raw); err == nil && at.After(now) && at.Sub(now) <= 30*24*time.Hour {
+			return at
+		}
+	}
+	return time.Time{}
 }
 
 // ResponsesHTTPError keeps the original status and cooldown before channel
@@ -71,16 +90,8 @@ func ResponsesHTTPError(c *gin.Context, resp *http.Response) *types.NewAPIError 
 	if route == nil {
 		return RelayErrorHandler(c.Request.Context(), resp, false)
 	}
-	f := responsesFailure{status: resp.StatusCode}
-	if raw := strings.TrimSpace(resp.Header.Get("Retry-After")); raw != "" {
-		now := time.Now()
-		if seconds, err := strconv.ParseInt(raw, 10, 32); err == nil && seconds > 0 && seconds <= 30*86400 {
-			f.retryAt = now.Add(time.Duration(seconds) * time.Second)
-		} else if at, err := http.ParseTime(raw); err == nil && at.After(now) && at.Sub(now) <= 30*24*time.Hour {
-			f.retryAt = at
-		}
-	}
-	apiErr := parseRelayError(c.Request.Context(), resp, false, &f)
+	f := responsesFailure{status: resp.StatusCode, retryAt: upstreamRetryAfter(resp.Header, time.Now())}
+	apiErr := parseRelayError(c.Request.Context(), resp, false, f.parseLimit)
 	if f.status == http.StatusServiceUnavailable || f.status == http.StatusBadGateway {
 		f.kind = "upstream_unavailable"
 	}
@@ -239,7 +250,11 @@ func (r *ResponsesRouting) Release() {
 }
 
 func (r *ResponsesRouting) SetRetryAfter(c *gin.Context) {
-	if wait := time.Until(r.failure.retryAt); wait > 0 && !c.Writer.Written() {
+	setRetryAfter(c, r.failure.retryAt)
+}
+
+func setRetryAfter(c *gin.Context, at time.Time) {
+	if wait := time.Until(at); wait > 0 && !c.Writer.Written() {
 		c.Header("Retry-After", strconv.FormatInt(int64((wait+time.Second-1)/time.Second), 10))
 	}
 }

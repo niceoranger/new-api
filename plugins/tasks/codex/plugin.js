@@ -1,13 +1,28 @@
+const MODELS_PATH = "/backend-api/codex/models";
+const RESPONSES_PATH = "/backend-api/codex/responses";
+const IMAGE_MODELS = ["gpt-image-2", "gpt-image-2.5", "gpt-image-2.6"];
+// Codex uses the CLI version to decide which models to list.
+const CLI_VERSION = "0.178.0";
+// The image tool chooses the concrete GPT Image implementation upstream. The
+// surrounding Responses request still needs a normal Codex chat model.
+const IMAGE_CHAT_MODEL = "gpt-6.3-astra";
+
 export const meta = {
   apiVersion: 1,
   key: "codex",
   name: "Codex",
   icon: "OpenAI",
-  version: "1.0.0",
+  version: "1.1.0",
   author: { name: "QuantumNous" },
   description: {
-    en: "ChatGPT subscription accounts with device sign-in and quota-aware rotation",
-    zh: "ChatGPT 订阅账号：设备码登录与按额度自动分流",
+    en: "ChatGPT subscription accounts with chat, image generation and quota rotation",
+    zh: "ChatGPT 订阅账号：对话、生成与编辑图片、按额度轮换",
+  },
+  channelConfig: {
+    type: "object",
+    properties: {
+      imageChatModel: { type: "string", title: { en: "Chat model for image requests", zh: "生图请求使用的对话模型" }, default: IMAGE_CHAT_MODEL },
+    },
   },
   baseUrl: "https://chatgpt.com",
   allowedHosts: ["auth.openai.com"],
@@ -15,6 +30,9 @@ export const meta = {
     { incoming_path: "/v1/responses", upstream_path: "/backend-api/codex/responses" },
     { incoming_path: "/v1/responses/compact", upstream_path: "/backend-api/codex/responses/compact" },
     { incoming_path: "/v1/alpha/search", upstream_path: "/backend-api/codex/alpha/search" },
+    { incoming_path: "/v1/models", upstream_path: MODELS_PATH, converter: "plugin" },
+    { incoming_path: "/v1/images/generations", upstream_path: RESPONSES_PATH, converter: "plugin", models: IMAGE_MODELS },
+    { incoming_path: "/v1/images/edits", upstream_path: RESPONSES_PATH, converter: "plugin", models: IMAGE_MODELS },
   ],
 };
 
@@ -436,10 +454,226 @@ function hasHeader(headers, name) {
 export function signRequest(ctx, request) {
   const headers = {};
   if (!hasHeader(request.headers, "originator")) headers["originator"] = "codex_cli_rs";
+  if (request.method === "GET" && request.url.split("?")[0].endsWith(MODELS_PATH)) {
+    if (!hasHeader(request.headers, "Accept")) headers.Accept = "application/json";
+    if (!hasHeader(request.headers, "User-Agent")) headers["User-Agent"] = "codex-cli/" + CLI_VERSION;
+    return { headers: headers, query: { client_version: CLI_VERSION } };
+  }
   if (!hasHeader(request.headers, "OpenAI-Beta")) {
     headers["OpenAI-Beta"] = "responses=experimental";
   }
   return { headers: headers };
+}
+
+function imageSource(value) {
+  if (value && typeof value === "object") value = value.image_url || value.url;
+  if (value && typeof value === "object") value = value.url;
+  if (typeof value !== "string" || !/^(https?:\/\/\S+|data:image\/(png|jpeg|jpg|webp);base64,\S+)$/i.test(value.trim())) {
+    throw new Error("invalid_request: Expected an image URL or a PNG, JPEG or WebP data URL");
+  }
+  return value.trim();
+}
+
+function imageError(error) {
+  const quota = [error && error.code, error && error.type].some(function (code) {
+    return /^(?:image|image_gen|image_generation|imagegen)_(?:quota_exhausted|limit_reached|rate_limit_exceeded|usage_limit_reached)$/.test(code);
+  });
+  return {
+    error: {
+      status: quota ? 429 : 502,
+      type: quota ? "rate_limit_error" : "upstream_error",
+      code: quota ? "codex_image_quota_exhausted" : "codex_image_generation_failed",
+      message: quota ? "Codex image generation quota exhausted" : "Codex returned no completed image",
+    },
+  };
+}
+
+// Codex puts the Base64 payload on output_item.done and often leaves the
+// terminal output empty. Some backends repeat the same item in both places.
+function collectImages(state, items) {
+  const images = state.images.slice();
+  for (const item of items) {
+    if (!item || item.type !== "image_generation_call" || (item.status && item.status !== "completed")) continue;
+    if (typeof item.result !== "string" || !item.result.trim()) continue;
+    if (images.some(function (image) { return (item.id && item.id === image.id) || image.b64_json === item.result; })) continue;
+    const image = { id: item.id || "", b64_json: item.result };
+    for (const key of ["revised_prompt", "size", "quality", "background", "output_format"]) {
+      if (typeof item[key] === "string" && item[key]) image[key] = item[key];
+    }
+    images.push(image);
+    if (images.length >= state.count) break;
+  }
+  return images;
+}
+
+function imageResponse(state, response) {
+  const output = Array.isArray(response.output) ? response.output : [];
+  const images = state.images.length >= state.count ? state.images : collectImages(state, output);
+  if (!images.length) return imageError(response.error);
+  const created = response.created_at || utils.unixNow();
+  const data = images.map(function (image) {
+    const entry = { b64_json: image.b64_json };
+    if (image.revised_prompt) entry.revised_prompt = image.revised_prompt;
+    return entry;
+  });
+  const body = { created: created, data: data };
+  for (const key of ["size", "quality", "background", "output_format"]) {
+    if (images[0][key]) body[key] = images[0][key];
+  }
+  // Never substitute the orchestrating chat model's usage for image usage.
+  const usage = response.tool_usage && response.tool_usage.image_gen;
+  if (usage) body.usage = usage;
+  if (!state.stream) return { body: body };
+  const events = data.map(function (image, index) {
+    const payload = { type: state.event, created_at: created, b64_json: image.b64_json };
+    for (const key of ["revised_prompt", "size", "quality", "background", "output_format"]) {
+      if (images[index][key]) payload[key] = images[index][key];
+    }
+    if (usage && index === data.length - 1) payload.usage = usage;
+    return { event: state.event, data: payload };
+  });
+  events.push({ data: "[DONE]" });
+  return { events: events, state: { finished: true } };
+}
+
+export function convertRequest(ctx, request) {
+  const edit = ctx.path === "/v1/images/edits";
+  const req = request.form ? request.form.fields : request.body;
+  if (!req || typeof req.prompt !== "string" || !req.prompt.trim()) throw new Error("invalid_request: prompt is required");
+  if (req.response_format && req.response_format !== "b64_json") throw new Error("invalid_request: Codex images require response_format b64_json");
+  // The host validates and reserves n for JSON and form requests (dto.MaxImageN).
+  let count = req.n == null ? 1 : req.n;
+  if (request.form && typeof count === "string") count = Number(count);
+  if (count === 0) count = 1;
+  if (!Number.isInteger(count) || count < 1 || count > 128) throw new Error("invalid_request: n must be an integer between 1 and 128");
+
+  const content = [{ type: "input_text", text: req.prompt }];
+  for (const field of ["image", "images", "image[]"]) {
+    if (req[field] == null) continue;
+    const values = Array.isArray(req[field]) ? req[field] : [req[field]];
+    for (const value of values) content.push({ type: "input_image", image_url: imageSource(value) });
+  }
+  let mask = req.mask == null ? null : imageSource(req.mask);
+  if (request.form) {
+    const indexes = {};
+    for (const file of request.form.files) {
+      const name = file.field;
+      if (name !== "mask" && !/^image(\[\d*\])?$/.test(name)) throw new Error("invalid_request: Unsupported image upload field");
+      const index = indexes[name] || 0;
+      indexes[name] = index + 1;
+      const ref = { $file: index ? name + "#" + index : name, encoding: "dataUrl" };
+      if (name === "mask") {
+        if (mask) throw new Error("invalid_request: Only one mask is allowed");
+        mask = ref;
+      } else {
+        content.push({ type: "input_image", image_url: ref });
+      }
+    }
+  }
+  if ((edit || mask) && content.length === 1) throw new Error("invalid_request: An input image is required for edits");
+  const toolModel = typeof request.model === "string" && IMAGE_MODELS.includes(request.model) ? request.model : IMAGE_MODELS[0];
+  const tool = { type: "image_generation", model: toolModel, action: content.length > 1 ? "edit" : "generate" };
+  if (mask) tool.input_image_mask = { image_url: mask };
+  for (const key of ["quality", "background", "output_format", "input_fidelity", "moderation", "complexity"]) {
+    if (req[key] == null) continue;
+    if (typeof req[key] !== "string") throw new Error("invalid_request: " + key + " must be a string");
+    tool[key] = req[key];
+  }
+  if (req.output_compression != null) {
+    const compression = request.form ? Number(req.output_compression) : req.output_compression;
+    if (!Number.isInteger(compression) || compression < 0 || compression > 100) throw new Error("invalid_request: Invalid output_compression");
+    tool.output_compression = compression;
+  }
+  if (req.partial_images != null) {
+    const partial = request.form ? Number(req.partial_images) : req.partial_images;
+    if (!Number.isInteger(partial) || partial < 0 || partial > 3) throw new Error("invalid_request: partial_images must be between 0 and 3");
+    tool.partial_images = partial;
+  }
+  // Responses has no Images API n parameter. Ask for separate calls in one
+  // turn; only completed payloads are returned to the host's image counter.
+  let instructions = "Use the image_generation tool exactly " + count + " time(s), one separate image per call. Do not reply with text.";
+  if (req.size != null && req.size !== "auto") {
+    if (typeof req.size !== "string" || !/^[1-9]\d{0,4}x[1-9]\d{0,4}$/.test(req.size)) throw new Error("invalid_request: Invalid image size");
+    tool.size = req.size;
+    // Codex can reset tool.size to auto. A canvas hint preserves the intended
+    // aspect ratio better; report the actual size, never the requested value.
+    const dimensions = req.size.split("x");
+    instructions += " Use a " + (dimensions[0] === dimensions[1] ? "square 1:1 " : "") + "canvas, " + req.size + " pixels.";
+  }
+  return {
+    headers: { Accept: "text/event-stream", "User-Agent": "codex-cli/" + CLI_VERSION },
+    contentType: "application/json",
+    stream: true,
+    body: {
+      model: (ctx.config && ctx.config.imageChatModel) || IMAGE_CHAT_MODEL,
+      input: [{ type: "message", role: "user", content: content }],
+      instructions: instructions,
+      store: false,
+      stream: true,
+      parallel_tool_calls: count > 1,
+      tools: [tool],
+      tool_choice: { type: "image_generation" },
+    },
+    state: { count: count, images: [], stream: request.stream, event: edit ? "image_edit.completed" : "image_generation.completed" },
+  };
+}
+
+export function convertStreamEvent(ctx, event) {
+  const state = ctx.state;
+  if (state.finished) return {};
+  if (event.done || event.data === "[DONE]") return imageError();
+  if (!event.data || event.event === "keepalive") return {};
+  let payload;
+  try {
+    payload = JSON.parse(event.data);
+  } catch (e) {
+    return imageError();
+  }
+  if (!payload || typeof payload !== "object") return imageError();
+  const type = payload.type || event.event;
+  const response = payload.response || payload;
+  if (type === "error" || type === "response.failed" || type === "response.incomplete" || response.error) {
+    return imageError(response.error || payload);
+  }
+  if (type === "response.output_item.done" && state.images.length < state.count) {
+    const images = collectImages(state, [payload.item]);
+    if (images.length > state.images.length) return { state: { ...state, images: images } };
+    if (payload.item && payload.item.error) return imageError(payload.item.error);
+  }
+  if (type === "response.completed" || (response.status === "completed" && Array.isArray(response.output))) {
+    return imageResponse(state, response);
+  }
+  return {};
+}
+
+export function convertResponse(ctx, response) {
+  // Images request a stream even for synchronous clients. Leave HTTP errors
+  // intact so the host can refresh credentials and inspect Retry-After.
+  if (ctx.path !== "/v1/models") return { body: {} };
+  if (response.status !== 200) {
+    return { error: { message: "Codex model list request failed with status " + response.status } };
+  }
+  let payload;
+  try {
+    payload = JSON.parse(response.body);
+  } catch (e) {
+    return { error: { message: "Codex model list response is not valid JSON" } };
+  }
+  if (!payload || payload.error || !Array.isArray(payload.models)) {
+    return { error: { message: "Invalid Codex model list response" } };
+  }
+  const data = [];
+  let valid = false;
+  for (const model of payload.models) {
+    if (!model || typeof model.slug !== "string" || !model.slug.trim()) continue;
+    valid = true;
+    const id = model.slug.trim();
+    if (!IMAGE_MODELS.includes(id) && id !== "gpt-image-2-codex") data.push({ id: id, object: "model" });
+  }
+  // All three spellings resolved to gpt-image-2-codex in live Responses.
+  // Publish one billable entry and never mask an empty upstream model list.
+  if (valid) data.push({ id: IMAGE_MODELS[0], object: "model" });
+  return { body: { object: "list", data: data } };
 }
 
 // The Codex backend rejects fields the standard Responses API accepts; keep
@@ -502,17 +736,46 @@ function collectWindows(windows, rateLimit, prefix, prefixZh) {
   }
 }
 
+function imageLimit(item) {
+  return [item.limit_name, item.metered_feature].some(function (name) {
+    return typeof name === "string" && /^(?:codex[ _-])?(?:gpt[ _-])?image(?:s|gen|[ _-]gen(?:eration)?)?(?:[ _-]|$)/i.test(name.trim());
+  });
+}
+
+// The host uses the tightest balance window to route ordinary conversations.
+// Keep an image-only restriction out of both that score and account disabling.
 function usageWindows(payload) {
   const windows = [];
   collectWindows(windows, payload.rate_limit, "", "");
   const additional = Array.isArray(payload.additional_rate_limits) ? payload.additional_rate_limits : [];
   for (let index = 0; index < additional.length && windows.length < MAX_WINDOWS; index++) {
     const item = additional[index] || {};
+    if (imageLimit(item)) continue;
     const label = String(item.limit_name || "").trim();
     const rateLimit = item.rate_limit && typeof item.rate_limit === "object" ? item.rate_limit : item;
     collectWindows(windows, rateLimit, label, label);
   }
   return windows;
+}
+
+function imageQuotaReset(payload, now) {
+  let reset = 0;
+  const limits = Array.isArray(payload.additional_rate_limits) ? payload.additional_rate_limits.filter(function (item) {
+    return item && imageLimit(item);
+  }) : [];
+  if (payload.image_generation_rate_limit) limits.push(payload.image_generation_rate_limit);
+  for (const item of limits) {
+    const limit = item.rate_limit || item;
+    let exhausted = limit.limit_reached === true || limit.allowed === false;
+    let until = timestampSeconds(limit.reset_at);
+    for (const window of [limit.primary_window, limit.secondary_window]) {
+      if (!window || !(window.used_percent >= 100)) continue;
+      exhausted = true;
+      until = Math.max(until, timestampSeconds(window.reset_at));
+    }
+    if (exhausted) reset = Math.max(reset, until > now ? until : now + BALANCE_REFRESH_SECONDS);
+  }
+  return reset;
 }
 
 function usageBalance(payload) {
@@ -691,6 +954,12 @@ export function scheduled(ctx) {
   if (parsed.error) return result;
   const payload = parsed.payload;
   result.balance = parsed.balance;
+  const imageReset = imageQuotaReset(payload, now);
+  if (imageReset !== (data.image_quota_reset_at || 0)) {
+    if (imageReset) updated.image_quota_reset_at = imageReset;
+    else delete updated.image_quota_reset_at;
+    result.credential = updated;
+  }
 
   const planType = String(payload.plan_type || (payload.rate_limit && payload.rate_limit.plan_type) || "");
   const email = String(payload.email || "");

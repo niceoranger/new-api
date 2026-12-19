@@ -197,6 +197,9 @@ type RelayInfo struct {
 	// ImageQuotaBeforeGroup is the frozen legacy estimate before request ratios.
 	ImageRequestCount     int
 	ImageQuotaBeforeGroup float64
+	// CodexImageBilling distinguishes a subscription image tool call from
+	// ordinary Images API token pricing for the same public model on retries.
+	CodexImageBilling bool
 
 	Request dto.Request
 

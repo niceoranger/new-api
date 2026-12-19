@@ -471,6 +471,67 @@ func TestPluginLoginAPI(t *testing.T) {
 	})
 }
 
+func TestFetchUpstreamModelsOfCodexPool(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemTask{}))
+	service.InitHttpClient()
+	unavailable, err := jsplugin.Credential{Plugin: "codex", AccountID: "expired", NeedsLogin: true}.Line()
+	require.NoError(t, err)
+	t.Run("no usable account", func(t *testing.T) {
+		channel := insertPluginChannel(t, "codex", "https://unused.invalid", unavailable, true)
+		_, err := fetchChannelUpstreamModelIDs(channel)
+		require.ErrorContains(t, err, "no usable key")
+	})
+
+	active, err := jsplugin.Credential{
+		Plugin: "codex", AccountID: "active",
+		Headers: map[string]string{"Authorization": "Bearer test-token", "chatgpt-account-id": "active"},
+	}.Line()
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		wantErr string
+	}{
+		{"models by slug", http.StatusOK, `{"models":[{"slug":" gpt-a "},{"slug":"gpt-b"},{"slug":"gpt-a"},{"slug":""},null]}`, ""},
+		{"upstream refused", http.StatusForbidden, `{"error":"private detail"}`, "403"},
+		{"invalid JSON", http.StatusOK, `<html>private detail</html>`, "JSON"},
+		{"missing models", http.StatusOK, `{"error":"private detail"}`, "Codex"},
+		{"no valid models", http.StatusOK, `{"models":[{"slug":" "},{"slug":42}]}`, "no valid model IDs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/backend-api/codex/models", r.URL.Path)
+				version := r.URL.Query().Get("client_version")
+				assert.Regexp(t, `^\d+\.\d+\.\d+$`, version)
+				assert.Equal(t, "client_version="+version, r.URL.RawQuery)
+				assert.Equal(t, "codex-cli/"+version, r.UserAgent())
+				assert.Equal(t, "application/json", r.Header.Get("Accept"))
+				assert.Equal(t, "Bearer test-token", r.Header.Get("Authorization"))
+				assert.Equal(t, "active", r.Header.Get("ChatGPT-Account-Id"))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(upstream.Close)
+			channel := insertPluginChannel(t, "codex", upstream.URL, unavailable+"\n"+active, true)
+			response, raw := callChannelAPI(t, FetchUpstreamModels, http.MethodGet, "/api/channel/fetch_models/"+fmt.Sprint(channel.Id), "", idParam(channel.Id))
+			if tc.wantErr != "" {
+				require.False(t, response.Success, raw)
+				assert.Contains(t, response.Message, tc.wantErr)
+				assert.NotContains(t, raw, "private detail")
+				assert.NotContains(t, raw, "test-token")
+				return
+			}
+			require.True(t, response.Success, raw)
+			assert.JSONEq(t, `["gpt-a","gpt-b","gpt-image-2"]`, string(response.Data), raw)
+		})
+	}
+}
+
 func TestFetchModelsOfAProviderChannel(t *testing.T) {
 	setupTaskPluginBindChannelTest(t)
 	service.InitHttpClient()

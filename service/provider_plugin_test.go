@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,11 +21,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
@@ -814,6 +817,178 @@ func registerScheduledPlugin(t *testing.T, hooks string) *jsplugin.LoadedPlugin 
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
 	return plugin
+}
+
+func TestCodexImageQuotaIsolationAndRecovery(t *testing.T) {
+	useNodeSync(t)
+	require.NoError(t, i18n.Init())
+	registry := jsplugin.DefaultRegistry
+	jsplugin.DefaultRegistry = jsplugin.NewRegistry()
+	t.Cleanup(func() { jsplugin.DefaultRegistry = registry })
+	plugin, err := jsplugin.DefaultRegistry.Register(`export const meta = {apiVersion:1, key:"codex", name:"Test", version:"1.0.0", author:{name:"Test"}, relay:[
+		{incoming_path:"/v1/images/generations",upstream_path:"/responses"}, {incoming_path:"/v1/images/edits",upstream_path:"/responses"},
+		{incoming_path:"/v1/responses",upstream_path:"/responses"}]}; export function scheduled(){return {};}`, jsplugin.Options{})
+	require.NoError(t, err)
+	first := credentialLine(t, jsplugin.Credential{Plugin: "codex", AccountID: "image-one"})
+	second := credentialLine(t, jsplugin.Credential{Plugin: "codex", AccountID: "image-two"})
+	ch := createProviderChannel(t, "codex", "https://vendor.example", first+"\n"+second, true)
+	common.MemoryCacheEnabled = true
+	model.InitChannelCache()
+	id := responseResource{ch.Id, scheduledKeyIdentity(plugin, first)}
+	t.Cleanup(func() { codexImageHealth.cooling.Delete(id) })
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	common.SetContextKey(c, constant.ContextKeyProviderPlugin, jsplugin.PinnedPlugin{Generation: jsplugin.DefaultRegistry.Generation(), Plugin: plugin})
+	common.SetContextKey(c, constant.ContextKeyChannelType, ch.Type)
+	common.SetContextKey(c, constant.ContextKeyChannelId, ch.Id)
+	AppendTaskPluginIdentityFilter(c, "")
+	require.Same(t, plugin, CodexImageProvider(c))
+	key, index, apiErr := SelectCodexImageKey(c, ch, plugin)
+	require.Nil(t, apiErr)
+	require.Equal(t, first, key)
+	require.Zero(t, index)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, key)
+	resp := httptest.NewRecorder()
+	resp.Header().Set("Retry-After", "120")
+	resp.WriteHeader(http.StatusTooManyRequests)
+	_, _ = resp.WriteString(`{"error":{"code":"image_generation_limit_reached","message":"image limit","resets_in_seconds":600}}`)
+	apiErr = ImageHTTPError(c, resp.Result())
+	decision := DecideRelayRetry(c, apiErr, 1)
+	require.Equal(t, "retry", decision.Action)
+	RecordPolicyFailure(c, ch.Id, apiErr, decision)
+	events := RequestPolicy(c).Events()
+	require.Len(t, events, 2)
+	assert.Equal(t, "image_cooldown", events[1].Health)
+	assert.Empty(t, c.Writer.Header().Get("Retry-After"))
+	retry, group, err := CacheGetRandomSatisfiedChannel(&RetryParam{Ctx: c, TokenGroup: "default", ModelName: ch.Models, Retry: common.GetPointer(1)})
+	require.NoError(t, err)
+	require.NotNil(t, retry)
+	assert.Equal(t, ch.Id, retry.Id)
+	assert.Equal(t, "default", group)
+	key, _, apiErr = SelectCodexImageKey(c, retry, plugin)
+	require.Nil(t, apiErr)
+	assert.Equal(t, second, key)
+
+	// An edit shares the generation limit even after a token refresh and reorder.
+	rotated := credentialLine(t, jsplugin.Credential{Plugin: "codex", AccountID: "image-one", Data: []byte(`{"rotated":true}`)})
+	ch.Key = second + "\n" + rotated
+	ch.ChannelInfo.MultiKeyMode = constant.MultiKeyModeRandom
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+	require.Same(t, plugin, CodexImageProvider(c))
+	key, index, apiErr = SelectCodexImageKey(c, ch, plugin)
+	require.Nil(t, apiErr)
+	assert.Zero(t, index)
+	assert.Equal(t, second, key)
+
+	// The scheduler blocks B independently. Report the earliest enabled reset.
+	reset := time.Now().Unix() + 90
+	limited := credentialLine(t, jsplugin.Credential{Plugin: "codex", AccountID: "image-two", Data: []byte(fmt.Sprintf(`{"image_quota_reset_at":%d}`, reset))})
+	ch.Key = limited + "\n" + rotated
+	_, _, apiErr = SelectCodexImageKey(c, ch, plugin)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+	wait, err := strconv.Atoi(c.Writer.Header().Get("Retry-After"))
+	require.NoError(t, err)
+	assert.InDelta(t, reset-time.Now().Unix(), wait, 1)
+	ch.ChannelInfo.MultiKeyStatusList = map[int]int{0: common.ChannelStatusManuallyDisabled}
+	_, _, apiErr = SelectCodexImageKey(c, ch, plugin)
+	require.NotNil(t, apiErr)
+	wait, err = strconv.Atoi(c.Writer.Header().Get("Retry-After"))
+	require.NoError(t, err)
+	assert.InDelta(t, 600, wait, 2, "ignore disabled B and honor A's longer JSON reset")
+	ch.ChannelInfo.MultiKeyStatusList = nil
+	ch.Key = second + "\n" + rotated
+	key, _, apiErr = SelectCodexImageKey(c, ch, plugin)
+	require.Nil(t, apiErr)
+	assert.Equal(t, second, key, "removing the scheduled limit restores B")
+
+	single := &model.Channel{Id: ch.Id, Type: ch.Type, Key: rotated, Setting: ch.Setting}
+	_, _, apiErr = SelectCodexImageKey(c, single, plugin)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	assert.Nil(t, CodexImageProvider(c))
+	chat := &ResponsesRouting{}
+	key, _, apiErr = chat.SelectKey(c, single)
+	require.Nil(t, apiErr)
+	assert.Equal(t, rotated, key, "image quota cannot block chat on the same account")
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+	single.Id++
+	_, _, apiErr = SelectCodexImageKey(c, single, plugin)
+	assert.Nil(t, apiErr, "account cooldown is scoped to the channel")
+	single.Id--
+	codexImageHealth.cooling.SetWithTTL(id, time.Now().Add(-time.Second), time.Minute)
+	key, _, apiErr = SelectCodexImageKey(c, single, plugin)
+	require.Nil(t, apiErr)
+	assert.Equal(t, rotated, key, "a past deadline no longer excludes A")
+	c.Set("expected_task_plugin_key", "codex")
+	assert.Nil(t, CodexImageProvider(c), "a task request is not a provider relay")
+	c.Set("expected_task_plugin_key", "")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeNewAPI)
+	assert.Nil(t, CodexImageProvider(c), "type-60 extensions do not share this pool")
+	common.SetContextKey(c, constant.ContextKeyChannelType, ch.Type)
+	common.SetContextKey(c, constant.ContextKeyProviderPlugin, nil)
+	assert.Nil(t, CodexImageProvider(c), "the channel type and image URL alone are insufficient")
+}
+
+func TestCodexImageRejectionPolicy(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	registry := jsplugin.NewRegistry()
+	plugin, err := registry.Register(`export const meta = {apiVersion:1, key:"codex", name:"Test", version:"1.0.0", author:{name:"Test"}, relay:[{incoming_path:"/v1/images/generations",upstream_path:"/responses"}]};`, jsplugin.Options{})
+	require.NoError(t, err)
+	auto, codes := common.AutomaticDisableChannelEnabled, operation_setting.AutomaticDisableStatusCodeRanges
+	common.AutomaticDisableChannelEnabled = true
+	require.NoError(t, operation_setting.AutomaticDisableStatusCodesFromString("401,403,429"))
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled, operation_setting.AutomaticDisableStatusCodeRanges = auto, codes
+	})
+	for _, tc := range []struct {
+		name, body                string
+		status                    int
+		limited, noRetry, disable bool
+	}{
+		{"bad request", `{"error":{"type":"image_gen_quota_exhausted"}}`, 400, true, false, false},
+		{"forbidden", `{"code":"imagegen_usage_limit_reached"}`, 403, true, false, false},
+		{"rejected", `{"error":{"code":"image_rate_limit_exceeded"}}`, 429, true, false, false},
+		{"accepted quota failure", `{"error":{"code":"codex_image_quota_exhausted","message":"quota"}}`, 429, true, true, false},
+		{"accepted generation failure", `{"error":{"code":"codex_image_generation_failed","message":"incomplete"}}`, 502, false, true, false},
+		{"global quota", `{"error":{"type":"usage_limit_reached","message":"image quota exhausted"}}`, 429, false, false, true},
+		{"real credential failure", `{"error":{"code":"invalid_api_key"}}`, 401, false, false, true},
+		{"denied", `{"error":{"code":"access_denied","message":"image_generation_limit_reached"}}`, 403, false, false, true},
+		{"invalid image", `{"error":{"code":"image_size_limit_exceeded"}}`, 400, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+			ch := &model.Channel{Id: 1234, Type: constant.ChannelTypeTaskPlugin, Key: tc.name}
+			defer codexImageHealth.cooling.Delete(responseResource{ch.Id, scheduledKeyIdentity(plugin, ch.Key)})
+			common.SetContextKey(c, constant.ContextKeyProviderPlugin, jsplugin.PinnedPlugin{Generation: registry.Generation(), Plugin: plugin})
+			common.SetContextKey(c, constant.ContextKeyChannelType, ch.Type)
+			common.SetContextKey(c, constant.ContextKeyChannelId, ch.Id)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, ch.Key)
+			resp := httptest.NewRecorder()
+			resp.Header().Set("Retry-After", "120")
+			resp.WriteHeader(tc.status)
+			_, _ = resp.WriteString(tc.body)
+			apiErr := ImageHTTPError(c, resp.Result())
+			require.NotNil(t, apiErr)
+			assert.Equal(t, tc.noRetry, types.IsSkipRetryError(apiErr))
+			assert.Equal(t, tc.disable, ShouldDisableChannel(apiErr))
+			assert.True(t, types.IsRecordErrorLog(apiErr))
+			_, _, blocked := SelectCodexImageKey(c, ch, plugin)
+			if !tc.limited {
+				assert.Nil(t, blocked)
+				assert.Equal(t, tc.status, apiErr.StatusCode)
+				return
+			}
+			require.NotNil(t, blocked)
+			assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+			assert.Equal(t, "120", c.Writer.Header().Get("Retry-After"))
+			assert.Equal(t, "stop", DecideRelayRetry(c, apiErr, 0).Action)
+			GetChannelConstraints(c).AddPin(taskdto.ChannelPin{ChannelId: ch.Id, RetryMode: taskdto.PinRetrySingleAttempt})
+			assert.Equal(t, "stop", DecideRelayRetry(c, apiErr, 1).Action)
+		})
+	}
 }
 
 func TestResponsesQuotaIsolationAndRecovery(t *testing.T) {

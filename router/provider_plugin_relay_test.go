@@ -354,6 +354,80 @@ func TestProviderChannelServesOnlyItsRoutes(t *testing.T) {
 	assert.Empty(t, harness.upstream.captured())
 }
 
+func TestCodexProviderPluginRelaysImagesAndBillsReturnedCount(t *testing.T) {
+	harness := newRelayHarness(t)
+	_, found := jsplugin.DefaultRegistry.Get("codex")
+	require.True(t, found)
+	operation_setting.SetToolPriceForTest("image_generation", 120)
+	t.Cleanup(func() { operation_setting.DeleteToolPriceForTest("image_generation") })
+	line, err := jsplugin.Credential{
+		Plugin: "codex", AccountID: "acct-image",
+		Data:    json.RawMessage(`{"access_token":"token-image","account_id":"acct-image"}`),
+		Headers: map[string]string{"Authorization": "Bearer token-image", "chatgpt-account-id": "acct-image"},
+	}.Line()
+	require.NoError(t, err)
+	channel := harness.pluginChannel("codex", line)
+	channel.Models = "gpt-image-2"
+	harness.install(t, channel)
+	responseEvents := strings.Join([]string{
+		`data: {"type":"response.output_item.done","item":{"type":"image_generation_call","id":"ig_1","status":"completed","size":"1254x1254","quality":"medium","result":"QUFB","revised_prompt":"cat"}}`,
+		``,
+		`data: {"type":"response.completed","response":{"created_at":123,"status":"completed","output":[],"usage":{"total_tokens":999},"tool_usage":{"image_gen":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}}`,
+		``,
+	}, "\n")
+	harness.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, responseEvents)
+	}
+
+	outcome := harness.post(t, "/v1/images/generations", `{"model":"gpt-image-2.5","prompt":"a cat on the moon","n":2,"size":"1024x1024","quality":"high"}`)
+	require.Equal(t, http.StatusOK, outcome.status, outcome.body)
+	assert.JSONEq(t, `{"created":123,"size":"1254x1254","quality":"medium","data":[{"b64_json":"QUFB","revised_prompt":"cat"}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}`, outcome.body)
+	assert.Equal(t, 60000, outcome.quota, "only the returned image is billed")
+	requests := harness.upstream.captured()
+	require.Len(t, requests, 1)
+	assert.Equal(t, "/backend-api/codex/responses", requests[0].URL)
+	assert.Equal(t, "Bearer token-image", requests[0].Header.Get("Authorization"))
+	upstream := gjson.Parse(requests[0].Body)
+	assert.Equal(t, "gpt-6.3-astra", upstream.Get("model").String())
+	assert.Equal(t, "gpt-image-2", upstream.Get("tools.0.model").String())
+	assert.Equal(t, "generate", upstream.Get("tools.0.action").String())
+	assert.Equal(t, "high", upstream.Get("tools.0.quality").String())
+	assert.Equal(t, "a cat on the moon", upstream.Get("input.0.content.0.text").String())
+	assert.True(t, upstream.Get("stream").Bool())
+
+	harness.upstream.reset()
+	edit := harness.post(t, "/v1/images/edits", `{"model":"gpt-image-2.6","prompt":"add a star","image":"data:image/png;base64,QUFB"}`)
+	require.Equal(t, http.StatusOK, edit.status, edit.body)
+	requests = harness.upstream.captured()
+	require.Len(t, requests, 1)
+	upstream = gjson.Parse(requests[0].Body)
+	assert.Equal(t, "edit", upstream.Get("tools.0.action").String())
+	assert.Equal(t, "data:image/png;base64,QUFB", upstream.Get("input.0.content.1.image_url").String())
+	assert.Equal(t, 60000, edit.quota)
+
+	var multipartBody bytes.Buffer
+	form := multipart.NewWriter(&multipartBody)
+	require.NoError(t, form.WriteField("model", "gpt-image-2.6"))
+	require.NoError(t, form.WriteField("prompt", "add a moon"))
+	part, err := form.CreatePart(textproto.MIMEHeader{
+		"Content-Disposition": {`form-data; name="image"; filename="cat.png"`},
+		"Content-Type":        {"image/png"},
+	})
+	require.NoError(t, err)
+	_, _ = part.Write([]byte("QUFB"))
+	require.NoError(t, form.Close())
+	harness.upstream.reset()
+	upload := harness.send(t, "/v1/images/edits", form.FormDataContentType(), multipartBody.String())
+	require.Equal(t, http.StatusOK, upload.status, upload.body)
+	requests = harness.upstream.captured()
+	require.Len(t, requests, 1)
+	upstream = gjson.Parse(requests[0].Body)
+	assert.Equal(t, "edit", upstream.Get("tools.0.action").String())
+	assert.Equal(t, "data:image/png;base64,UVVGQg==", upstream.Get("input.0.content.1.image_url").String())
+	assert.Equal(t, 60000, upload.quota)
+}
+
 // The built-in Codex plugin serves /v1/responses on a provider channel: the
 // credential's headers carry the account credential, the request is normalized
 // for the Codex backend and the Responses reply is relayed and billed.

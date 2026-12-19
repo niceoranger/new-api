@@ -189,6 +189,18 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		requestBody = body
 	}
 
+	// A retry may move between the subscription tool and a metered Images
+	// API. Never send at the other provider's price, or start a second hold.
+	if info.RetryIndex > 0 && info.CodexImageBilling != (service.CodexImageProvider(c) != nil) {
+		info.BillingModelName = ""
+		info.TieredBillingSnapshot, info.BillingRequestInput = nil, nil
+		if _, err := helper.ModelPriceHelper(c, info, info.GetEstimatePromptTokens(), imageReq.GetTokenCountMeta()); err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, info); billingErr != nil {
+			return billingErr
+		}
+	}
 	if billingErr := service.PrepareImageBillingForRequest(c, info, imageCount); billingErr != nil {
 		return billingErr
 	}
@@ -208,7 +220,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 				// replicate channel returns 201 Created when using Prefer: wait, treat it as success.
 				httpResp.StatusCode = http.StatusOK
 			} else {
-				newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+				newAPIError = service.ImageHTTPError(c, httpResp)
 				// reset status code 重置状态码
 				service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 				return newAPIError

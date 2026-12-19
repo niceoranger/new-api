@@ -31,6 +31,29 @@ type ModelRequest struct {
 	Group string `json:"group,omitempty"`
 }
 
+func codexImageAliasCanonical(path, modelName string) string {
+	if !strings.HasPrefix(path, "/v1/images/generations") && !strings.HasPrefix(path, "/v1/images/edits") {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(modelName)) {
+	case "gpt-image-2.5", "gpt-image-2.6":
+		return "gpt-image-2"
+	}
+	return ""
+}
+
+func codexImageChannelServesAlias(channel *model.Channel, path, alias string) bool {
+	if channel == nil || channel.Type != constant.ChannelTypeTaskPlugin {
+		return false
+	}
+	plugin, ok := jsplugin.DefaultRegistry.Get(channel.GetSetting().TaskPluginKey)
+	if !ok || !service.IsCodexImagePlugin(plugin) {
+		return false
+	}
+	_, ok = plugin.Meta.ChannelRelayRoute(channel.GetOtherSettings().PluginRoutes, path, alias)
+	return ok
+}
+
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		var channel *model.Channel
@@ -119,6 +142,16 @@ func Distribute() func(c *gin.Context) {
 					RequestPath: c.Request.URL.Path,
 					Retry:       common.GetPointer(0),
 				})
+				if selectErr != nil {
+					if canonical := codexImageAliasCanonical(c.Request.URL.Path, modelRequest.Model); canonical != "" {
+						candidate, _, fallbackErr := service.SelectChannelForRequest(c, canonical, &service.RetryParam{
+							Ctx: c, ModelName: canonical, TokenGroup: usingGroup, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0),
+						})
+						if fallbackErr == nil && codexImageChannelServesAlias(candidate, c.Request.URL.Path, modelRequest.Model) {
+							channel, selectErr, modelRequest.Model = candidate, nil, canonical
+						}
+					}
+				}
 			}
 			if selectErr != nil {
 				if selectErr.FilterKind == taskdto.FilterTaskPluginIdentity {
@@ -136,16 +169,19 @@ func Distribute() func(c *gin.Context) {
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model)
-		if route := service.ResponsesRoute(c); route != nil && setupErr != nil {
+		route := service.ResponsesRoute(c)
+		if route != nil && setupErr != nil {
 			if backup := route.BackupForCooldown(c, setupErr); backup != nil {
 				channel = backup
 				setupErr = SetupContextForSelectedChannel(c, channel, modelRequest.Model)
 			}
 			if setupErr != nil {
 				route.SetRetryAfter(c)
-				abortWithOpenAiMessage(c, setupErr.StatusCode, setupErr.Error(), setupErr.GetErrorCode())
-				return
 			}
+		}
+		if setupErr != nil && (route != nil || service.CodexImageProvider(c) != nil) {
+			abortWithOpenAiMessage(c, setupErr.StatusCode, setupErr.Error(), setupErr.GetErrorCode())
+			return
 		}
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
@@ -738,6 +774,8 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	var newAPIError *types.NewAPIError
 	if route := service.ResponsesRoute(c); route != nil {
 		key, index, newAPIError = route.SelectKey(c, channel)
+	} else if plugin := service.CodexImageProvider(c); plugin != nil {
+		key, index, newAPIError = service.SelectCodexImageKey(c, channel, plugin)
 	} else {
 		key, index, newAPIError = channel.GetNextEnabledKey()
 	}

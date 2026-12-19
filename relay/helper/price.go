@@ -3,6 +3,7 @@ package helper
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -16,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -69,14 +71,29 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 			info.BillingModelName = matched
 		}
 	}
+	_, image := info.Request.(*dto.ImageRequest)
+	info.CodexImageBilling = image && c != nil && service.CodexImageProvider(c) != nil
+	if info.CodexImageBilling && info.BillingModelName == "" && !HasModelBillingConfig(info.OriginModelName) {
+		// Aliases share the one upstream image implementation unless the
+		// administrator configured a distinct price for that spelling.
+		info.BillingModelName = "gpt-image-2"
+	}
 	billingModelName := info.GetBillingModelName()
 	modelPrice, usePrice := ratio_setting.GetModelPrice(billingModelName, false)
-
 	groupRatioInfo := HandleGroupRatio(c, info)
-
-	// Check if this model uses tiered_expr billing
-	if billing_setting.GetBillingMode(billingModelName) == billing_setting.BillingModeTieredExpr {
-		return modelPriceHelperTiered(c, info, billingModelName, promptTokens, groupRatioInfo)
+	tiered := billing_setting.GetBillingMode(billingModelName) == billing_setting.BillingModeTieredExpr
+	if tiered || (info.CodexImageBilling && !usePrice) {
+		exprStr, ok := billing_setting.GetBillingExpr(billingModelName)
+		if info.CodexImageBilling && !billingexpr.UsesFixedPricing(exprStr) {
+			// The subscription runs the image tool, not the metered Images API.
+			// Freeze its configured per-1K price as a per-image expression. Do
+			// not also report a billable tool call or charge orchestration tokens.
+			price := operation_setting.GetToolPriceForModel(dto.BuildInToolImageGeneration, billingModelName)
+			exprStr = `tier("image", fixed(` + strconv.FormatFloat(price/1000, 'f', -1, 64) + `)) * image_count`
+		} else if !ok {
+			return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", billingModelName)
+		}
+		return modelPriceHelperTiered(c, info, billingModelName, exprStr, promptTokens, groupRatioInfo)
 	}
 
 	var preConsumedQuota int
@@ -342,11 +359,7 @@ func resolveBillingModelName(origin string) string {
 	return matched
 }
 
-func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billingModelName string, promptTokens int, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
-	exprStr, ok := billing_setting.GetBillingExpr(billingModelName)
-	if !ok {
-		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", billingModelName)
-	}
+func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billingModelName, exprStr string, promptTokens int, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
 	exprHash := billingexpr.ExprHashString(exprStr)
 	usedVars := billingexpr.UsedVarsByHash(exprStr, exprHash)
 	if usedVars["u"] {
@@ -403,6 +416,9 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		return hosttypes.PriceData{}, fmt.Errorf("model %s tiered expr run failed: %w", billingModelName, err)
 	}
 
+	if info.CodexImageBilling && (trace.ImageCount == nil || trace.BillingUnit != billingexpr.BillingUnitRequest) {
+		return hosttypes.PriceData{}, errors.New("Codex images require a fixed unit price multiplied by image_count")
+	}
 	snapshot := &billingexpr.BillingSnapshot{
 		EstimatedImageCount:       trace.ImageCount,
 		BillingMode:               billing_setting.BillingModeTieredExpr,

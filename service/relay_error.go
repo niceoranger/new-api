@@ -37,9 +37,20 @@ func RelayResponseStarted(c *gin.Context) bool {
 
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
 // is recorded in the request policy decision events of the log details.
-func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) PolicyDecision {
+func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) (decision PolicyDecision) {
 	if err == nil {
 		return PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}
+	}
+	if limit, ok := err.Err.(*codexImageRejection); ok && c != nil {
+		// Only an approved retry may rotate within this pool. Do not leak the
+		// rejection's Retry-After onto a successful subsequent attempt.
+		defer func() {
+			if decision.Action == "retry" {
+				c.Set(codexImageRetryChannel, common.GetContextKeyInt(c, constant.ContextKeyChannelId))
+			} else if err.StatusCode == http.StatusTooManyRequests {
+				setRetryAfter(c, limit.until)
+			}
+		}()
 	}
 	if RelayResponseStarted(c) {
 		return PolicyDecision{Action: "stop", Reason: "response_already_written", Source: "system"}
@@ -92,7 +103,7 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	}
 	upstreamURLs := common.UpstreamAddresses(c)
 	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode(upstreamURLs...))))
-	if RemoteBilling() {
+	if _, imageOnly := err.Err.(*codexImageRejection); RemoteBilling() && !imageOnly {
 		// The snapshot is read-only. Apply an in-memory cooldown so subsequent
 		// requests skip a failing channel/key without mutating the replica.
 		var cooldown time.Duration

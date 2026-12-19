@@ -117,7 +117,36 @@ func (p *RetryParam) ResetRetryNextTry() {
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
-	filters := GetChannelConstraints(param.Ctx).Filters
+	constraints := GetChannelConstraints(param.Ctx)
+	filters := constraints.Filters
+	if param.Ctx != nil && param.Ctx.GetInt(codexImageRetryChannel) > 0 {
+		id := param.Ctx.GetInt(codexImageRetryChannel)
+		// This consumes a normal retry, not a new loop or an auto-group switch.
+		param.Ctx.Set(codexImageRetryChannel, 0)
+		group := param.TokenGroup
+		if group == "auto" {
+			group = common.GetContextKeyString(param.Ctx, constant.ContextKeyAutoGroup)
+		}
+		ch, err := model.CacheGetChannel(id)
+		if err != nil || ch == nil || ch.Status != common.ChannelStatusEnabled || ch.Type != constant.ChannelTypeTaskPlugin {
+			return nil, group, err
+		}
+		plugin, found := jsplugin.DefaultRegistry.Get(ch.GetSetting().TaskPluginKey)
+		if !found || !IsCodexImagePlugin(plugin) {
+			return nil, group, nil
+		}
+		if ok, _ := model.ChannelSatisfiesFilters(ch, param.ModelName, filters); !ok {
+			return nil, group, nil
+		}
+		if pin, pinned, _ := constraints.ResolvedPin(); pinned {
+			if pin.ChannelId != id || constraints.SuppressesRetry() {
+				return nil, group, nil
+			}
+		} else if !model.IsChannelEnabledForGroupModel(group, param.ModelName, id) {
+			return nil, group, nil
+		}
+		return ch, group, nil
+	}
 	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
 
 	if param.TokenGroup == "auto" {
