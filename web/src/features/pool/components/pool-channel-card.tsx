@@ -32,18 +32,22 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
   deleteChannel,
   deleteMultiKey,
   disableMultiKey,
   enableMultiKey,
   getPluginCredentials,
+  updateChannel,
   updateChannelBalance,
   updateChannelStatus,
 } from '@/features/channels/api'
+import { MultiKeyManageDialog } from '@/features/channels/components/dialogs/multi-key-manage-dialog'
 import { CHANNEL_STATUS } from '@/features/channels/constants'
 import { channelsQueryKeys } from '@/features/channels/lib'
-import type { Channel } from '@/features/channels/types'
+import type { Channel, ChannelInfo } from '@/features/channels/types'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import type { PluginIconInput } from '@/features/task-plugins/lib/plugin-icon'
 import { toIntlLocale } from '@/i18n/languages'
@@ -72,10 +76,12 @@ type PoolChannelCardProps = {
   plugin: PluginIconInput
   canOperate: boolean
   canWriteSensitive: boolean
+  canEditStrategy: boolean
   canImport: boolean
   /** The gateway signs in to the plugin's accounts itself, with no browser. */
   canAccountLogin: boolean
   onLogin: (target: PoolLoginTarget) => void
+  onDeleted?: () => void
 }
 
 type AccountAction = {
@@ -133,6 +139,8 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
   const [deleteAccount, setDeleteAccount] = useState<PoolAccount | null>(null)
   const [deletePoolOpen, setDeletePoolOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [manageKeysOpen, setManageKeysOpen] = useState(false)
+  const strategy = props.channel.channel_info?.multi_key_mode || 'random'
 
   const credentialsQuery = useQuery({
     queryKey: poolQueryKeys.credentials(props.channel.id),
@@ -158,13 +166,37 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
     [props.channel, credentials, keyStatuses]
   )
 
-  const invalidate = () => {
-    void queryClient.invalidateQueries({ queryKey: poolQueryKeys.all })
+  const invalidate = (refetchType: 'active' | 'none' = 'active') => {
+    void queryClient.invalidateQueries({
+      queryKey: poolQueryKeys.all,
+      refetchType,
+    })
     void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
     void queryClient.invalidateQueries({
       queryKey: channelsQueryKeys.detail(props.channel.id),
     })
   }
+
+  const strategyMutation = useMutation({
+    mutationFn: async (mode: ChannelInfo['multi_key_mode']) =>
+      requireServerSuccess(
+        await updateChannel(props.channel.id, { multi_key_mode: mode })
+      ),
+    meta: { errorToast: false },
+    onSuccess: async () => {
+      toast.success(t('Channel updated successfully'))
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.detail(props.channel.id),
+      })
+      await queryClient.invalidateQueries({
+        queryKey: poolQueryKeys.channels(),
+      })
+    },
+    onError: (error) => handleServerError(error, t('Failed to update channel')),
+  })
 
   const refreshMutation = useMutation({
     mutationFn: async () =>
@@ -219,7 +251,9 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
     onSuccess: () => {
       toast.success(t('Pool deleted'))
       setDeletePoolOpen(false)
-      invalidate()
+      // A direct link must not reload the channel that was just deleted.
+      invalidate(props.onDeleted ? 'none' : 'active')
+      props.onDeleted?.()
     },
     onError: (error) => handleServerError(error, t('Delete failed')),
   })
@@ -294,6 +328,15 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
             {account.reason && (
               <span className='text-muted-foreground text-xs break-words'>
                 {account.reason}
+              </span>
+            )}
+            {account.credentialExpiresAt && (
+              <span className='text-muted-foreground text-xs tabular-nums'>
+                {t('Credential expires {{time}}', {
+                  time: formatPoolTime(account.credentialExpiresAt, locale, {
+                    year: 'numeric',
+                  }),
+                })}
               </span>
             )}
             <AccountSubscription account={account} />
@@ -409,10 +452,28 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
           </div>
         </div>
         <div className='flex flex-wrap items-center gap-2'>
+          {!isMultiKey && accounts.length === 1 && (
+            <Button
+              variant='outline'
+              size='sm'
+              disabled={!props.canWriteSensitive || loading || !!queryError}
+              onClick={() =>
+                props.onLogin({
+                  channelId: props.channel.id,
+                  keyIndex: null,
+                  add: false,
+                  server: props.canAccountLogin,
+                })
+              }
+            >
+              <LogIn aria-hidden='true' />
+              {t('Switch account')}
+            </Button>
+          )}
           <Button
             variant='outline'
             size='sm'
-            disabled={!props.canWriteSensitive || loading}
+            disabled={!props.canWriteSensitive || loading || !!queryError}
             onClick={() =>
               props.onLogin({
                 channelId: props.channel.id,
@@ -461,8 +522,63 @@ export function PoolChannelCard(props: PoolChannelCardProps) {
         </div>
       </header>
 
+      {isMultiKey && (
+        <div className='flex flex-wrap items-center gap-x-3 gap-y-2'>
+          <Label htmlFor={`pool-strategy-${props.channel.id}`}>
+            {t('Multi-Key Strategy')}
+          </Label>
+          <NativeSelect
+            id={`pool-strategy-${props.channel.id}`}
+            size='sm'
+            value={strategy}
+            disabled={!props.canEditStrategy || strategyMutation.isPending}
+            onChange={(event) => {
+              const next = event.currentTarget.value
+              if (
+                next === strategy ||
+                (next !== 'random' && next !== 'polling')
+              ) {
+                return
+              }
+              strategyMutation.mutate(next)
+            }}
+          >
+            <NativeSelectOption value='random'>
+              {t('Random')}
+            </NativeSelectOption>
+            <NativeSelectOption value='polling'>
+              {t('Polling')}
+            </NativeSelectOption>
+          </NativeSelect>
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={!props.canOperate || strategyMutation.isPending}
+            onClick={() => setManageKeysOpen(true)}
+          >
+            {t('Manage Keys')}
+          </Button>
+          {strategy === 'polling' && (
+            <span className='text-warning text-xs'>
+              {t(
+                'Polling mode requires Redis and memory cache, otherwise performance will be significantly degraded'
+              )}
+            </span>
+          )}
+        </div>
+      )}
       {content}
 
+      {manageKeysOpen && (
+        <MultiKeyManageDialog
+          channel={props.channel}
+          open={manageKeysOpen}
+          onOpenChange={setManageKeysOpen}
+          onChange={() =>
+            void queryClient.invalidateQueries({ queryKey: poolQueryKeys.all })
+          }
+        />
+      )}
       <ConfirmDialog
         open={deleteAccount !== null}
         onOpenChange={(open) => {

@@ -20,7 +20,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { Dialog } from '@/components/dialog'
@@ -31,7 +31,6 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { channelsQueryKeys } from '../../lib'
 import { channelSchema, type Channel, type KeyStatus } from '../../types'
-import { ChannelsProvider, useChannels } from '../channels-provider'
 import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
 
 afterEach(async () => {
@@ -77,14 +76,6 @@ function keyStatusResponse(keys: KeyStatus[]) {
   }
 }
 
-function OpenDialog(props: { channel: Channel }) {
-  const { setCurrentRow } = useChannels()
-  useEffect(() => {
-    setCurrentRow(props.channel)
-  }, [props.channel, setCurrentRow])
-  return <MultiKeyManageDialog open onOpenChange={() => {}} />
-}
-
 test('translates the disabled reasons the server writes and shows upstream text as written', async () => {
   i18next.addResourceBundle('zhCN', 'translation', {
     'Plugin credential needs a new login': '插件凭证需要重新登录',
@@ -118,9 +109,7 @@ test('translates the disabled reasons the server writes and shows upstream text 
 
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ChannelsProvider>
-        <OpenDialog channel={channel} />
-      </ChannelsProvider>
+      <MultiKeyManageDialog channel={channel} open onOpenChange={() => {}} />
     </QueryClientProvider>
   )
 
@@ -128,18 +117,18 @@ test('translates the disabled reasons the server writes and shows upstream text 
   expect(screen.getByText(upstream)).toBeInTheDocument()
 })
 
-/** Opens Manage Keys from inside another dialog, as the channel drawer does. */
+/** Tracks focus when the key manager is nested in another dialog. */
 function ManageKeysInsideDialog(props: { channel: Channel }) {
-  const { setCurrentRow } = useChannels()
   const [editOpen, setEditOpen] = useState(true)
   const [manageOpen, setManageOpen] = useState(false)
-  useEffect(() => {
-    setCurrentRow(props.channel)
-  }, [props.channel, setCurrentRow])
   return (
     <Dialog open={editOpen} onOpenChange={setEditOpen} title='Edit Channel'>
       <Button onClick={() => setManageOpen(true)}>Manage Keys</Button>
-      <MultiKeyManageDialog open={manageOpen} onOpenChange={setManageOpen} />
+      <MultiKeyManageDialog
+        channel={props.channel}
+        open={manageOpen}
+        onOpenChange={setManageOpen}
+      />
     </Dialog>
   )
 }
@@ -164,11 +153,7 @@ test('after a key is deleted, Escape closes Manage Keys and not the dialog that 
 
   render(
     <QueryClientProvider client={queryClient}>
-      <ChannelsProvider>
-        <ManageKeysInsideDialog
-          channel={channelSchema.parse(multiKeyChannel)}
-        />
-      </ChannelsProvider>
+      <ManageKeysInsideDialog channel={channelSchema.parse(multiKeyChannel)} />
     </QueryClientProvider>
   )
 
@@ -190,9 +175,9 @@ test('after a key is deleted, Escape closes Manage Keys and not the dialog that 
     { channel_id: 7, action: 'delete_key', key_index: 1 },
     expect.anything()
   )
-  // The credential panel in the edit drawer shows the lines that are left.
+  // The next channel edit should show the updated account count.
   expect(invalidate).toHaveBeenCalledWith({
-    queryKey: channelsQueryKeys.pluginCredentials(7),
+    queryKey: channelsQueryKeys.detail(7),
   })
   await waitFor(() =>
     expect(manage.contains(document.activeElement)).toBe(true)
@@ -238,9 +223,7 @@ test('a plugin channel shows each key its own balance', async () => {
 
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ChannelsProvider>
-        <OpenDialog channel={channel} />
-      </ChannelsProvider>
+      <MultiKeyManageDialog channel={channel} open onOpenChange={() => {}} />
     </QueryClientProvider>
   )
 

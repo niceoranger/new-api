@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { getRouteApi, Link } from '@tanstack/react-router'
 import { Plus } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -25,7 +26,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { getTaskPluginOptions } from '@/features/channels/api'
 import { PluginLoginDialog } from '@/features/channels/components/dialogs/plugin-login-dialog'
 import { channelsQueryKeys } from '@/features/channels/lib'
@@ -45,8 +46,12 @@ import { poolQueryKeys } from './constants'
 import { poolChannelPluginKey } from './lib/pool-accounts'
 import type { PoolLoginTarget } from './types'
 
+const route = getRouteApi('/_authenticated/pool/')
+
 export function PoolPage() {
   const { t } = useTranslation()
+  const { channelId } = route.useSearch()
+  const navigate = route.useNavigate()
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
   const canOperate = hasPermission(
@@ -59,12 +64,19 @@ export function PoolPage() {
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
     ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
   )
+  const canEditStrategy =
+    canWriteSensitive &&
+    hasPermission(
+      currentUser,
+      ADMIN_PERMISSION_RESOURCES.CHANNEL,
+      ADMIN_PERMISSION_ACTIONS.WRITE
+    )
   const [createOpen, setCreateOpen] = useState(false)
   const [loginTarget, setLoginTarget] = useState<PoolLoginTarget | null>(null)
 
   const channelsQuery = useQuery({
-    queryKey: poolQueryKeys.channels(),
-    queryFn: listPoolChannels,
+    queryKey: poolQueryKeys.channels(channelId),
+    queryFn: () => listPoolChannels(channelId),
     meta: { errorToast: false },
   })
   const pluginOptionsQuery = useQuery({
@@ -113,6 +125,8 @@ export function PoolPage() {
         }}
       />
     )
+  } else if (channels.length === 0 && channelId !== undefined) {
+    content = <EmptyState title={t('Pool not found')} />
   } else if (channels.length === 0) {
     let action: ReactNode
     if (canWriteSensitive && loginPlugins.length > 0) {
@@ -149,9 +163,16 @@ export function PoolPage() {
               plugin={plugin}
               canOperate={canOperate}
               canWriteSensitive={canWriteSensitive}
+              canEditStrategy={canEditStrategy}
               canImport={option?.import === true}
               canAccountLogin={option?.account_login === true}
               onLogin={setLoginTarget}
+              onDeleted={
+                channelId === undefined
+                  ? undefined
+                  : () =>
+                      void navigate({ to: '/pool', search: {}, replace: true })
+              }
             />
           )
         })}
@@ -174,12 +195,23 @@ export function PoolPage() {
           {t('Sign in provider accounts and route requests by quota.')}
         </SectionPageLayout.Description>
         <SectionPageLayout.Actions>
-          {canWriteSensitive && loginPlugins.length > 0 && (
-            <Button onClick={() => setCreateOpen(true)}>
-              <Plus aria-hidden='true' />
-              {t('Create pool')}
-            </Button>
+          {channelId !== undefined && (
+            <Link
+              to='/pool'
+              search={{}}
+              className={buttonVariants({ variant: 'outline' })}
+            >
+              {t('View all pools')}
+            </Link>
           )}
+          {channelId === undefined &&
+            canWriteSensitive &&
+            loginPlugins.length > 0 && (
+              <Button onClick={() => setCreateOpen(true)}>
+                <Plus aria-hidden='true' />
+                {t('Create pool')}
+              </Button>
+            )}
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>{content}</SectionPageLayout.Content>
       </SectionPageLayout>
@@ -218,6 +250,9 @@ export function PoolPage() {
             })
             void queryClient.invalidateQueries({
               queryKey: channelsQueryKeys.lists(),
+            })
+            void queryClient.invalidateQueries({
+              queryKey: channelsQueryKeys.detail(loginTarget.channelId),
             })
           }}
         />

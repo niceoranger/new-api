@@ -111,7 +111,7 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
       if (!response.success) {
         throw createServerError(response, t(ERROR_MESSAGES.CREATE_FAILED))
       }
-      // A login plugin opens its login dialog on the new channel.
+      // A login plugin needs the new channel ID to open its account pool.
       return {
         messageKey: SUCCESS_MESSAGES.CREATED,
         channelId: response.data?.ids?.[0],

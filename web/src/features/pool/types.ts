@@ -23,6 +23,7 @@ export type PoolAccount = {
   label: string
   accountId?: string
   needsLogin: boolean
+  credentialExpiresAt?: number
   /** 1: enabled, 2: manually disabled, 3: automatically disabled. */
   status: number
   reason?: string

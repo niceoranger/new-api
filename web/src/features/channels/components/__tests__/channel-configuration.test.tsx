@@ -104,12 +104,13 @@ function ConfigurationHarness(props: {
   initialOpen?: boolean
   currentRow?: Channel
   clearRowOnClose?: boolean
+  history?: ReturnType<typeof createMemoryHistory>
 }) {
   const [open, setOpen] = useState(props.initialOpen ?? true)
   const [router] = useState(() =>
     createRouter({
       routeTree: createRootRoute(),
-      history: createMemoryHistory({ initialEntries: ['/'] }),
+      history: props.history ?? createMemoryHistory({ initialEntries: ['/'] }),
     })
   )
   return (
@@ -3254,27 +3255,14 @@ const loginPlugin: TaskPluginOption = {
   refresh: true,
 }
 
-const redirectStart = {
-  data: {
-    success: true,
-    data: {
-      flow: 'flow-1',
-      step: { type: 'redirect', url: 'https://vendor.example/authorize' },
-    },
-  },
-}
-
-test('a login plugin saves without a key, then logs in on the new channel', async () => {
+test('creating a login plugin opens its new pool without posting a key or starting login', async () => {
   pluginOptions = [...plugins, loginPlugin]
-  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
-    if (url === '/api/channel') {
-      return { data: { success: true, message: '', data: { ids: [77] } } }
-    }
-    if (url === '/api/channel/77/plugin_login') return redirectStart
-    throw new Error(`Unexpected POST ${url}`)
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, message: '', data: { ids: [77] } },
   })
+  const history = createMemoryHistory({ initialEntries: ['/channels'] })
   const user = userEvent.setup()
-  render(<ConfigurationHarness />)
+  render(<ConfigurationHarness history={history} />)
   // A key and batch mode left over from another provider must not be sent.
   await user.click(await screen.findByRole('option', { name: /Video A/ }))
   await user.click(screen.getByRole('combobox', { name: 'Add Mode' }))
@@ -3291,27 +3279,16 @@ test('a login plugin saves without a key, then logs in on the new channel', asyn
 
   expect(screen.queryByLabelText('API Key *')).not.toBeInTheDocument()
   expect(
-    screen.getByText(
-      'This channel signs in with a provider account. Save the channel, then log in.'
-    )
+    screen.getByText('Save the channel to manage accounts in the pool.')
   ).toBeVisible()
-  const addMode = screen.getByRole('combobox', { name: 'Add Mode' })
-  expect(addMode).toHaveTextContent('Single Key')
-  await user.click(addMode)
+  expect(screen.queryByRole('combobox', { name: 'Add Mode' })).toBeNull()
   expect(
-    screen.queryByRole('option', { name: 'Batch Add (one key per line)' })
-  ).not.toBeInTheDocument()
-  expect(
-    screen.getByRole('option', {
-      name: 'Multi-Key Mode (multiple keys, one channel)',
-    })
-  ).toBeVisible()
-  await user.keyboard('{Escape}')
-
-  await user.click(screen.getByRole('button', { name: 'Save and log in' }))
-  const dialog = await screen.findByRole('dialog', {
-    name: 'Log in to Account Plugin',
-  })
+    screen.queryByRole('combobox', { name: 'Multi-Key Strategy' })
+  ).toBeNull()
+  expect(screen.queryByRole('link', { name: 'Manage in pool' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Save and open pool' }))
+  await waitFor(() => expect(history.location.href).toBe('/pool?channelId=77'))
+  expect(post).toHaveBeenCalledTimes(1)
   expect(post).toHaveBeenNthCalledWith(
     1,
     '/api/channel',
@@ -3323,182 +3300,9 @@ test('a login plugin saves without a key, then logs in on the new channel', asyn
   )
   const payload = post.mock.calls[0]?.[1] as { channel: { setting: string } }
   expect(JSON.parse(payload.channel.setting).task_plugin_key).toBe('acct')
-  expect(
-    await within(dialog).findByRole('link', { name: 'Open sign-in page' })
-  ).toBeVisible()
-  expect(post).toHaveBeenNthCalledWith(
-    2,
-    '/api/channel/77/plugin_login',
-    { key_index: null },
-    expect.anything()
-  )
-  expect(
-    screen.queryByRole('button', { name: 'Save and log in' })
-  ).not.toBeInTheDocument()
-  await waitFor(() =>
-    expect(dialog.contains(document.activeElement)).toBe(true)
-  )
 })
 
-test('editing a login plugin channel lists its credentials and logs in again on one line', async () => {
-  pluginOptions = [...plugins, loginPlugin]
-  editingChannel = {
-    ...editingChannel,
-    type: 61,
-    setting: '{"task_plugin_key":"acct"}',
-  }
-  const originalGet = vi.mocked(api.get).getMockImplementation()
-  vi.mocked(api.get).mockImplementation(async (url, config) => {
-    if (url === '/api/channel/42/plugin_credentials') {
-      return {
-        data: {
-          success: true,
-          data: {
-            items: [
-              {
-                index: 0,
-                label: 'user@example.com',
-                account_id: 'acct_1',
-                expires_at: 1_900_000_000,
-                needs_login: true,
-              },
-            ],
-          },
-        },
-      }
-    }
-    return originalGet?.(url, config)
-  })
-  const post = vi.spyOn(api, 'post').mockResolvedValue(redirectStart)
-  const user = userEvent.setup()
-  render(<ConfigurationHarness currentRow={editingChannel} />)
-
-  expect(await screen.findByText('user@example.com')).toBeVisible()
-  expect(screen.getByText('Needs login')).toBeVisible()
-  expect(screen.getByText(/^Account ID: acct_1/)).toBeVisible()
-  expect(screen.queryByLabelText('API Key *')).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Switch account' })).toBeVisible()
-
-  await user.click(screen.getByRole('button', { name: 'Log in again' }))
-  expect(
-    await screen.findByRole('dialog', {
-      name: 'Log in again to Account Plugin',
-    })
-  ).toBeVisible()
-  expect(post).toHaveBeenCalledWith(
-    '/api/channel/42/plugin_login',
-    { key_index: 0 },
-    expect.anything()
-  )
-})
-
-const firstAccount = {
-  index: 0,
-  label: 'first@example.com',
-  account_id: 'acct_1',
-}
-const secondAccount = {
-  index: 1,
-  label: 'second@example.com',
-  account_id: 'acct_2',
-}
-
-/** Serves the channel's credential list as it is when the panel asks. */
-function servePluginCredentials(items: () => (typeof firstAccount)[]) {
-  const originalGet = vi.mocked(api.get).getMockImplementation()
-  vi.mocked(api.get).mockImplementation(async (url, config) => {
-    if (url === '/api/channel/42/plugin_credentials') {
-      return { data: { success: true, data: { items: items() } } }
-    }
-    return originalGet?.(url, config)
-  })
-}
-
-test('adding an account to a single-key login channel shows it as a multi-key channel', async () => {
-  pluginOptions = [...plugins, loginPlugin]
-  editingChannel = {
-    ...editingChannel,
-    type: 61,
-    setting: '{"task_plugin_key":"acct"}',
-  }
-  let credentials = [firstAccount]
-  servePluginCredentials(() => credentials)
-  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
-    if (url !== '/api/channel/42/plugin_login') {
-      throw new Error(`Unexpected POST ${url}`)
-    }
-    // The server keeps the first account and turns the channel multi-key.
-    credentials = [firstAccount, secondAccount]
-    editingChannel = {
-      ...editingChannel,
-      channel_info: {
-        ...editingChannel.channel_info,
-        is_multi_key: true,
-        multi_key_size: 2,
-        multi_key_mode: 'random',
-      },
-    }
-    return {
-      data: {
-        success: true,
-        data: {
-          flow: 'flow-1',
-          step: { type: 'done', credential: secondAccount },
-        },
-      },
-    }
-  })
-  const user = userEvent.setup()
-  render(<ConfigurationHarness currentRow={editingChannel} />)
-  expect(await screen.findByText('first@example.com')).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Switch account' })).toBeVisible()
-  expect(
-    screen.queryByRole('combobox', { name: 'Multi-Key Strategy' })
-  ).not.toBeInTheDocument()
-
-  await user.click(screen.getByRole('button', { name: 'Add account' }))
-  const dialog = await screen.findByRole('dialog', {
-    name: 'Log in to Account Plugin',
-  })
-  expect(await within(dialog).findByText('Logged in')).toBeVisible()
-  expect(post).toHaveBeenCalledWith(
-    '/api/channel/42/plugin_login',
-    { add: true },
-    expect.anything()
-  )
-  await user.click(within(dialog).getByRole('button', { name: 'Done' }))
-
-  await waitFor(() =>
-    expect(
-      screen.getAllByRole('button', { name: 'Log in again' })
-    ).toHaveLength(2)
-  )
-  expect(screen.getByText('second@example.com')).toBeVisible()
-  expect(
-    screen.getByRole('combobox', { name: 'Multi-Key Strategy' })
-  ).toHaveTextContent('Random')
-  expect(
-    screen.queryByRole('button', { name: 'Switch account' })
-  ).not.toBeInTheDocument()
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Add account' })).toHaveFocus()
-  )
-})
-
-test.each([
-  {
-    channel: 'a multi-key channel',
-    multiKey: true,
-    items: [firstAccount, secondAccount],
-    action: 'Add account',
-  },
-  {
-    channel: 'a channel without a credential',
-    multiKey: false,
-    items: [],
-    action: 'Log in',
-  },
-])('$channel offers only $action and logs in a new credential', async (row) => {
+test('a failed plugin lookup offers retry instead of falling back to a raw key editor', async () => {
   pluginOptions = [...plugins, loginPlugin]
   editingChannel = {
     ...editingChannel,
@@ -3506,35 +3310,155 @@ test.each([
     setting: '{"task_plugin_key":"acct"}',
     channel_info: {
       ...editingChannel.channel_info,
-      is_multi_key: row.multiKey,
-      multi_key_size: row.items.length,
+      is_multi_key: true,
+      multi_key_size: 2,
     },
   }
-  servePluginCredentials(() => row.items)
-  const post = vi.spyOn(api, 'post').mockResolvedValue(redirectStart)
-  const user = userEvent.setup()
+  const originalGet = vi.mocked(api.get).getMockImplementation()
+  let unavailable = true
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url === '/api/task_plugin_options' && unavailable) {
+      throw new Error('Offline')
+    }
+    return originalGet?.(url, config)
+  })
   render(<ConfigurationHarness currentRow={editingChannel} />)
-
-  const action = await screen.findByRole('button', { name: row.action })
-  await waitFor(() => expect(action).toBeEnabled())
-  for (const other of ['Log in', 'Switch account', 'Add account']) {
-    if (other === row.action) continue
-    expect(
-      screen.queryByRole('button', { name: other })
-    ).not.toBeInTheDocument()
-  }
-  await user.click(action)
+  expect(await screen.findByText('Failed to load plugins')).toBeVisible()
+  expect(screen.queryByLabelText('API Key *')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Update Channel' })).toBeDisabled()
+  unavailable = false
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
   expect(
-    await screen.findByRole('dialog', { name: 'Log in to Account Plugin' })
+    await screen.findByRole('link', { name: 'Manage in pool' })
   ).toBeVisible()
-  expect(post).toHaveBeenCalledWith(
-    '/api/channel/42/plugin_login',
-    { key_index: null },
-    expect.anything()
-  )
+  expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
 })
 
-test('a login plugin picked while editing waits for the save before logging in', async () => {
+test('a saved plugin waits for its login capability before exposing any key controls', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 61,
+    setting: '{"task_plugin_key":"acct"}',
+    channel_info: {
+      ...editingChannel.channel_info,
+      is_multi_key: true,
+      multi_key_size: 2,
+    },
+  }
+  const options = deferredResponse<{
+    data: { success: boolean; data: TaskPluginOption[] }
+  }>()
+  const originalGet = vi.mocked(api.get).getMockImplementation()
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url === '/api/task_plugin_options') return options.promise
+    return originalGet?.(url, config)
+  })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByText('acct')
+  expect(screen.queryByRole('button', { name: 'Reveal key' })).toBeNull()
+  expect(
+    screen.queryByRole('combobox', { name: 'Multi-Key Strategy' })
+  ).toBeNull()
+  options.resolve({ data: { success: true, data: [loginPlugin] } })
+  expect(await screen.findByText('Accounts: 2 · Available: 2')).toBeVisible()
+})
+
+test('a multi-account plugin shows only its pool summary and saving the channel preserves the pool strategy', async () => {
+  pluginOptions = [...plugins, loginPlugin]
+  editingChannel = {
+    ...editingChannel,
+    type: 61,
+    setting: '{"task_plugin_key":"acct"}',
+    channel_info: {
+      ...editingChannel.channel_info,
+      is_multi_key: true,
+      multi_key_size: 4,
+      multi_key_status_list: { '0': 1, '1': 2, '2': 3 },
+      multi_key_mode: 'polling',
+    },
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+
+  expect(await screen.findByText('Accounts: 4 · Available: 2')).toBeVisible()
+  expect(screen.getByDisplayValue('https://saved.example')).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Manage in pool' })).toHaveAttribute(
+    'href',
+    '/pool?channelId=42'
+  )
+  expect(screen.queryByText('Authentication')).toBeNull()
+  expect(screen.queryByText('Credentials')).toBeNull()
+  expect(screen.queryByLabelText('API Key *')).toBeNull()
+  expect(
+    screen.queryByRole('combobox', { name: 'Multi-Key Strategy' })
+  ).toBeNull()
+  for (const name of ['Add account', 'Manage Keys', 'Log in again']) {
+    expect(screen.queryByRole('button', { name })).toBeNull()
+  }
+  expect(api.get).not.toHaveBeenCalledWith(
+    '/api/channel/42/plugin_credentials',
+    expect.anything()
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(put.mock.calls[0]?.[1]).not.toHaveProperty('multi_key_mode')
+  expect(put.mock.calls[0]?.[1]).not.toHaveProperty('key')
+})
+
+test.each([
+  { items: [], status: 3, summary: 'Accounts: 0 · Available: 0' },
+  {
+    items: [{ index: 0, label: 'private@example.com' }],
+    status: 1,
+    summary: 'Accounts: 1 · Available: 1',
+  },
+  {
+    items: [{ index: 0, needs_login: true }],
+    status: 1,
+    summary: 'Accounts: 1 · Available: 0',
+  },
+  { items: [{ index: 0 }], status: 2, summary: 'Accounts: 1 · Available: 0' },
+])(
+  'a single-key plugin with status $status shows $summary without exposing credentials',
+  async ({ items, status, summary }) => {
+    pluginOptions = [...plugins, loginPlugin]
+    editingChannel = {
+      ...editingChannel,
+      type: 61,
+      status,
+      setting: '{"task_plugin_key":"acct"}',
+    }
+    const originalGet = vi.mocked(api.get).getMockImplementation()
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (url === '/api/channel/42/plugin_credentials') {
+        return { data: { success: true, data: { items } } }
+      }
+      return originalGet?.(url, config)
+    })
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    expect(await screen.findByText(summary)).toBeVisible()
+    expect(screen.queryByText('private@example.com')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Switch account' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Manage in pool' })).toBeVisible()
+  }
+)
+
+test('a failed credential lookup leaves the pool link available without reporting a false zero', async () => {
+  pluginOptions = [...plugins, loginPlugin]
+  editingChannel = {
+    ...editingChannel,
+    type: 61,
+    setting: '{"task_plugin_key":"acct"}',
+  }
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  expect(await screen.findByText('Failed to load credentials')).toBeVisible()
+  expect(screen.queryByText(/Accounts: 0/)).toBeNull()
+  expect(screen.getByRole('link', { name: 'Manage in pool' })).toBeVisible()
+})
+
+test('switching to a login plugin does not link to the previous channel before saving', async () => {
   pluginOptions = [...plugins, loginPlugin]
   editingChannel = {
     ...editingChannel,
@@ -3552,17 +3476,16 @@ test('a login plugin picked while editing waits for the save before logging in',
     screen.getByRole('option', { name: /^Account Plugin Plugin/ })
   )
   expect(
-    screen.getByText(
-      'This channel signs in with a provider account. Save the channel, then log in.'
-    )
+    screen.getByText('Save the channel to manage accounts in the pool.')
   ).toBeVisible()
   expect(
     screen.queryByRole('button', { name: 'Log in' })
   ).not.toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: 'Manage in pool' })).toBeNull()
   expect(post).not.toHaveBeenCalled()
 })
 
-test('a task-only plugin that exports login logs in instead of taking a key', async () => {
+test('a task-only plugin that exports login uses the pool instead of taking a key', async () => {
   pluginOptions = [...plugins, { ...loginPlugin, task: true, provider: false }]
   const user = userEvent.setup()
   render(<ConfigurationHarness />)
@@ -3572,11 +3495,21 @@ test('a task-only plugin that exports login logs in instead of taking a key', as
 
   expect(screen.queryByLabelText('API Key *')).not.toBeInTheDocument()
   expect(
-    screen.getByText(
-      'This channel signs in with a provider account. Save the channel, then log in.'
-    )
+    screen.getByText('Save the channel to manage accounts in the pool.')
   ).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Save and log in' })).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Save and open pool' })
+  ).toBeVisible()
+})
+
+test('a legacy Codex channel keeps its OAuth key and refresh controls outside the pool', async () => {
+  editingChannel = { ...editingChannel, type: 57 }
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  expect(
+    await screen.findByRole('button', { name: 'Refresh credential' })
+  ).toBeVisible()
+  expect(screen.getByLabelText('API Key *')).toBeVisible()
+  expect(screen.queryByRole('link', { name: 'Manage in pool' })).toBeNull()
 })
 
 test('a provider plugin without login keeps the API key input', async () => {
@@ -3590,7 +3523,7 @@ test('a provider plugin without login keeps the API key input', async () => {
   expect(screen.getByLabelText('API Key *')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Create Channel' })).toBeVisible()
   expect(
-    screen.queryByRole('button', { name: 'Save and log in' })
+    screen.queryByRole('button', { name: 'Save and open pool' })
   ).not.toBeInTheDocument()
 })
 

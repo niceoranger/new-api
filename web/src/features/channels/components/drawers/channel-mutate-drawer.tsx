@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import {
   ArrowRight,
   ArrowLeft,
@@ -106,8 +107,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
+import { poolQueryKeys } from '@/features/pool/constants'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
-import type { PluginIconInput } from '@/features/task-plugins/lib/plugin-icon'
 import { fromRequestPluginConfigDraft } from '@/features/task-plugins/lib/request-plugins'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
@@ -225,7 +226,6 @@ import {
   PassthroughWarningDialog,
   type PassthroughKind,
 } from '../dialogs/passthrough-warning-dialog'
-import { PluginLoginDialog } from '../dialogs/plugin-login-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
 import {
   ModelMappingBatchDialog,
@@ -245,9 +245,9 @@ import {
   ChannelConfigurationStatusIndicator,
 } from './channel-configuration'
 import { ChannelPluginConfigFields } from './channel-plugin-config-fields'
+import { ChannelPoolSummary } from './channel-pool-summary'
 import { ChannelProviderPicker } from './channel-provider-picker'
 import { ChannelRequestPluginsField } from './channel-request-plugins-field'
-import { PluginCredentialPanel } from './plugin-credential-panel'
 import {
   ChannelApiAccessSection,
   ChannelAuthSection,
@@ -451,6 +451,7 @@ export function ChannelMutateDrawer({
 }: ChannelMutateDrawerProps) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const { setOpen } = useChannels()
   const currentUser = useAuthStore((s) => s.auth.user)
   const canEditSensitive = hasPermission(
@@ -500,13 +501,6 @@ export function ChannelMutateDrawer({
     useState(false)
   const [clipboardConnectionInfo, setClipboardConnectionInfo] =
     useState<ChannelConnectionInfo | null>(null)
-  // Outlives the drawer: "Save and log in" closes it, then logs in.
-  const [loginRequest, setLoginRequest] = useState<{
-    channelId: number
-    keyIndex: number | null
-    add?: boolean
-    plugin: PluginIconInput
-  } | null>(null)
 
   const isEditing = Boolean(currentRow)
   const requestedSide = isEditing ? 'left' : 'right'
@@ -748,7 +742,6 @@ export function ChannelMutateDrawer({
   // Helper computed values
   const isBatchMode =
     multiKeyMode === 'batch' || multiKeyMode === 'multi_to_single'
-  const isChannelDetailLoading = isEditing && isChannelLoading
   const supportsMultiKeyAddMode =
     currentType !== 57 && !(currentType === 41 && vertexKeyType === 'api_key')
   const addModeOptions = useMemo(
@@ -828,6 +821,18 @@ export function ChannelMutateDrawer({
     enabled: open && canBindTaskPlugin,
     meta: { errorToast: false },
   })
+  // Do not offer a raw key editor while the plugin's login capability is unknown.
+  const needsPluginOptions =
+    isEditing &&
+    currentType === CHANNEL_TYPE_TASK_PLUGIN &&
+    canBindTaskPlugin &&
+    !taskPluginOptionsQuery.data
+  const pluginOptionsFailed =
+    needsPluginOptions && taskPluginOptionsQuery.isError
+  const isChannelDetailLoading =
+    isEditing &&
+    (isChannelLoading ||
+      (needsPluginOptions && taskPluginOptionsQuery.isPending))
   const canHavePluginExtensions = supportsChannelPluginExtensions(currentType)
   const pluginExtensions = useMemo(() => {
     if (!canBindTaskPlugin || !taskPluginOptionsQuery.isSuccess) return []
@@ -853,17 +858,18 @@ export function ChannelMutateDrawer({
     boundTaskPlugin?.name ||
     (currentType === CHANNEL_TYPE_TASK_PLUGIN && currentTaskPluginKey) ||
     t(currentTypeLabel)
-  // Credentials of a plugin with its own login come from that login, so a
-  // credential panel replaces the key input.
   const pluginLogin = boundTaskPlugin?.login === true
-  // Login acts on the saved channel, so a plugin picked in this edit waits
-  // for the save.
-  const loginChannelId =
+  const showKeyStrategy =
+    !pluginLogin &&
+    (isMultiKeyChannel || (!isEditing && multiKeyMode === 'multi_to_single'))
+  // A draft provider has no pool until its binding is saved.
+  const savedPoolChannel =
     isEditing &&
     !form.formState.dirtyFields.type &&
     !form.formState.dirtyFields.task_plugin_key
-      ? channelId
+      ? (channelData?.data ?? null)
       : null
+  const openPoolAfterSave = pluginLogin && !savedPoolChannel
   const pluginConfigSchema =
     boundTaskPlugin?.channelConfig &&
     Object.keys(boundTaskPlugin.channelConfig.properties ?? {}).length > 0
@@ -877,10 +883,6 @@ export function ChannelMutateDrawer({
     currentType === CHANNEL_TYPE_TASK_PLUGIN
       ? boundTaskPlugin?.responsesWebsocket === true
       : undefined
-  // Batch mode makes one channel per key line, and a login plugin has none.
-  const keyAddModeOptions = pluginLogin
-    ? addModeOptions.filter((option) => option.value !== 'batch')
-    : addModeOptions
 
   const selectProvider = useCallback(
     (target: ChannelProviderTarget) => {
@@ -919,7 +921,7 @@ export function ChannelMutateDrawer({
             shouldDirty: true,
           })
         }
-        if (plugin.login && form.getValues('multi_key_mode') === 'batch') {
+        if (plugin.login && form.getValues('multi_key_mode') !== 'single') {
           form.setValue('multi_key_mode', 'single', { shouldDirty: true })
         }
         if (!isEditing && !providerTarget && !form.getValues('name').trim()) {
@@ -1624,6 +1626,9 @@ export function ChannelMutateDrawer({
   // Handle successful submission
   const handleSuccess = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+    if (pluginLogin || currentRow?.type === CHANNEL_TYPE_TASK_PLUGIN) {
+      void queryClient.invalidateQueries({ queryKey: poolQueryKeys.channels() })
+    }
     if (channelId) {
       queryClient.invalidateQueries({
         queryKey: channelsQueryKeys.detail(channelId),
@@ -1631,7 +1636,14 @@ export function ChannelMutateDrawer({
     }
     onOpenChange(false)
     setOpen(null)
-  }, [channelId, queryClient, onOpenChange, setOpen])
+  }, [
+    channelId,
+    currentRow?.type,
+    pluginLogin,
+    queryClient,
+    onOpenChange,
+    setOpen,
+  ])
 
   // Show missing models confirmation dialog
   const confirmMissingModelMappings = useCallback(
@@ -1716,7 +1728,7 @@ export function ChannelMutateDrawer({
   const channelMutation = useChannelMutateForm({
     currentRow,
     isEditing,
-    isMultiKeyChannel,
+    isMultiKeyChannel: isMultiKeyChannel && showKeyStrategy,
     onSuccess: handleSuccess,
   })
 
@@ -1725,7 +1737,7 @@ export function ChannelMutateDrawer({
   // Submit handler
   const onSubmit = useCallback(
     async (data: ChannelFormValues) => {
-      if (isEditing && !channelData?.data) return
+      if (isEditing && (!channelData?.data || needsPluginOptions)) return
       if (!isEditing && (!providerTarget || !canEditSensitive)) return
       // Validate key is required when creating
       if (!isEditing && !pluginLogin && !data.key?.trim()) {
@@ -1859,18 +1871,16 @@ export function ChannelMutateDrawer({
         }
       }
 
-      // A login plugin never takes a typed key, even one left over from
-      // another provider.
-      const loginPlugin = pluginLogin ? boundTaskPlugin : undefined
-      if (loginPlugin) data.key = ''
+      // Never submit a typed key left over from another provider to a pool.
+      if (pluginLogin) data.key = ''
 
       try {
         const result = await channelMutation.mutateAsync(data)
-        if (!isEditing && loginPlugin && result.channelId) {
-          setLoginRequest({
-            channelId: result.channelId,
-            keyIndex: null,
-            plugin: loginPlugin,
+        const poolId = result.channelId ?? channelId
+        if (openPoolAfterSave) {
+          void navigate({
+            to: '/pool',
+            search: { channelId: poolId ?? undefined },
           })
         }
       } catch {
@@ -1879,8 +1889,11 @@ export function ChannelMutateDrawer({
     },
     [
       isEditing,
+      needsPluginOptions,
       pluginLogin,
-      boundTaskPlugin,
+      openPoolAfterSave,
+      channelId,
+      navigate,
       pluginConfigSchema,
       providerTarget,
       canEditSensitive,
@@ -3736,7 +3749,7 @@ export function ChannelMutateDrawer({
 
   const connectionSection = (
     <div className='scroll-mt-4'>
-      <ChannelApiAccessSection>
+      <ChannelApiAccessSection accountPool={pluginLogin}>
         {CHANNEL_TYPE_WARNINGS[currentType] && (
           <Alert>
             <AlertDescription>
@@ -4530,8 +4543,8 @@ export function ChannelMutateDrawer({
               />
             )}
 
-            <ChannelAuthSection>
-              {!isEditing && (
+            <ChannelAuthSection accountPool={pluginLogin}>
+              {!isEditing && !pluginLogin && (
                 <FormField
                   control={form.control}
                   name='multi_key_mode'
@@ -4542,7 +4555,7 @@ export function ChannelMutateDrawer({
                       </FormLabel>
                       <Select
                         disabled={sensitiveLocked}
-                        items={keyAddModeOptions.map((option) => ({
+                        items={addModeOptions.map((option) => ({
                           value: option.value,
                           label: t(option.label),
                         }))}
@@ -4556,7 +4569,7 @@ export function ChannelMutateDrawer({
                         </FormControl>
                         <SelectContent alignItemWithTrigger={false}>
                           <SelectGroup>
-                            {keyAddModeOptions.map((option) => (
+                            {addModeOptions.map((option) => (
                               <SelectItem
                                 key={option.value}
                                 value={option.value}
@@ -4574,20 +4587,7 @@ export function ChannelMutateDrawer({
               )}
 
               {pluginLogin ? (
-                <PluginCredentialPanel
-                  channelId={loginChannelId}
-                  multiKey={isMultiKeyChannel}
-                  disabled={!canEditSensitive}
-                  onLogin={(keyIndex, add) => {
-                    if (loginChannelId === null || !boundTaskPlugin) return
-                    setLoginRequest({
-                      channelId: loginChannelId,
-                      keyIndex,
-                      add,
-                      plugin: boundTaskPlugin,
-                    })
-                  }}
-                />
+                <ChannelPoolSummary channel={savedPoolChannel} />
               ) : (
                 <FormField
                   control={form.control}
@@ -4845,8 +4845,7 @@ export function ChannelMutateDrawer({
                 />
               )}
 
-              {(isMultiKeyChannel ||
-                (!isEditing && multiKeyMode === 'multi_to_single')) && (
+              {showKeyStrategy && (
                 <FormField
                   control={form.control}
                   name='multi_key_type'
@@ -4935,10 +4934,10 @@ export function ChannelMutateDrawer({
   )
 
   let submitLabel = t('Create Channel')
-  if (isEditing) {
+  if (openPoolAfterSave) {
+    submitLabel = t('Save and open pool')
+  } else if (isEditing) {
     submitLabel = t('Update Channel')
-  } else if (pluginLogin) {
-    submitLabel = t('Save and log in')
   }
 
   let formContent: ReactNode
@@ -4955,6 +4954,13 @@ export function ChannelMutateDrawer({
         onRetry={() => {
           void refetchChannel()
         }}
+      />
+    )
+  } else if (pluginOptionsFailed) {
+    formContent = (
+      <ErrorState
+        title={t('Failed to load plugins')}
+        onRetry={() => void taskPluginOptionsQuery.refetch()}
       />
     )
   } else if (isChannelDetailLoading) {
@@ -5307,6 +5313,8 @@ export function ChannelMutateDrawer({
                 type='submit'
                 disabled={
                   isSubmitting ||
+                  isChannelDetailLoading ||
+                  pluginOptionsFailed ||
                   (!isEditing && !canEditSensitive) ||
                   (isEditing && !channelData?.data)
                 }
@@ -5434,28 +5442,6 @@ export function ChannelMutateDrawer({
         }}
         handleConfirm={() => handlePassthroughWarningAction(true)}
       />
-
-      {loginRequest && (
-        <PluginLoginDialog
-          open
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) setLoginRequest(null)
-          }}
-          channelId={loginRequest.channelId}
-          keyIndex={loginRequest.keyIndex}
-          add={loginRequest.add}
-          plugin={loginRequest.plugin}
-          onDone={() => {
-            // A login can enable the channel, so the list refreshes too.
-            void queryClient.invalidateQueries({
-              queryKey: channelsQueryKeys.detail(loginRequest.channelId),
-            })
-            void queryClient.invalidateQueries({
-              queryKey: channelsQueryKeys.lists(),
-            })
-          }}
-        />
-      )}
     </>
   )
 }

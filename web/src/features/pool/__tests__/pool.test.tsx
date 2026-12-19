@@ -20,6 +20,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
@@ -42,6 +43,7 @@ import {
 } from '@/features/channels/types'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
+import { Route as PoolRoute } from '@/routes/_authenticated/pool'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { PoolPage } from '..'
@@ -210,6 +212,11 @@ beforeEach(() => {
         },
       }
     }
+    if (url === '/api/channel/7') {
+      return {
+        data: { success: true, data: channels.find((item) => item.id === 7) },
+      }
+    }
     if (url === '/api/task_plugin_options') {
       return {
         data: {
@@ -306,17 +313,32 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-async function renderPool() {
+async function renderPool(channelId?: number) {
+  const history = createMemoryHistory({
+    initialEntries: [channelId ? `/pool?channelId=${channelId}` : '/pool'],
+  })
+  const root = createRootRoute()
+  const authenticated = createRoute({
+    getParentRoute: () => root,
+    id: '_authenticated',
+  })
+  const pool = createRoute({
+    getParentRoute: () => authenticated,
+    path: '/pool/',
+    validateSearch: PoolRoute.options.validateSearch,
+    component: PoolPage,
+  })
   const router = createRouter({
-    routeTree: createRootRoute({ component: PoolPage }),
-    history: createMemoryHistory({ initialEntries: ['/'] }),
+    routeTree: root.addChildren([authenticated.addChildren([pool])]),
+    history,
   })
   await router.load()
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>
   )
+  return history
 }
 
 test('shows pool channels with each account status and quota window', async () => {
@@ -340,6 +362,223 @@ test('shows pool channels with each account status and quota window', async () =
   expect(within(rowB).getByText('Quota 0%')).toBeVisible()
   // A provider that reported no subscription end adds no line.
   expect(within(rowA).queryByText(/Subscription ends/)).toBeNull()
+})
+
+test('opening a linked pool fetches only the selected channel and links back to all pools', async () => {
+  channels.push(poolChannel({ id: 11, name: 'Another pool' }))
+  await renderPool(7)
+  expect(await screen.findByText('dev-a@example.com')).toBeVisible()
+  expect(screen.queryByRole('heading', { name: 'Another pool' })).toBeNull()
+  expect(api.get).not.toHaveBeenCalledWith('/api/channel/', expect.anything())
+  expect(screen.getByRole('link', { name: 'View all pools' })).toHaveAttribute(
+    'href',
+    '/pool'
+  )
+})
+
+test('deleting a linked pool returns to all pools without refetching the deleted channel', async () => {
+  channels.push(poolChannel({ id: 11, name: 'Another pool' }))
+  const user = userEvent.setup()
+  vi.spyOn(api, 'delete').mockImplementation(async () => {
+    channels = channels.filter((channel) => channel.id !== 7)
+    return { data: { success: true } }
+  })
+  const history = await renderPool(7)
+  await screen.findByText('dev-a@example.com')
+  vi.mocked(api.get).mockClear()
+  await user.click(screen.getByRole('button', { name: 'Delete pool' }))
+  await user.click(await screen.findByRole('button', { name: 'Continue' }))
+  expect(
+    await screen.findByRole('heading', { name: 'Another pool' })
+  ).toBeVisible()
+  expect(history.location.href).toBe('/pool')
+  expect(api.get).not.toHaveBeenCalledWith('/api/channel/7')
+})
+
+test('a direct link to a non-pool channel does not expose its credentials', async () => {
+  channels = [poolChannel({ type: 57 })]
+  await renderPool(7)
+  expect(await screen.findByText('Pool not found')).toBeVisible()
+  expect(api.get).not.toHaveBeenCalledWith(
+    '/api/channel/7/plugin_credentials',
+    expect.anything()
+  )
+  expect(screen.queryByRole('button', { name: 'Add account' })).toBeNull()
+})
+
+test.each([
+  ['random', 'polling'],
+  ['polling', 'random'],
+] as const)(
+  'changing a pool strategy from %s to %s updates just that channel and mode',
+  async (initial, next) => {
+    channels = [
+      poolChannel({
+        channel_info: { ...multiKeyInfo, multi_key_mode: initial },
+      }),
+    ]
+    const put = vi.spyOn(api, 'put').mockImplementation(async () => {
+      channels = [
+        poolChannel({
+          channel_info: { ...multiKeyInfo, multi_key_mode: next },
+        }),
+      ]
+      return { data: { success: true } }
+    })
+    const user = userEvent.setup()
+    await renderPool()
+    const strategy = await screen.findByRole('combobox', {
+      name: 'Multi-Key Strategy',
+    })
+    expect(strategy).toHaveValue(initial)
+    await user.selectOptions(strategy, next)
+    await waitFor(() => expect(strategy).toHaveValue(next))
+    expect(put).toHaveBeenCalledWith(
+      '/api/channel/',
+      { id: 7, multi_key_mode: next },
+      expect.anything()
+    )
+    if (next === 'polling') {
+      expect(screen.getByText(/Polling mode requires Redis/)).toBeVisible()
+    }
+  }
+)
+
+test('a rejected strategy update leaves the saved mode selected', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: false, message: 'Update rejected' } })
+  const user = userEvent.setup()
+  await renderPool()
+  const strategy = await screen.findByRole('combobox', {
+    name: 'Multi-Key Strategy',
+  })
+  await user.selectOptions(strategy, 'polling')
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  await waitFor(() => expect(strategy).toBeEnabled())
+  expect(strategy).toHaveValue('random')
+})
+
+test('an operator without sensitive write cannot change the strategy or add accounts', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 10,
+    username: 'operator',
+    role: ROLE.ADMIN,
+    permissions: {
+      admin_permissions: {
+        channel: { read: true, operate: true, write: true },
+      },
+    },
+  })
+  await renderPool()
+  await screen.findByText('dev-a@example.com')
+  expect(
+    screen.getByRole('combobox', { name: 'Multi-Key Strategy' })
+  ).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Add account' })).toBeDisabled()
+  expect(
+    screen.getAllByRole('button', { name: 'Log in again' })[0]
+  ).toBeDisabled()
+})
+
+test('multi-key pools keep the bulk key manager and credential expiry alongside account status', async () => {
+  credentials[7] = [
+    { index: 0, label: 'dev-a@example.com', expires_at: 1_900_000_000 },
+    { index: 1, label: 'dev-b@example.com' },
+  ]
+  const user = userEvent.setup()
+  await renderPool()
+  await screen.findByText('dev-a@example.com')
+  expect(
+    within(findAccountRow('dev-a@example.com')).getByText(
+      /^Credential expires /
+    )
+  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Manage Keys' }))
+  const manager = await screen.findByRole('dialog', {
+    name: /Multi-Key Management/,
+  })
+  expect(
+    await within(manager).findByRole('button', { name: 'Disable All' })
+  ).toBeVisible()
+  expect(within(manager).getByText('Main Pool')).toBeVisible()
+})
+
+test('switching a single account replaces it rather than appending to the pool', async () => {
+  channels = [poolChannel({})]
+  credentials = { 7: [{ index: 0, label: 'single@example.com' }] }
+  const user = userEvent.setup()
+  await renderPool()
+  await screen.findByText('single@example.com')
+  expect(
+    screen.queryByRole('combobox', { name: 'Multi-Key Strategy' })
+  ).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Switch account' }))
+  await screen.findByRole('dialog', { name: 'Log in to Codex' })
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/channel/7/plugin_login',
+    { key_index: null, server: true },
+    expect.anything()
+  )
+})
+
+test('adding a second account keeps the first and unlocks the pool strategy after login', async () => {
+  channels = [poolChannel({})]
+  credentials = { 7: [{ index: 0, label: 'first@example.com' }] }
+  const originalPost = vi.mocked(api.post).getMockImplementation()
+  vi.mocked(api.post).mockImplementation(async (url, body, config) => {
+    if (url !== '/api/channel/7/plugin_login') {
+      return originalPost?.(url, body, config)
+    }
+    const second = { index: 1, label: 'second@example.com' }
+    channels = [poolChannel({ channel_info: multiKeyInfo })]
+    credentials[7] = [...(credentials[7] ?? []), second]
+    keyStatuses[7] = [
+      { index: 0, status: 1 },
+      { index: 1, status: 1 },
+    ]
+    return {
+      data: {
+        success: true,
+        data: { flow: 'flow-1', step: { type: 'done', credential: second } },
+      },
+    }
+  })
+  const user = userEvent.setup()
+  await renderPool(7)
+  await screen.findByText('first@example.com')
+  expect(
+    screen.queryByRole('combobox', { name: 'Multi-Key Strategy' })
+  ).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Add account' }))
+  await user.click(await screen.findByRole('button', { name: 'Done' }))
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/channel/7/plugin_login',
+    { add: true, server: true },
+    expect.anything()
+  )
+  expect(
+    await screen.findByRole('combobox', { name: 'Multi-Key Strategy' })
+  ).toHaveValue('random')
+  expect(screen.getByText('first@example.com')).toBeVisible()
+  expect(screen.getByText('second@example.com')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Switch account' })).toBeNull()
+})
+
+test('adding the first account to an empty pool starts a new login', async () => {
+  channels = [poolChannel({ status: 3 })]
+  credentials = { 7: [] }
+  const user = userEvent.setup()
+  await renderPool()
+  await screen.findByText(/No accounts yet/)
+  expect(screen.queryByRole('button', { name: 'Switch account' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Add account' }))
+  await screen.findByRole('dialog', { name: 'Log in to Codex' })
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/channel/7/plugin_login',
+    { key_index: null, server: true },
+    expect.anything()
+  )
 })
 
 test('shows the subscription end and the days left under an account status', async () => {

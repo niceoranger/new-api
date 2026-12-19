@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { getChannels, getMultiKeyStatus } from '@/features/channels/api'
+import {
+  getChannel,
+  getChannels,
+  getMultiKeyStatus,
+} from '@/features/channels/api'
 import type { Channel, KeyStatus } from '@/features/channels/types'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -27,8 +31,12 @@ const PAGE_SIZE = 100
 const MAX_PAGES = 20
 const KEY_PAGE_SIZE = 500
 
-/** Every task plugin channel bound to a provider plugin, across all pages. */
-export async function listPoolChannels(): Promise<Channel[]> {
+/** A direct link should not load every pool or depend on the channel list page limit. */
+export async function listPoolChannels(channelId?: number): Promise<Channel[]> {
+  if (channelId !== undefined) {
+    const channel = requireServerSuccess(await getChannel(channelId)).data
+    return channel && poolChannelPluginKey(channel) ? [channel] : []
+  }
   const channels: Channel[] = []
   for (let page = 1; page <= MAX_PAGES; page++) {
     const response = requireServerSuccess(

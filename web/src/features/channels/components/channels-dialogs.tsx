@@ -89,6 +89,7 @@ export function ChannelsDialogs() {
 
       {/* Multi-Key Management Dialog */}
       <MultiKeyManageDialog
+        channel={currentRow}
         open={open === 'multi-key-manage'}
         onOpenChange={(v) => !v && setOpen(null)}
       />

@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import type { Row } from '@tanstack/react-table'
 import {
   MoreHorizontal,
@@ -52,6 +53,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { poolChannelPluginKey } from '@/features/pool/lib/pool-accounts'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
@@ -62,6 +64,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import {
   useChannelBalanceQueryable,
   useChannelModelFetchable,
+  useTaskPluginOption,
 } from '../hooks/use-task-plugin-option'
 import {
   channelsQueryKeys,
@@ -83,6 +86,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const { t } = useTranslation()
   const layout = useContext(ChannelRowActionsLayoutContext)
   const channel = row.original
+  const pluginKey = poolChannelPluginKey(channel)
+  const plugin = useTaskPluginOption(pluginKey)
   const modelFetchable = useChannelModelFetchable(channel)
   const balanceQueryable = useChannelBalanceQueryable(channel)
   const { setOpen, setCurrentRow, upstream } = useChannels()
@@ -343,8 +348,17 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             </DropdownMenuItem>
           )}
 
-          {/* Manage Keys (only for multi-key channels) */}
-          {isMultiKey && (
+          {plugin?.login && (
+            <DropdownMenuItem
+              render={<Link to='/pool' search={{ channelId: channel.id }} />}
+            >
+              {t('Manage in pool')}
+              <DropdownMenuShortcut>
+                <Key size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
+          {isMultiKey && (!pluginKey || (plugin && !plugin.login)) && (
             <DropdownMenuItem onClick={handleManageKeys}>
               {t('Manage Keys')}
               <DropdownMenuShortcut>

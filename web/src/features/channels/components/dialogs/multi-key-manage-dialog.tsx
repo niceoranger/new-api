@@ -71,23 +71,25 @@ import {
   isDestructiveAction,
 } from '../../lib'
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
-import type { KeyStatus, MultiKeyConfirmAction } from '../../types'
+import type { Channel, KeyStatus, MultiKeyConfirmAction } from '../../types'
 import { ChannelBalanceDetails } from '../channel-balance-details'
-import { useChannels } from '../channels-provider'
 import { StatisticsCard } from './multi-key-statistics-card'
 import { MultiKeyTableRowActions } from './multi-key-table-row-actions'
 
 type MultiKeyManageDialogProps = {
+  channel: Channel | null
   open: boolean
   onOpenChange: (open: boolean) => void
+  onChange?: () => void
 }
 
 export function MultiKeyManageDialog({
+  channel: currentRow,
   open,
   onOpenChange,
+  onChange,
 }: MultiKeyManageDialogProps) {
   const { t, i18n } = useTranslation()
-  const { currentRow } = useChannels()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   // A plugin channel queries the balance of each key.
   const keyBalances =
@@ -228,10 +230,10 @@ export function MultiKeyManageDialog({
       if (response?.success) {
         toast.success(getServerMessage(response) || t('Operation successful'))
         queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-        // A plugin channel's edit drawer lists the same lines beside this dialog.
         queryClient.invalidateQueries({
-          queryKey: channelsQueryKeys.pluginCredentials(currentRow.id),
+          queryKey: channelsQueryKeys.detail(currentRow.id),
         })
+        onChange?.()
 
         // Reload data - reset to page 1 for bulk actions
         const isBulkAction = type.includes('all') || type === 'delete-disabled'

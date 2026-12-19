@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
+import { z } from 'zod'
 
 import { PoolPage } from '@/features/pool'
 import { ROLE } from '@/lib/roles'
@@ -32,5 +33,8 @@ export const Route = createFileRoute('/_authenticated/pool/')({
       })
     }
   },
+  validateSearch: z.object({
+    channelId: z.number().int().positive().optional().catch(undefined),
+  }),
   component: PoolPage,
 })

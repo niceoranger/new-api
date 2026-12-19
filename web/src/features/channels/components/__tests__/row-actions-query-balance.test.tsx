@@ -17,6 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterContextProvider,
+} from '@tanstack/react-router'
 import type { Row } from '@tanstack/react-table'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -36,6 +42,7 @@ const originalAuth = useAuthStore.getState().auth
 const pluginOptions: TaskPluginOption[] = [
   { key: 'with-balance', name: 'With balance', models: [], balance: true },
   { key: 'no-balance', name: 'No balance', models: [], balance: false },
+  { key: 'login', name: 'Login', models: [], login: true },
 ]
 
 beforeEach(() => {
@@ -58,6 +65,59 @@ afterEach(() => {
   useAuthStore.setState({ auth: originalAuth })
   vi.restoreAllMocks()
 })
+
+test.each(['login', 'no-balance'])(
+  'multi-key row actions for %s route only login plugins to their pool',
+  async (plugin) => {
+    const channel = channelSchema.parse({
+      id: 3,
+      type: 61,
+      name: 'Plugin channel',
+      key: '',
+      status: 1,
+      created_time: 1,
+      test_time: 0,
+      response_time: 0,
+      balance_updated_time: 0,
+      setting: JSON.stringify({ task_plugin_key: plugin }),
+      channel_info: { is_multi_key: true, multi_key_size: 2 },
+    })
+    const router = createRouter({
+      routeTree: createRootRoute(),
+      history: createMemoryHistory({ initialEntries: ['/channels'] }),
+    })
+    const client = new QueryClient()
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={client}>
+        <RouterContextProvider router={router}>
+          <ChannelsProvider>
+            <TooltipProvider>
+              <DataTableRowActions
+                row={{ original: channel } as Row<Channel>}
+              />
+            </TooltipProvider>
+          </ChannelsProvider>
+        </RouterContextProvider>
+      </QueryClientProvider>
+    )
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    if (plugin === 'login') {
+      expect(
+        await screen.findByRole('menuitem', { name: 'Manage in pool' })
+      ).toHaveAttribute('href', '/pool?channelId=3')
+      expect(screen.queryByRole('menuitem', { name: 'Manage Keys' })).toBeNull()
+    } else {
+      expect(
+        await screen.findByRole('menuitem', { name: 'Manage Keys' })
+      ).toBeVisible()
+      expect(
+        screen.queryByRole('menuitem', { name: 'Manage in pool' })
+      ).toBeNull()
+    }
+    client.clear()
+  }
+)
 
 test.each([
   { name: 'a built-in channel', type: 1, plugin: '', shown: true },

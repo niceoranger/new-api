@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { KeyRound } from 'lucide-react'
+import { KeyRound, Plug } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -27,17 +27,19 @@ import {
 
 type ChannelApiAccessSectionProps = {
   children: ReactNode
+  accountPool?: boolean
 }
 
 export function ChannelApiAccessSection(props: ChannelApiAccessSectionProps) {
   const { t } = useTranslation()
+  const Icon = props.accountPool ? Plug : KeyRound
 
   return (
     <SideDrawerSection>
       <SideDrawerSectionHeader
-        title={t('Credentials')}
-        description={t('Authentication')}
-        icon={<KeyRound className='h-4 w-4' aria-hidden='true' />}
+        title={props.accountPool ? t('Connection settings') : t('Credentials')}
+        description={props.accountPool ? undefined : t('Authentication')}
+        icon={<Icon className='h-4 w-4' aria-hidden='true' />}
         iconTone='success'
       />
       {props.children}

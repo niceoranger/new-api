@@ -21,7 +21,10 @@ export const DEFAULT_POOL_PLUGIN_KEY = 'codex'
 
 export const poolQueryKeys = {
   all: ['account-pool'] as const,
-  channels: () => [...poolQueryKeys.all, 'channels'] as const,
+  channels: (channelId?: number) =>
+    channelId === undefined
+      ? ([...poolQueryKeys.all, 'channels'] as const)
+      : ([...poolQueryKeys.all, 'channels', channelId] as const),
   credentials: (channelId: number) =>
     [...poolQueryKeys.all, 'channel', channelId, 'credentials'] as const,
   keyStatus: (channelId: number) =>

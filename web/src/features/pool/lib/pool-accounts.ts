@@ -121,6 +121,7 @@ export function buildPoolAccounts(params: {
       label,
       accountId: credential?.account_id,
       needsLogin,
+      credentialExpiresAt: credential?.expires_at || undefined,
       status,
       reason,
       disabledTime: keyStatus?.disabled_time,
