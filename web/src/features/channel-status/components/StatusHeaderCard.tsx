@@ -20,7 +20,6 @@ import { Activity, RefreshCw, Search, X } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
@@ -259,7 +258,7 @@ export function StatusHeaderCard(props: StatusHeaderCardProps) {
 
         <Separator orientation='vertical' className='hidden h-5 lg:block' />
 
-        {props.groupOptions.length > 1 ? (
+        {props.groupOptions.length > 1 && (
           <Select
             items={groupItems}
             value={props.group}
@@ -289,10 +288,6 @@ export function StatusHeaderCard(props: StatusHeaderCardProps) {
               </SelectGroup>
             </SelectContent>
           </Select>
-        ) : (
-          <Badge variant='outline' className='h-7 rounded-md px-2 text-xs'>
-            {t('Group')}: {props.group}
-          </Badge>
         )}
 
         {props.vendors.length > 0 && (

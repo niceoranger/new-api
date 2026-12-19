@@ -284,7 +284,6 @@ export function ChannelStatus() {
                 channelRows={filteredChannels}
                 modelRows={filteredModels}
                 hours={hours}
-                group={selectedGroup}
                 loading={initialLoading}
                 expanded={heatmapExpanded}
                 onToggleExpanded={() => setHeatmapExpanded((prev) => !prev)}
@@ -304,7 +303,6 @@ export function ChannelStatus() {
                 }}
                 channelRows={filteredChannels}
                 modelRows={filteredModels}
-                group={selectedGroup}
                 loading={initialLoading}
                 visibleLimit={detailVisibleLimit}
                 onShowMore={() =>

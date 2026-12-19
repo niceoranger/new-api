@@ -35,7 +35,11 @@ import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { AuthenticatedLayout, SectionPageLayout } from '@/components/layout'
+import {
+  AuthenticatedLayout,
+  MobileDrawer,
+  SectionPageLayout,
+} from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { DirectionProvider } from '@/context/direction-provider'
 import { api } from '@/lib/api'
@@ -61,6 +65,7 @@ beforeEach(() => {
     id: 1,
     username: 'console-user',
     role: 1,
+    group: 'vip',
     quota: 250000,
   })
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
@@ -298,6 +303,44 @@ describe('AuthenticatedLayout', () => {
     })
     expect(profile).toHaveTextContent('console-user')
     expect(profile).toHaveTextContent('User')
+  })
+
+  it('shows the account role without the assigned group in the open profile menu', async () => {
+    const user = userEvent.setup()
+    await renderConsole()
+
+    await user.click(
+      consoleHeader().getByRole('button', { name: /console-user/ })
+    )
+
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getByText('console-user')).toBeVisible()
+    expect(within(menu).getByText('User')).toBeVisible()
+    expect(menu).not.toHaveTextContent(/vip|·/i)
+  })
+
+  it('shows the role without the group or separator in the mobile drawer', async () => {
+    await renderConsole(() => (
+      <nav aria-label='Mobile'>
+        <MobileDrawer
+          isOpen
+          onClose={vi.fn()}
+          homeUrl='/'
+          displayLogo={null}
+          displaySiteName='Console'
+          loading={false}
+          logoLoaded
+          mobileLinksList={[]}
+          showAuthButtons
+          user={useAuthStore.getState().auth.user}
+        />
+      </nav>
+    ))
+
+    const drawer = screen.getByRole('navigation', { name: 'Mobile' })
+    expect(within(drawer).getByText('console-user')).toBeInTheDocument()
+    expect(within(drawer).getByText('User')).toBeInTheDocument()
+    expect(drawer).not.toHaveTextContent(/vip|·/i)
   })
 
   it('opens the theme settings from the theme menu', async () => {

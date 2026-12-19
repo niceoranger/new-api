@@ -66,7 +66,6 @@ type AvailabilityHeatmapCardProps = {
   channelRows: readonly ChannelMonitorRow[]
   modelRows: readonly ModelMonitorRow[]
   hours: TimeRangeHours
-  group: string
   loading: boolean
   expanded: boolean
   onToggleExpanded: () => void
@@ -115,7 +114,7 @@ export function AvailabilityHeatmapCard(props: AvailabilityHeatmapCardProps) {
           const subtitle =
             row.modelCount > 0
               ? `${statusLabel} · ${t('{{count}} models', { count: row.modelCount })}`
-              : `${statusLabel} · ${props.group}`
+              : statusLabel
           return (
             <div className='flex min-w-0 items-center gap-2.5'>
               <span
@@ -189,7 +188,7 @@ export function AvailabilityHeatmapCard(props: AvailabilityHeatmapCardProps) {
         ),
       },
     ],
-    [hasRequestVolume, locale, props.group, props.hours, t, timelineHeader]
+    [hasRequestVolume, locale, props.hours, t, timelineHeader]
   )
 
   const modelColumns = useMemo<StaticDataTableColumn<ModelMonitorRow>[]>(
@@ -285,7 +284,7 @@ export function AvailabilityHeatmapCard(props: AvailabilityHeatmapCardProps) {
 
   let emptyDescription =
     props.subject === 'models'
-      ? t('No models available in this group.')
+      ? t('No models available')
       : t('channelStatus.empty')
   if (props.hasActiveFilters) {
     emptyDescription = t('No channels or models match the current filters.')

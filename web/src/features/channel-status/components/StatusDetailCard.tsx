@@ -77,7 +77,6 @@ type StatusDetailCardProps = {
   onQuickFilterChange: (filter: DetailQuickFilter) => void
   channelRows: readonly ChannelMonitorRow[]
   modelRows: readonly ModelMonitorRow[]
-  group: string
   loading: boolean
   visibleLimit: number
   onShowMore: () => void
@@ -121,14 +120,14 @@ export function StatusDetailCard(props: StatusDetailCardProps) {
               aria-hidden='true'
             />
             <div className='min-w-0'>
-              <div
-                data-table-text='secondary'
-                className='text-muted-foreground truncate'
-              >
-                {row.modelCount > 0
-                  ? t('{{count}} models', { count: row.modelCount })
-                  : props.group}
-              </div>
+              {row.modelCount > 0 && (
+                <div
+                  data-table-text='secondary'
+                  className='text-muted-foreground truncate'
+                >
+                  {t('{{count}} models', { count: row.modelCount })}
+                </div>
+              )}
               <div className='text-foreground truncate font-medium'>
                 {row.name}
               </div>
@@ -233,7 +232,7 @@ export function StatusDetailCard(props: StatusDetailCardProps) {
         ),
       },
     ],
-    [locale, props.group, t]
+    [locale, t]
   )
 
   const modelColumns = useMemo<StaticDataTableColumn<ModelMonitorRow>[]>(
@@ -339,7 +338,7 @@ export function StatusDetailCard(props: StatusDetailCardProps) {
 
   let emptyDescription =
     props.subject === 'models'
-      ? t('No models available in this group.')
+      ? t('No models available')
       : t('channelStatus.empty')
   if (props.quickFilter === 'issues') {
     emptyDescription = t('No issues detected in this window.')

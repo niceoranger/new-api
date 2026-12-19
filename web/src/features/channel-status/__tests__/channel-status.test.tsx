@@ -450,6 +450,42 @@ describe('ChannelStatus page', () => {
     expect(screen.queryByText('model-24')).not.toBeInTheDocument()
   })
 
+  it('describes empty channel and model views without referring to an account group', async () => {
+    const user = userEvent.setup()
+    mockApiResponses({})
+    renderPage()
+
+    expect(await screen.findAllByText('channelStatus.empty')).toHaveLength(2)
+    for (const name of ['Heatmap view', 'Detail view']) {
+      const tabs = screen.getByRole('tablist', { name })
+      await user.click(within(tabs).getByRole('tab', { name: /Models/ }))
+    }
+    expect(screen.getAllByText('No models available')).toHaveLength(2)
+  })
+
+  it('uses the only available group without labeling filters or channel rows with it', async () => {
+    useAuthStore.getState().auth.setUser({
+      id: 7,
+      username: 'alice',
+      role: 1,
+      group: 'svip',
+    })
+    const get = mockApiResponses({
+      channels: [{ id: 1, name: 'Channel #1', status: 1, model_count: 0 }],
+      pricing: { data: [], vendors: [], usable_group: { svip: 'SVIP' } },
+    })
+
+    renderPage()
+
+    expect(await screen.findAllByText('Channel #1')).toHaveLength(2)
+    expect(screen.queryByRole('combobox', { name: 'Group' })).toBeNull()
+    expect(screen.queryAllByText(/svip/i)).toHaveLength(0)
+    expect(get).toHaveBeenCalledWith(
+      '/api/channels/status',
+      expect.objectContaining({ params: { group: 'svip', hours: 24 } })
+    )
+  })
+
   it('switches detail view to models and shows group switcher when multiple groups are usable', async () => {
     const user = userEvent.setup()
     const requests: Array<{ url: string; params?: Record<string, unknown> }> =
