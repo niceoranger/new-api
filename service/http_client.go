@@ -318,6 +318,12 @@ func configureProxyTransport(transport *http.Transport, proxyURL *url.URL) error
 	}
 }
 
+// ConfigureProxyTransport routes transport through a proxy URL that
+// ParseProxyURLRuntime accepted, leaving its TLS and timeout settings alone.
+func ConfigureProxyTransport(transport *http.Transport, proxyURL *url.URL) error {
+	return configureProxyTransport(transport, proxyURL)
+}
+
 func newTransportFactory(proxyURL *url.URL, tlsConfig *tls.Config) (func() *http.Transport, error) {
 	// Validate proxy configuration once before creating shard transports.
 	if proxyURL != nil {

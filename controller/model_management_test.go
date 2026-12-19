@@ -1074,9 +1074,12 @@ func TestOfficialModelDocsDatabaseMatrix(t *testing.T) {
 			}
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
 			require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.SystemTaskLock{}))
+			resetOfficialDocsRoutes(t)
 			const name = "DeepSeek-v4.1-flash-1214"
 			const astra = "gpt-6.3-astra"
-			channel := model.Channel{Name: "configured", Type: 1, Key: "fixture", Models: name + ",deepseek-flash,deepseek-v4-pro,DeepSeek-V4-Pro-0813,gpt-image 2.5," + astra, Group: "default", Status: common.ChannelStatusEnabled}
+			const channelProxy = "socks5://127.0.0.1:41100"
+			channelSetting := `{"proxy":"` + channelProxy + `"}`
+			channel := model.Channel{Name: "configured", Type: 1, Key: "fixture", Models: name + ",deepseek-flash,deepseek-v4-pro,DeepSeek-V4-Pro-0813,gpt-image 2.5," + astra, Group: "default", Status: common.ChannelStatusEnabled, Setting: &channelSetting}
 			require.NoError(t, channel.Insert())
 			blocked := model.Model{ModelName: "deepseek-v4-pro", Description: "Local only", Status: 1, SyncOfficial: 0}
 			require.NoError(t, blocked.Insert())
@@ -1091,28 +1094,60 @@ func TestOfficialModelDocsDatabaseMatrix(t *testing.T) {
 			}}))
 			page, openAIPage := deepSeekPricingPage, openAIStandardPage
 			openAIAvailable := true
+			openAIDocument := func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/api/docs/models.md" {
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(openAICatalogPage))}, nil
+				}
+				if !openAIAvailable {
+					return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Body: http.NoBody}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(openAIPage))}, nil
+			}
+			var direct, viaProxy atomic.Int32
+			// As on the server, this vendor refuses the direct connection.
 			useOfficialDocsTransport(t, func(req *http.Request) (*http.Response, error) {
 				if req.URL.Host == "developers.openai.com" {
-					if req.URL.Path == "/api/docs/models.md" {
-						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(openAICatalogPage))}, nil
-					}
-					if !openAIAvailable {
-						return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Body: http.NoBody}, nil
-					}
-					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(openAIPage))}, nil
+					direct.Add(1)
+					return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Body: http.NoBody}, nil
 				}
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(page))}, nil
 			})
-			_, metadata, _, err := fetchMetadataCatalog(t.Context(), "zh")
+			previousFactory := officialDocsProxyClient
+			t.Cleanup(func() { officialDocsProxyClient = previousFactory })
+			officialDocsProxyClient = func(string) (*http.Client, error) {
+				client := &http.Client{}
+				client.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					viaProxy.Add(1)
+					if req.URL.Host != "developers.openai.com" {
+						return nil, http.ErrNotSupported
+					}
+					return openAIDocument(req)
+				})
+				return client, nil
+			}
+			source, metadata, _, err := fetchMetadataCatalog(t.Context(), "zh")
 			require.NoError(t, err)
+			routes := make(map[int]officialDocument, len(source.Documents))
+			for _, item := range source.Documents {
+				routes[item.ID] = item
+			}
+			assert.Equal(t, channelProxy, routes[-203].Route, "a document refused directly is read through the channel proxy")
+			assert.Empty(t, routes[-203].Error)
+			assert.Empty(t, routes[-202].Route, "a vendor reachable directly stays direct")
+			assert.EqualValues(t, 1, direct.Load())
+			assert.EqualValues(t, 1, viaProxy.Load())
+			assert.Contains(t, metadata[astra].Description, "flagship")
 			assert.Contains(t, metadata[name].Description, "DeepSeek-V4.1-Flash-1214")
 			assert.NotContains(t, metadata, "gpt-image 2.5")
 			var comparison struct {
 				Data struct{ Prices map[string]any }
 			}
-			modelManagementRequest(t, FetchUpstreamRatios, http.MethodPost, "/api/ratio_sync/fetch", map[string]any{"channel_ids": []int{-202}}, &comparison)
+			modelManagementRequest(t, FetchUpstreamRatios, http.MethodPost, "/api/ratio_sync/fetch", map[string]any{"channel_ids": []int{-201, -202}, "include_unchanged": true}, &comparison)
+			assert.Contains(t, comparison.Data.Prices, astra, "the manual price comparison reaches the vendor through the proxy too")
 			assert.Contains(t, comparison.Data.Prices, name)
 			assert.NotContains(t, comparison.Data.Prices, "DeepSeek-V4.1-Flash-1214")
+			assert.EqualValues(t, 2, direct.Load(), "each blocked document tries the direct connection once")
+			assert.EqualValues(t, 2, viaProxy.Load())
 			handler := officialModelDocsHandler{}
 			run := func() officialModelDocsResult {
 				t.Helper()
@@ -1128,7 +1163,7 @@ func TestOfficialModelDocsDatabaseMatrix(t *testing.T) {
 					require.Equal(t, model.SystemTaskStatusSucceeded, completed.Status, completed.Error)
 				} else {
 					require.Equal(t, model.SystemTaskStatusFailed, completed.Status)
-					require.Equal(t, "OpenAI: 403 Forbidden", completed.Error)
+					assert.Equal(t, "OpenAI: "+channelProxy+": 403 Forbidden; direct: 403 Forbidden", completed.Error, "an outage names every route that was tried")
 				}
 				var report officialModelDocsResult
 				require.NoError(t, common.UnmarshalJsonStr(completed.Result, &report))
@@ -1140,6 +1175,8 @@ func TestOfficialModelDocsDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, []string{name, astra}, preview.MetadataChanges)
 			assert.Equal(t, []string{name}, preview.PriceChanges, "do not materialize an identical built-in price")
 			assert.Empty(t, preview.Unpriced)
+			assert.EqualValues(t, 2, direct.Load(), "a repeated check goes straight to the proxy that worked")
+			assert.EqualValues(t, 4, viaProxy.Load())
 			assert.Equal(t, []string{"gpt-image 2.5"}, preview.Unmatched)
 			assert.ElementsMatch(t, []string{blocked.ModelName, explicit.ModelName, "DeepSeek-V4-Pro-0813"}, preview.Protected)
 			var count int64
@@ -1205,6 +1242,25 @@ func TestOfficialModelDocsDatabaseMatrix(t *testing.T) {
 			assert.False(t, run().Applied, "a manual pricing reset is not an invitation to reimport")
 			require.NoError(t, saved.Delete())
 			assert.False(t, run().Applied, "a deleted managed record must not be recreated")
+
+			t.Run("channel_proxies", func(t *testing.T) {
+				second := `{"proxy":"http://user:secret@127.0.0.1:8080"}`
+				malformed := "[1"
+				for _, extra := range []model.Channel{
+					{Name: "disabled duplicate", Type: 1, Key: "fixture", Status: common.ChannelStatusManuallyDisabled, Setting: &channelSetting},
+					{Name: "enabled second", Type: 1, Key: "fixture", Status: common.ChannelStatusEnabled, Setting: &second},
+					{Name: "malformed", Type: 1, Key: "fixture", Status: common.ChannelStatusEnabled, Setting: &malformed},
+				} {
+					require.NoError(t, extra.Insert())
+				}
+				proxies, err := model.ConfiguredChannelProxies()
+				require.NoError(t, err)
+				assert.Equal(t, []string{channelProxy, "http://user:secret@127.0.0.1:8080"}, proxies, "enabled channels first, each address once, unreadable settings skipped")
+				var stored model.Channel
+				require.NoError(t, db.Select("setting").Where("name = ?", "malformed").First(&stored).Error)
+				require.NotNil(t, stored.Setting)
+				assert.Equal(t, malformed, *stored.Setting, "reading proxies never rewrites a channel")
+			})
 		})
 	}
 }

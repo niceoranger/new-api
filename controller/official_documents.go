@@ -15,6 +15,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"golang.org/x/net/html"
 )
@@ -40,6 +41,9 @@ type officialDocument struct {
 	URL     string `json:"url"`
 	Version string `json:"version,omitempty"`
 	Error   string `json:"error,omitempty"`
+	// Route is the channel proxy a document was read through, without its
+	// credentials. It is empty for a direct connection.
+	Route string `json:"route,omitempty"`
 
 	scope, icon, currency string
 	extract               func([]byte) (map[string]officialModel, error)
@@ -54,12 +58,73 @@ var officialDocsClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+const maxOfficialProxyRoutes = 4
+
+// A vendor can refuse the server's own address while accepting a proxy the
+// site already routes traffic through. Per document, try the proxy that last
+// worked, then the direct connection, then the proxies set on channels.
+var officialDocsRoutes = struct {
+	sync.Mutex
+	byDocument map[int]string
+}{byDocument: make(map[int]string)}
+
+// officialDocsProxyClient is replaced by tests.
+var officialDocsProxyClient = newOfficialDocsProxyClient
+
+func newOfficialDocsProxyClient(rawProxyURL string) (*http.Client, error) {
+	parsed, _, err := common.ParseProxyURLRuntime(rawProxyURL)
+	if err != nil {
+		return nil, err
+	}
+	// The same dialing the relay uses for a channel, with the certificate
+	// verification and limits of the direct client above.
+	transport := &http.Transport{ForceAttemptHTTP2: true, IdleConnTimeout: 30 * time.Second}
+	if err := service.ConfigureProxyTransport(transport, parsed); err != nil {
+		return nil, err
+	}
+	return &http.Client{Transport: transport, Timeout: officialDocsClient.Timeout, CheckRedirect: officialDocsClient.CheckRedirect}, nil
+}
+
+// A proxy address can carry credentials, so logs and reports name its endpoint.
+func officialRouteLabel(proxyURL string) string {
+	if proxyURL == "" {
+		return "direct"
+	}
+	parsed, _, err := common.ParseProxyURLRuntime(proxyURL)
+	if err != nil {
+		return "proxy"
+	}
+	return parsed.Scheme + "://" + parsed.Host
+}
+
+func (doc *officialDocument) routes(proxies []string) []string {
+	officialDocsRoutes.Lock()
+	known := officialDocsRoutes.byDocument[doc.ID]
+	officialDocsRoutes.Unlock()
+	routes := make([]string, 0, len(proxies)+2)
+	// A proxy the site no longer uses is not a route, remembered or not.
+	if slices.Contains(proxies, known) {
+		routes = append(routes, known)
+	}
+	routes = append(routes, "")
+	for _, proxyURL := range proxies[:min(len(proxies), maxOfficialProxyRoutes)] {
+		if proxyURL != known {
+			routes = append(routes, proxyURL)
+		}
+	}
+	return routes
+}
+
 func readOfficialDocuments(ctx context.Context, sources []officialDocument) []officialDocument {
 	docs := slices.Clone(sources)
+	proxies, err := model.ConfiguredChannelProxies()
+	if err != nil {
+		common.SysError(common.LogText("failed to list the channel proxies for official documents: %v", err))
+	}
 	var wg sync.WaitGroup
 	for i := range docs {
 		wg.Go(func() {
-			if err := docs[i].read(ctx); err != nil {
+			if err := docs[i].read(ctx, proxies); err != nil {
 				docs[i].Error = err.Error()
 			}
 		})
@@ -68,32 +133,70 @@ func readOfficialDocuments(ctx context.Context, sources []officialDocument) []of
 	return docs
 }
 
-func (doc *officialDocument) read(ctx context.Context) error {
+func (doc *officialDocument) read(ctx context.Context, proxies []string) error {
+	routes := doc.routes(proxies)
+	var failures []string
+	for _, proxyURL := range routes {
+		client := officialDocsClient
+		if proxyURL != "" {
+			var err error
+			if client, err = officialDocsProxyClient(proxyURL); err != nil {
+				failures = append(failures, fmt.Sprintf("%s: %v", officialRouteLabel(proxyURL), err))
+				continue
+			}
+		}
+		body, err := doc.download(ctx, client)
+		if err != nil {
+			if len(routes) == 1 {
+				return err
+			}
+			failures = append(failures, fmt.Sprintf("%s: %v", officialRouteLabel(proxyURL), err))
+			continue
+		}
+		officialDocsRoutes.Lock()
+		officialDocsRoutes.byDocument[doc.ID] = proxyURL
+		officialDocsRoutes.Unlock()
+		doc.Route = ""
+		if proxyURL != "" {
+			doc.Route = officialRouteLabel(proxyURL)
+		}
+		// Another route would return the same content, so a document that was
+		// retrieved but cannot be interpreted is not retried.
+		return doc.parse(body)
+	}
+	return errors.New(strings.Join(failures, "; "))
+}
+
+func (doc *officialDocument) download(ctx context.Context, client *http.Client) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, doc.URL, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if strings.HasSuffix(req.URL.Path, ".md") {
 		req.Header.Set("Accept", "text/markdown")
 	} else {
 		req.Header.Set("Accept", "text/html")
 	}
-	resp, err := officialDocsClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return errors.New(resp.Status)
+		return nil, errors.New(resp.Status)
 	}
 	const maxDocumentBytes = 8 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDocumentBytes+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(body) > maxDocumentBytes {
-		return errors.New("official documentation exceeds size limit")
+		return nil, errors.New("official documentation exceeds size limit")
 	}
+	return body, nil
+}
+
+func (doc *officialDocument) parse(body []byte) error {
 	entries, err := doc.extract(body)
 	if err != nil {
 		return err

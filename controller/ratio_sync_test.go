@@ -168,6 +168,48 @@ func TestOfficialDocumentationPrices(t *testing.T) {
 	}
 }
 
+// Each test starts without a route remembered by an earlier run.
+func resetOfficialDocsRoutes(t *testing.T) {
+	t.Helper()
+	officialDocsRoutes.Lock()
+	previous := officialDocsRoutes.byDocument
+	officialDocsRoutes.byDocument = make(map[int]string)
+	officialDocsRoutes.Unlock()
+	t.Cleanup(func() {
+		officialDocsRoutes.Lock()
+		officialDocsRoutes.byDocument = previous
+		officialDocsRoutes.Unlock()
+	})
+}
+
+func TestOfficialDocumentProxyRoutes(t *testing.T) {
+	resetOfficialDocsRoutes(t)
+
+	assert.Equal(t, "direct", officialRouteLabel(""))
+	assert.Equal(t, "socks5://127.0.0.1:41100", officialRouteLabel("socks5://user:secret@127.0.0.1:41100"), "credentials never reach a report")
+	assert.Equal(t, "proxy", officialRouteLabel("not a url"))
+
+	doc := officialDocument{ID: -201}
+	proxies := []string{"socks5://127.0.0.1:41100", "http://127.0.0.1:8080", "http://127.0.0.1:8081", "http://127.0.0.1:8082", "http://127.0.0.1:8083"}
+	assert.Equal(t, []string{"", proxies[0], proxies[1], proxies[2], proxies[3]}, doc.routes(proxies), "the direct connection comes first and at most four proxies follow")
+	officialDocsRoutes.byDocument[doc.ID] = proxies[1]
+	assert.Equal(t, []string{proxies[1], "", proxies[0], proxies[2], proxies[3]}, doc.routes(proxies), "the proxy that last worked is reused first")
+	officialDocsRoutes.byDocument[doc.ID] = "http://127.0.0.1:9999"
+	assert.Equal(t, []string{"", proxies[0], proxies[1], proxies[2], proxies[3]}, doc.routes(proxies), "a proxy the site no longer uses is dropped")
+
+	client, err := officialDocsProxyClient("socks5://127.0.0.1:41100")
+	require.NoError(t, err)
+	assert.Equal(t, officialDocsClient.Timeout, client.Timeout)
+	assert.ErrorIs(t, client.CheckRedirect(nil, nil), http.ErrUseLastResponse, "a proxy must not lead to another host")
+	transport, ok := client.Transport.(*http.Transport)
+	require.True(t, ok)
+	assert.Nil(t, transport.TLSClientConfig, "the publisher's certificate is still verified through a proxy")
+	assert.Nil(t, transport.Proxy)
+	assert.NotNil(t, transport.DialContext)
+	_, err = officialDocsProxyClient("ftp://127.0.0.1:21")
+	assert.Error(t, err)
+}
+
 func useOfficialDocsTransport(t *testing.T, respond roundTripperFunc) {
 	t.Helper()
 	previous := officialDocsClient

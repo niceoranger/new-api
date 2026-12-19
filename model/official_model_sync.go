@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
@@ -250,4 +251,31 @@ func (r *OfficialSyncReport) compare(tx *gorm.DB, prices map[string]map[string]a
 		return nil
 	}
 	return applyMetadataSyncTx(tx, updates, sources, locals, vendors, &MetadataSyncResult{})
+}
+
+// ConfiguredChannelProxies lists the proxies already set on channels, enabled
+// channels first and each address once. Official documents are read through
+// them when a vendor refuses the direct connection. Channel settings are only
+// read here; a malformed row is skipped instead of being rewritten.
+func ConfiguredChannelProxies() ([]string, error) {
+	var channels []Channel
+	if err := DB.Select("id", "status", "setting").Order("id").Find(&channels).Error; err != nil {
+		return nil, err
+	}
+	proxies := make([]string, 0, 2)
+	for _, enabled := range []bool{true, false} {
+		for _, channel := range channels {
+			if channel.Setting == nil || (channel.Status == common.ChannelStatusEnabled) != enabled {
+				continue
+			}
+			var settings dto.ChannelSettings
+			if common.UnmarshalJsonStr(*channel.Setting, &settings) != nil {
+				continue
+			}
+			if proxyURL := strings.TrimSpace(settings.Proxy); proxyURL != "" && !slices.Contains(proxies, proxyURL) {
+				proxies = append(proxies, proxyURL)
+			}
+		}
+	}
+	return proxies, nil
 }
