@@ -37,6 +37,7 @@ import {
   type BillingVar,
   type ParsedTaskTier,
   type ParsedTier,
+  type TierCondition,
 } from './billing-expr'
 import { compileBillingExpression } from './billing-expression/parser'
 import {
@@ -44,7 +45,11 @@ import {
   getTierCachePricingMode,
   type CachePricingMode,
 } from './cache-pricing'
-import { getConfiguredGroupRatio, getDisplayGroupRatio } from './model-helpers'
+import {
+  getConfiguredGroupRatio,
+  getDisplayGroup,
+  getDisplayGroupRatio,
+} from './model-helpers'
 import { withPluginPricing } from './plugin-pricing'
 import {
   evaluateTaskVisualConfig,
@@ -101,6 +106,18 @@ export type CardExamplePrice = {
 
 export type DynamicPricingTier = ParsedTier | ParsedTaskTier
 
+/** Prices of one token tier; higher tiers are listed under the first price on cards. */
+export type PricedTier = {
+  tier: ParsedTier
+  /**
+   * Conditions that select the tier. A fallback tier has none of its own, so
+   * it takes the opposite of the input bound before it: the tier after
+   * `len <= 272000` reads `len > 272000`.
+   */
+  conditions: TierCondition[]
+  entries: DynamicPriceEntry[]
+}
+
 export type DynamicPricingSummary = {
   tiers: DynamicPricingTier[]
   tier: DynamicPricingTier | null
@@ -109,6 +126,8 @@ export type DynamicPricingSummary = {
   isSpecialExpression: boolean
   rawExpression: string
   entries: DynamicPriceEntry[]
+  /** Token tiers in expression order with their prices; the first one supplies the token entries. */
+  pricedTiers: PricedTier[]
   primaryEntries: DynamicPriceEntry[]
   secondaryEntries: DynamicPriceEntry[]
   isTaskUsage: boolean
@@ -150,6 +169,16 @@ export function getDynamicPriceUnitLabelKey(
 }
 
 const PRIMARY_DYNAMIC_FIELDS = new Set(['inputPrice', 'outputPrice'])
+
+const TIER_CONDITION_OPPOSITES: Record<
+  TierCondition['op'],
+  TierCondition['op']
+> = {
+  '<': '>=',
+  '<=': '>',
+  '>': '<=',
+  '>=': '<',
+}
 
 function isTaskPricingTier(tier: DynamicPricingTier): tier is ParsedTaskTier {
   return (
@@ -218,10 +247,16 @@ export function getDynamicDisplayRatios(
 ): Pick<
   DynamicPriceOptions,
   'groupRatioMultiplier' | 'channelRatio' | 'isStartingPrice'
-> {
+> & {
+  /** Group the displayed price is quoted for: the selected or the cheapest one. */
+  group?: string
+} {
   const groups = model.enable_groups
   if (!model.channel_ratios || !groups?.length) {
-    return { groupRatioMultiplier: getDisplayGroupRatio(model, selectedGroup) }
+    return {
+      groupRatioMultiplier: getDisplayGroupRatio(model, selectedGroup),
+      group: getDisplayGroup(model, selectedGroup),
+    }
   }
 
   const candidates =
@@ -236,6 +271,7 @@ export function getDynamicDisplayRatios(
     groupRatioMultiplier: Infinity,
     channelRatio: 1,
     isStartingPrice: false,
+    group: undefined as string | undefined,
   }
   for (const group of candidates) {
     const groupRatioMultiplier = getConfiguredGroupRatio(
@@ -252,6 +288,7 @@ export function getDynamicDisplayRatios(
         groupRatioMultiplier,
         channelRatio,
         isStartingPrice: ratios.length > 1,
+        group,
       }
     }
   }
@@ -577,6 +614,7 @@ export function getDynamicPricingSummary(
         summaries.every((summary) => summary.isSpecialExpression),
       rawExpression: summaries[0]?.rawExpression ?? '',
       entries,
+      pricedTiers: [],
       primaryEntries: primary,
       secondaryEntries: entries.filter(
         (entry) =>
@@ -664,6 +702,26 @@ export function getDynamicPricingSummary(
       }
     })
   }
+  const pricedTiers: PricedTier[] = []
+  if (!isTaskUsage) {
+    let inputBound: TierCondition | undefined
+    for (const item of summaryTiers) {
+      if (isTaskPricingTier(item) || item.billingUnit === 'request') continue
+      const ownBound = item.conditions.find(
+        (condition) => condition.var === 'len'
+      )
+      inputBound =
+        ownBound ??
+        (inputBound
+          ? { ...inputBound, op: TIER_CONDITION_OPPOSITES[inputBound.op] }
+          : undefined)
+      pricedTiers.push({
+        tier: item,
+        conditions: inputBound ? [inputBound] : item.conditions,
+        entries: getDynamicPriceEntries(item, priceOptions),
+      })
+    }
+  }
   const rawExpression = model.billing_expr || ''
 
   return {
@@ -674,6 +732,7 @@ export function getDynamicPricingSummary(
     isSpecialExpression: rawExpression.trim().length > 0 && tiers.length === 0,
     rawExpression,
     entries,
+    pricedTiers,
     primaryEntries: isTaskUsage
       ? entries.filter(
           (entry) => entry.unit !== 'request' && entry.unit !== 'image'

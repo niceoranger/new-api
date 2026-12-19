@@ -357,6 +357,49 @@ export function normalizeTierLabel(label: string | undefined): string {
     .toLowerCase()
 }
 
+/** Short token count for tier conditions, e.g. 272000 → "272K". */
+export function formatTokenHint(value: string | number): string {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n === 0) return ''
+  if (n >= 1_000_000) {
+    return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`
+  }
+  if (n >= 1000) {
+    return `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}K`
+  }
+  return String(n)
+}
+
+const TIER_CONDITION_NAMES: Record<TierCondition['var'], string> = {
+  p: 'Input',
+  c: 'Output',
+  len: 'Full input length',
+}
+const TIER_CONDITION_OPERATORS: Record<TierCondition['op'], string> = {
+  '<': '<',
+  '<=': '≤',
+  '>': '>',
+  '>=': '≥',
+}
+
+/**
+ * Describe the conditions of one tier. The compact form leaves out the name
+ * of the input bound, so a length tier reads ">272K".
+ */
+export function formatTierConditions(
+  conditions: TierCondition[],
+  t: (key: string) => string,
+  compact = false
+): string {
+  return conditions
+    .map((condition) => {
+      const bound = `${TIER_CONDITION_OPERATORS[condition.op]}${formatTokenHint(condition.value) || condition.value}`
+      if (compact && condition.var === 'len') return bound
+      return `${t(TIER_CONDITION_NAMES[condition.var])} ${bound}`
+    })
+    .join(' && ')
+}
+
 // ---------------------------------------------------------------------------
 // Request rule parser
 // ---------------------------------------------------------------------------

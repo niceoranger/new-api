@@ -18,13 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   ChevronDown,
-  Image,
   Layers,
   LayoutGrid,
-  MessageSquareText,
   RotateCcw,
   Sparkles,
-  Video,
 } from 'lucide-react'
 import { memo, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -41,12 +38,16 @@ import { formatNumber } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
-import { FILTER_ALL, MODEL_TYPES, type PricingModelType } from '../constants'
+import {
+  FILTER_ALL,
+  MODEL_TYPES,
+  MODEL_TYPE_ICONS,
+  type PricingModelType,
+} from '../constants'
 import { getModelType, parseTags } from '../lib/filters'
 import type { PricingModel, PricingVendor } from '../types'
 
 const GROUP_PREVIEW_LIMIT = 6
-const MODEL_TYPE_ICONS = { chat: MessageSquareText, image: Image, video: Video }
 
 export interface PricingSidebarProps {
   vendorFilter: string

@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
+import { Image, MessageSquareText, Video } from 'lucide-react'
 
 import type { TokenUnit } from './types'
 
@@ -67,6 +68,13 @@ export const FILTER_ALL = 'all'
 
 export const MODEL_TYPES = ['chat', 'image', 'video'] as const
 export type PricingModelType = (typeof MODEL_TYPES)[number]
+
+/** Icons of the model types, shared by the filter sidebar and model cards. */
+export const MODEL_TYPE_ICONS = {
+  chat: MessageSquareText,
+  image: Image,
+  video: Video,
+} as const
 
 /** Maximum number of tags to display in model row */
 export const MAX_TAGS_DISPLAY = 5

@@ -231,7 +231,7 @@ describe('model cards', () => {
     expect(onModelClick).toHaveBeenCalledWith('example-model')
   })
 
-  it('keeps tags and prices but omits group and endpoint metadata on cards', () => {
+  it('keeps tags and prices, names only the cheapest group and omits endpoint metadata on cards', () => {
     const groups = ['default-with-a-long-group-name', 'premium', 'internal']
     const endpoints = ['openai-response', 'openai', 'claude', 'gemini', 'jina']
     const tags = [
@@ -263,11 +263,48 @@ describe('model cards', () => {
       within(tagField).getByText('video-generation, high-resolution')
     ).toHaveAttribute('title', tags.join(', '))
     expect(within(tagField).getByText('+4')).toBeVisible()
+    // The line under the name holds the type and the cheapest group only.
+    // The type is uppercased by CSS; its text stays the model type key.
+    const heading = screen.getByRole('heading', { name: 'example-model' })
+    expect(heading.parentElement).toHaveTextContent(
+      /^example-modelchat·premium$/
+    )
     expect(
-      within(screen.getByRole('group', { name: 'Pricing' })).getByText(
-        'Token-based'
-      )
+      within(screen.getByRole('group', { name: 'Pricing' })).getByText('Input')
     ).toBeVisible()
+  })
+
+  it('names the selected group instead of the cheapest one and follows channel discounts', () => {
+    const model = pricingModel({
+      supported_endpoint_types: ['openai'],
+      enable_groups: ['default', 'premium'],
+      group_ratio: { default: 1, premium: 3 },
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("base", p * 8 + c * 40)',
+      channel_ratios: { premium: [0.15, 1] },
+    })
+    const props = { model, onClick: vi.fn() }
+    const { rerender } = render(<ModelCard {...props} />)
+    // premium (3 × 0.15) beats default (1 × 1), so premium is the cheapest route.
+    const typeLabel = screen.getByText('chat')
+    expect(typeLabel).toHaveClass('uppercase')
+    expect(typeLabel.closest('p')).toHaveTextContent(/^chat·premium$/)
+    rerender(<ModelCard {...props} selectedGroup='default' />)
+    expect(screen.getByText('chat').closest('p')).toHaveTextContent(
+      /^chat·default$/
+    )
+  })
+
+  it('leaves out the type and the group when the model has neither', () => {
+    render(
+      <ModelCard
+        model={pricingModel({ enable_groups: [] })}
+        onClick={vi.fn()}
+      />
+    )
+    expect(
+      screen.getByRole('heading', { name: 'example-model' }).parentElement
+    ).toHaveTextContent(/^example-model$/)
   })
 
   it('omits metadata fields when the model has no groups, endpoints or tags', () => {
@@ -295,23 +332,23 @@ describe('model cards', () => {
     }
     const { rerender } = render(<ModelCard {...props} tokenUnit='M' />)
     expect(screen.getByText('Input').parentElement).toHaveTextContent(
-      /\$3\s*\/\s*1M/
+      /Per million tokens\$3\s*\/\s*M/
     )
     expect(screen.getByText('Output').parentElement).toHaveTextContent(
-      /\$9\s*\/\s*1M/
+      /\$9\s*\/\s*M/
     )
     expect(screen.getByText('Cached').parentElement).toHaveTextContent(
-      /\$0\s*\/\s*1M/
+      /\$0\s*\/\s*M/
     )
     rerender(<ModelCard {...props} tokenUnit='K' />)
     expect(screen.getByText('Input').parentElement).toHaveTextContent(
-      /\$0.003\s*\/\s*1K/
+      /Per thousand tokens\$0\.003\s*\/\s*K/
     )
     expect(screen.getByText('Output').parentElement).toHaveTextContent(
-      /\$0.009\s*\/\s*1K/
+      /\$0\.009\s*\/\s*K/
     )
     expect(screen.getByText('Cached').parentElement).toHaveTextContent(
-      /\$0\s*\/\s*1K/
+      /\$0\s*\/\s*K/
     )
   })
 
@@ -327,10 +364,11 @@ describe('model cards', () => {
         tokenUnit='K'
       />
     )
-    expect(screen.getByText(/\$0.6/)).toHaveTextContent(/\$0.6\s*\/\s*request/)
-    expect(screen.queryByText(/1K|1M/)).not.toBeInTheDocument()
-    expect(screen.getAllByText('Per Request')).toHaveLength(1)
-    expect(screen.queryByText('Per-request')).not.toBeInTheDocument()
+    const pricing = within(screen.getByRole('group', { name: 'Pricing' }))
+    expect(pricing.getByText('$0.6').parentElement).toHaveTextContent(
+      /^\$0\.6\s*\/\s*request$/
+    )
+    expect(screen.queryByText(/1K|1M|tokens/)).not.toBeInTheDocument()
   })
 
   it('preserves expression prices and makes the selected token unit explicit', () => {
@@ -349,10 +387,10 @@ describe('model cards', () => {
       />
     )
     expect(screen.getByText('Input').parentElement).toHaveTextContent(
-      /\$0.0045\s*\/\s*1K/
+      /Per thousand tokens\$0\.0045\s*\/\s*K/
     )
     expect(screen.getByText('Output').parentElement).toHaveTextContent(
-      /\$0.0225\s*\/\s*1K/
+      /\$0\.0225\s*\/\s*K/
     )
   })
 
@@ -369,14 +407,24 @@ describe('model cards', () => {
       />
     )
     expect(screen.getByText('Input').parentElement).toHaveTextContent(
-      /\$0.15\s*\/\s*1M/
+      /\$0\.15\s*\/\s*M/
     )
     expect(screen.getByText('Output').parentElement).toHaveTextContent(
-      /\$0.6\s*\/\s*1M/
+      /\$0\.6\s*\/\s*M/
     )
     expect(screen.getByText('Cache Read').parentElement).toHaveTextContent(
-      /\$0.003\s*\/\s*1M/
+      /\$0\.003\s*\/\s*M/
     )
+    // Input, output and cache read, in this order and nothing else.
+    expect(
+      ['Input', 'Output', 'Cache Read'].map(
+        (name) => screen.getByText(name).parentElement?.textContent
+      )
+    ).toEqual([
+      'InputPer million tokens$0.15/M',
+      'OutputPer million tokens$0.6/M',
+      'Cache ReadPer million tokens$0.003/M',
+    ])
   })
 
   it('shows the cache read price once when a plugin provider already lists it as a main price', () => {
@@ -401,7 +449,7 @@ describe('model cards', () => {
     expect(screen.getAllByText('Cache Read')).toHaveLength(1)
   })
 
-  it('shows a single reduction next to the billing mode for the displayed input, output and cache prices', () => {
+  it('shows a single reduction on a line of its own above the listed prices', () => {
     const model = pricingModel({
       billing_mode: 'tiered_expr',
       billing_expr: 'tier("base", p * 8 + c * 40 + cr * 0.4)',
@@ -409,15 +457,31 @@ describe('model cards', () => {
     })
     render(<ModelCard model={model} onClick={vi.fn()} tokenUnit='M' />)
     const prices = within(screen.getByRole('group', { name: 'Pricing' }))
-    expect(prices.getByText('85% off')).toBeVisible()
-    const labels = prices.getByText('Dynamic Pricing').closest('.flex-wrap')
-    expect(labels).toHaveClass('items-center')
-    expect(labels).toContainElement(prices.getByText('85% off'))
+    const badge = prices.getByText('85% off')
+    expect(badge).toBeVisible()
+    // Nothing else shares the badge row.
+    expect(badge.parentElement).toHaveTextContent(/^85% off$/)
     expect(prices.getByText('$1.2')).toBeVisible()
     expect(prices.getByText('Original price · $8')).toBeVisible()
   })
 
-  it('lists the original price on a muted line under the current price instead of an inline strikethrough', () => {
+  it('no longer labels the billing mode on the card', () => {
+    render(
+      <ModelCard
+        model={pricingModel({
+          billing_mode: 'tiered_expr',
+          billing_expr: 'tier("base", p * 8 + c * 40 + cr * 0.4)',
+        })}
+        onClick={vi.fn()}
+        tokenUnit='M'
+      />
+    )
+    expect(screen.queryByText('Dynamic Pricing')).not.toBeInTheDocument()
+    expect(screen.queryByText('Token-based')).not.toBeInTheDocument()
+    expect(screen.queryByText('Per Request')).not.toBeInTheDocument()
+  })
+
+  it('lists the original price as a muted line under the current price instead of an inline strikethrough', () => {
     const model = pricingModel({
       billing_mode: 'tiered_expr',
       billing_expr: 'tier("base", p * 8 + c * 40 + cr * 0.4)',
@@ -428,7 +492,7 @@ describe('model cards', () => {
     const prices = within(pricing)
     const cells = ['Input', 'Output', 'Cache Read'].map((name) => {
       const cell = prices.getByText(name).parentElement
-      expect(cell).toHaveClass('flex-col')
+      expect(cell).toHaveClass('grid')
       return cell
     })
     expect(
@@ -436,9 +500,9 @@ describe('model cards', () => {
         Array.from(cell?.children ?? [], (line) => line.textContent)
       )
     ).toEqual([
-      ['Input', '$1.2 / 1M', 'Original price · $8'],
-      ['Output', '$6 / 1M', 'Original price · $40'],
-      ['Cache Read', '$0.06 / 1M', 'Original price · $0.4'],
+      ['Input', 'Per million tokens', '$1.2/M', 'Original price · $8'],
+      ['Output', 'Per million tokens', '$6/M', 'Original price · $40'],
+      ['Cache Read', 'Per million tokens', '$0.06/M', 'Original price · $0.4'],
     ])
     const originals = prices.getAllByText(/^Original price · /)
     expect(originals).toHaveLength(3)
@@ -447,6 +511,68 @@ describe('model cards', () => {
       expect(original).not.toHaveClass('line-through')
     }
     expect(pricing.querySelector('s')).toBeNull()
+  })
+
+  it('lists the cache write before the cache read price and every higher input-length tier as a muted line', () => {
+    render(
+      <ModelCard
+        model={pricingModel({
+          model_name: 'gpt-example',
+          billing_mode: 'tiered_expr',
+          billing_expr:
+            'len <= 272000 ? tier("standard", p * 8 + c * 40 + cc * 10 + cr * 0.4) : tier("long", p * 16 + c * 60 + cc * 20 + cr * 0.8)',
+          channel_ratios: { default: [0.15] },
+        })}
+        onClick={vi.fn()}
+        tokenUnit='M'
+      />
+    )
+    const prices = within(screen.getByRole('group', { name: 'Pricing' }))
+    const names = ['Input', 'Output', 'Cache Write (30m)', 'Cache Read']
+    expect(
+      names.map((name) => prices.getByText(name).parentElement?.textContent)
+    ).toEqual([
+      'InputPer million tokens$1.2/MOriginal price · $8>272K · $2.4',
+      'OutputPer million tokens$6/MOriginal price · $40>272K · $9',
+      'Cache Write (30m)Per million tokens$1.5/MOriginal price · $10>272K · $3',
+      'Cache ReadPer million tokens$0.06/MOriginal price · $0.4>272K · $0.12',
+    ])
+  })
+
+  it('quotes the higher tiers of the selected group with their starting price', () => {
+    render(
+      <ModelCard
+        model={pricingModel({
+          billing_mode: 'tiered_expr',
+          billing_expr:
+            'len <= 200000 ? tier("short", p * 4 + c * 16) : tier("long", p * 8 + c * 32)',
+          channel_ratios: { default: [0.15, 1] },
+        })}
+        onClick={vi.fn()}
+        tokenUnit='M'
+        selectedGroup='default'
+      />
+    )
+    const prices = within(screen.getByRole('group', { name: 'Pricing' }))
+    expect(prices.getByText('Input').parentElement).toHaveTextContent(
+      /^InputPer million tokensMinimum \$0\.6\/MOriginal price · \$4>200K · Minimum \$1\.2$/
+    )
+    expect(prices.getByText('Output').parentElement).toHaveTextContent(
+      /Minimum \$2\.4\/M.*>200K · Minimum \$4\.8$/
+    )
+  })
+
+  it('draws a visible border and keeps every price inside one panel', () => {
+    render(
+      <ModelCard model={pricingModel({ cache_ratio: 0.1 })} onClick={vi.fn()} />
+    )
+    const card = screen
+      .getByRole('heading', { name: 'example-model' })
+      .closest('[data-slot="card"]')
+    expect(card).toHaveClass('ring-foreground/20')
+    const panel = screen.getByText('Input').closest('.bg-muted\\/50')
+    expect(panel).not.toBeNull()
+    expect(within(panel as HTMLElement).getByText('Cached')).toBeVisible()
   })
 
   it('keeps fractional discounts on per-image prices independent of the token unit', () => {
@@ -578,7 +704,7 @@ describe('model cards', () => {
       />
     )
     expect(screen.getByText('Cache Read').parentElement).toHaveTextContent(
-      /\$0.5\s*\/\s*1M/
+      /\$0.5\s*\/\s*M/
     )
   })
 
