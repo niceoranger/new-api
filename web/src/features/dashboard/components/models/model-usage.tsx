@@ -29,7 +29,11 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
 import { Skeleton } from '@/components/ui/skeleton'
-import { getFlowQuotaDates, getUserQuotaDates } from '@/features/dashboard/api'
+import {
+  getFlowQuotaDates,
+  getModelUsageSummary,
+  getUserQuotaDates,
+} from '@/features/dashboard/api'
 import { DEFAULT_TIME_GRANULARITY } from '@/features/dashboard/constants'
 import {
   buildQueryParams,
@@ -98,6 +102,27 @@ export function ModelUsage(props: ModelUsageProps) {
       requireServerSuccess(await getUserQuotaDates(params, isAdmin)).data ?? [],
     staleTime: 60_000,
   })
+  const summary = useQuery({
+    queryKey: [
+      'dashboard',
+      'model-summary',
+      user?.id,
+      isAdmin,
+      start,
+      end,
+      username,
+    ],
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(
+        await getModelUsageSummary(
+          { start_timestamp: start, end_timestamp: end, username },
+          isAdmin,
+          signal
+        )
+      ).data,
+    staleTime: 60_000,
+    meta: { errorToast: false },
+  })
   const flow = useQuery({
     queryKey: ['dashboard', 'usage-breakdown', ...scope],
     queryFn: async () =>
@@ -115,9 +140,10 @@ export function ModelUsage(props: ModelUsageProps) {
     <div className='@container min-w-0 space-y-3 sm:space-y-4'>
       <LogStatCards
         data={data}
+        summary={summary.data}
         minutes={(end - start) / 60}
-        loading={usage.isLoading}
-        failed={usage.isError}
+        loading={summary.isLoading || (!summary.data && usage.isLoading)}
+        failed={!summary.data && usage.isError}
       />
       <UsageRangeBar
         filters={props.filters}

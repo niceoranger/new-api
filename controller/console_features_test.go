@@ -2,8 +2,10 @@ package controller
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -383,6 +385,84 @@ func TestConsoleFeaturesSupportTickets(t *testing.T) {
 	require.NoError(t, common.Unmarshal(wMissing.Body.Bytes(), &missingResp))
 	assert.Equal(t, false, missingResp["success"])
 	assert.Equal(t, "Ticket not found", missingResp["message_key"])
+}
+
+func TestUserRequestSummaryDatabaseMatrix(t *testing.T) {
+	previousMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+	previousDays := operation_setting.GetLogSetting().MaxRangeDays
+	operation_setting.GetLogSetting().MaxRangeDays = 2
+	t.Cleanup(func() { operation_setting.GetLogSetting().MaxRangeDays = previousDays })
+	for _, tc := range []struct {
+		kind, env string
+		typ       common.DatabaseType
+	}{
+		{"sqlite", "", common.DatabaseTypeSQLite},
+		{"mysql", "AUDIT_MYSQL_DSN", common.DatabaseTypeMySQL},
+		{"postgres", "AUDIT_POSTGRES_DSN", common.DatabaseTypePostgreSQL},
+		{"clickhouse", "AUDIT_CLICKHOUSE_DSN", common.DatabaseTypeClickHouse},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			dsn := os.Getenv(tc.env)
+			if tc.env != "" && dsn == "" {
+				t.Skip(tc.env + " is not configured")
+			}
+			mainDB, _ := newAuditTestDatabase(t, "sqlite", "")
+			logDB, isolatedDSN := newAuditTestDatabase(t, tc.kind, dsn)
+			useLogExportDatabases(t, mainDB, logDB, common.DatabaseTypeSQLite, tc.typ)
+			if tc.typ == common.DatabaseTypeClickHouse {
+				t.Setenv("LOG_SQL_DSN", isolatedDSN)
+				require.NoError(t, model.InitLogDB())
+			} else {
+				require.NoError(t, logDB.AutoMigrate(&model.Log{}))
+			}
+			versionSQL := "SELECT version()"
+			if tc.kind == "sqlite" {
+				versionSQL = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, model.LOG_DB.Raw(versionSQL).Scan(&version).Error)
+			t.Logf("log database: %s %s", tc.kind, version)
+
+			end := time.Now().Unix()
+			start := end - 3600
+			periodStart := start - 7200
+			periodEnd := periodStart + 60
+			for _, log := range []model.Log{
+				{UserId: 1, Username: "alice", CreatedAt: periodStart, Type: model.LogTypeConsume, PromptTokens: 80, CompletionTokens: 12, Quota: 60, UseTime: 3, Other: `{"cache_tokens":30,"cache_write_tokens":10,"cache_creation_tokens_12h":6,"standard_quota":120}`},
+				{UserId: 1, Username: "alice", CreatedAt: periodEnd, Type: model.LogTypeConsume, PromptTokens: 20, CompletionTokens: 8, Quota: 30, Other: `{"usage_semantic":"anthropic","cache_tokens":60,"cache_write_tokens":20,"standard_quota":80}`},
+				{UserId: 1, Username: "alice", CreatedAt: periodEnd, Type: model.LogTypeConsume, PromptTokens: 10, Quota: 10, UseTime: 1, Other: `{"cache_tokens":9,"cache_write_tokens":7,"standard_quota":10}`},
+				{UserId: 1, Username: "alice", CreatedAt: periodEnd, Type: model.LogTypeConsume, TokenName: "Model test", UseTime: 100, Quota: 300},
+				{UserId: 1, Username: "alice", CreatedAt: periodEnd, Type: model.LogTypeError, UseTime: 80, Quota: 100},
+				{UserId: 2, Username: "bob", CreatedAt: periodEnd, Type: model.LogTypeConsume, Quota: 25},
+			} {
+				require.NoError(t, model.LOG_DB.Create(&log).Error)
+			}
+			period := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", periodStart, periodEnd)
+			self := callLogHandler(t, GetUserModelUsageSummary, 1, common.RoleAdminUser, period+"&username=bob&user_id=2")[0]
+			require.Equal(t, true, self["success"])
+			assert.Equal(t, map[string]any{
+				"count": 3.0, "input_tokens": 60.0, "output_tokens": 20.0, "cache_tokens": 130.0,
+				"cache_read_tokens": 99.0, "cache_write_tokens": 37.0, "quota": 100.0,
+				"standard_quota": 210.0, "average_use_time": 4.0 / 3,
+			}, self["data"])
+			filtered := callLogHandler(t, GetAllModelUsageSummary, 3, common.RoleAdminUser, period+"&username=alice")[0]
+			assert.Equal(t, self, filtered)
+			all := callLogHandler(t, GetAllModelUsageSummary, 3, common.RoleAdminUser, period)[0]
+			totals := all["data"].(map[string]any)
+			assert.Equal(t, 4.0, totals["count"])
+			assert.Equal(t, 125.0, totals["quota"])
+			assert.Nil(t, totals["standard_quota"], "old logs have no verified standard amount")
+			assert.Equal(t, 4.0/3, totals["average_use_time"], "untimed billing entries do not dilute request duration")
+			missing := callLogHandler(t, GetUserModelUsageSummary, 3, common.RoleCommonUser, period)[0]["data"].(map[string]any)
+			assert.Zero(t, missing["count"])
+			assert.Nil(t, missing["average_use_time"])
+			assert.Nil(t, missing["standard_quota"])
+			tooLong := callLogHandler(t, GetUserModelUsageSummary, 1, common.RoleCommonUser, "start_timestamp=1&end_timestamp=9999999999")[0]
+			assert.Equal(t, false, tooLong["success"])
+		})
+	}
 }
 
 func TestConsoleFeaturesChannelAndModelHealth(t *testing.T) {

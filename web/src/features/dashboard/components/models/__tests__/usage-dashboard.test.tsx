@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -26,11 +27,17 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { VChart } from '@visactor/react-vchart'
+import i18n from 'i18next'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ThemeProvider } from '@/context/theme-provider'
-import { getFlowQuotaDates, getUserQuotaDates } from '@/features/dashboard/api'
+import {
+  getFlowQuotaDates,
+  getModelUsageSummary,
+  getUserQuotaDates,
+  type ModelUsageSummary,
+} from '@/features/dashboard/api'
 import { DEFAULT_DASHBOARD_CHART_PREFERENCES } from '@/features/dashboard/constants'
 import {
   groupUsageWeeks,
@@ -56,11 +63,24 @@ vi.mock('@/hooks/use-sidebar-config', () => ({
 vi.mock('@/features/dashboard/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/dashboard/api')>()),
   getUserQuotaDates: vi.fn(),
+  getModelUsageSummary: vi.fn(),
   getFlowQuotaDates: vi.fn(),
 }))
 
 const NOW = new Date(2026, 11, 18, 12, 0, 0)
 const NOW_SEC = Math.floor(NOW.getTime() / 1000)
+
+const summary: ModelUsageSummary = {
+  count: 3,
+  input_tokens: 160,
+  output_tokens: 30,
+  cache_tokens: 60,
+  cache_read_tokens: 50,
+  cache_write_tokens: 10,
+  quota: 2_000_000,
+  standard_quota: 4_000_000,
+  average_use_time: 14.66,
+}
 
 const rows: QuotaDataItem[] = [
   {
@@ -137,6 +157,10 @@ beforeEach(() => {
   vi.mocked(getUserQuotaDates).mockReset().mockResolvedValue({
     success: true,
     data: rows,
+  })
+  vi.mocked(getModelUsageSummary).mockReset().mockResolvedValue({
+    success: true,
+    data: summary,
   })
   vi.mocked(getFlowQuotaDates).mockReset().mockResolvedValue({
     success: true,
@@ -262,22 +286,24 @@ describe('model usage dashboard', () => {
       name: 'Total requests',
     })
     expect(await within(requestTile).findByText('3')).toBeVisible()
+    expect(requestTile).toHaveTextContent('Average RPM')
+    const tokens = within(screen.getByRole('group', { name: 'Total tokens' }))
+    expect(tokens.getByText('250')).toBeVisible()
+    expect(tokens.getByText('Input: 160')).toBeVisible()
+    expect(tokens.getByText('Output: 30')).toBeVisible()
+    expect(tokens.getByText('Cache: 60')).toBeVisible()
+    const spend = within(screen.getByRole('group', { name: 'Total spent' }))
     expect(
-      within(screen.getByRole('group', { name: 'Total Tokens' })).getByText(
-        '250'
-      )
-    ).toBeVisible()
-    expect(
-      within(screen.getByRole('group', { name: 'Total Cost' })).getByText(
+      spend.getByText(
         formatQuotaWithCurrency(2000000, { digitsLarge: 4, digitsSmall: 6 })
       )
     ).toBeVisible()
-    expect(screen.getByRole('group', { name: 'Cache Read' })).toHaveTextContent(
-      '50'
-    )
-    expect(screen.getByRole('group', { name: 'Cache Read' })).toHaveTextContent(
-      '10'
-    )
+    expect(spend.getByText('Standard')).toBeVisible()
+    expect(spend.getByText('$8', { selector: 's' })).toBeVisible()
+    expect(
+      screen.getByRole('group', { name: 'Average duration' })
+    ).toHaveTextContent('14.66s')
+    expect(screen.queryByRole('group', { name: 'Cache Read' })).toBeNull()
     expect(getFlowQuotaDates).toHaveBeenCalledWith(
       expect.objectContaining({
         start_timestamp: defaultStartSec,
@@ -316,6 +342,15 @@ describe('model usage dashboard', () => {
       )
     ).toBe(7)
     expect(nextFilters.time_granularity).toBe('day')
+    expect(getModelUsageSummary).toHaveBeenLastCalledWith(
+      {
+        start_timestamp: NOW_SEC - 7 * 86400,
+        end_timestamp: NOW_SEC,
+        username: undefined,
+      },
+      false,
+      expect.any(AbortSignal)
+    )
     expect(getUserQuotaDates).toHaveBeenLastCalledWith(
       expect.objectContaining({
         default_time: 'day',
@@ -335,6 +370,139 @@ describe('model usage dashboard', () => {
     )
   })
 
+  it('keeps the live total and each compact token count together across language changes', async () => {
+    vi.mocked(getModelUsageSummary).mockResolvedValue({
+      success: true,
+      data: {
+        ...summary,
+        input_tokens: 12_063_120,
+        output_tokens: 741_430,
+        cache_tokens: 169_684_000,
+        cache_read_tokens: 169_684_000,
+        cache_write_tokens: 0,
+        average_use_time: 0,
+      },
+    })
+    client = renderDashboard(defaultFilters)
+    const tokens = within(screen.getByRole('group', { name: 'Total tokens' }))
+    expect(await tokens.findByText('182.49M')).toHaveAttribute(
+      'title',
+      '182,488,550'
+    )
+    expect(tokens.getByText('Input: 12.06M')).toHaveClass('whitespace-nowrap')
+    expect(tokens.getByText('Output: 741.43K')).toHaveClass('whitespace-nowrap')
+    for (const separator of tokens.getAllByText('/')) {
+      expect(separator).toHaveClass('hidden', '@min-[14rem]/tile:inline')
+    }
+    expect(
+      screen.getByRole('group', { name: 'Average duration' })
+    ).toHaveTextContent('0.00s')
+    try {
+      for (const language of [
+        'zhCN',
+        'zhTW',
+        'fr',
+        'ja',
+        'ru',
+        'vi',
+        'invalid_locale',
+        'en',
+      ]) {
+        await act(() => i18n.changeLanguage(language))
+        expect(tokens.getByText('182.49M')).toBeVisible()
+        expect(tokens.getByText(/169\.68M/)).toBeVisible()
+        expect(tokens.getByText(/741\.43K/)).toBeVisible()
+      }
+    } finally {
+      await act(() => i18n.changeLanguage('en'))
+    }
+  })
+
+  it('opens the exact read/write breakdown from the keyboard and explains overlapping counts', async () => {
+    vi.mocked(getModelUsageSummary).mockResolvedValue({
+      success: true,
+      data: { ...summary, cache_tokens: 55 },
+    })
+    const user = userEvent.setup()
+    client = renderDashboard(defaultFilters)
+    const trigger = await screen.findByRole('button', {
+      name: 'Cache: 55 · Token Breakdown',
+    })
+    expect(trigger).toHaveTextContent('Cache: 55')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await user.tab()
+    expect(trigger).toHaveFocus()
+    await user.keyboard('{Enter}')
+    const dialog = within(
+      await screen.findByRole('dialog', { name: 'Token Breakdown' })
+    )
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(dialog.getByText('Cache Read').nextElementSibling).toHaveTextContent(
+      '50'
+    )
+    expect(
+      dialog.getByText('Cache Write').nextElementSibling
+    ).toHaveTextContent('10')
+    expect(dialog.getByText(/Overlapping cache/)).toBeVisible()
+    await user.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    )
+  })
+
+  it('falls back to hourly totals without inventing duration or standard price when the summary fails', async () => {
+    vi.mocked(getModelUsageSummary).mockRejectedValue(new Error('offline'))
+    client = renderDashboard(defaultFilters)
+    const tokens = within(screen.getByRole('group', { name: 'Total tokens' }))
+    expect(await tokens.findByText('250')).toBeVisible()
+    expect(tokens.queryByText(/Input:/)).toBeNull()
+    const spend = screen.getByRole('group', { name: 'Total spent' })
+    expect(spend).toHaveTextContent('Per request')
+    expect(spend).not.toHaveTextContent('Standard')
+    expect(
+      screen.getByRole('group', { name: 'Average duration' })
+    ).toHaveTextContent('—')
+  })
+
+  it('does not show a crossed-out price when standard and settled totals display the same amount', async () => {
+    vi.mocked(getModelUsageSummary).mockResolvedValue({
+      success: true,
+      data: { ...summary, standard_quota: 2_000_001 },
+    })
+    client = renderDashboard(defaultFilters)
+    const spend = within(screen.getByRole('group', { name: 'Total spent' }))
+    expect(await spend.findByText('$4')).toBeVisible()
+    expect(spend.queryByText('Standard')).toBeNull()
+  })
+
+  it('keeps zero usage distinct from an unavailable average and does not imply a discount', async () => {
+    vi.mocked(getModelUsageSummary).mockResolvedValue({
+      success: true,
+      data: {
+        count: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        quota: 0,
+        standard_quota: null,
+        average_use_time: null,
+      },
+    })
+    vi.mocked(getUserQuotaDates).mockResolvedValue({ success: true, data: [] })
+    client = renderDashboard(defaultFilters)
+    const tokens = within(screen.getByRole('group', { name: 'Total tokens' }))
+    expect(await tokens.findByText('0')).toBeVisible()
+    expect(tokens.getByText('Cache: 0')).toBeVisible()
+    expect(
+      screen.getByRole('group', { name: 'Total spent' })
+    ).not.toHaveTextContent(/Standard|Per request/)
+    expect(
+      screen.getByRole('group', { name: 'Average duration' })
+    ).toHaveTextContent('—')
+  })
+
   it('scopes admin charts to the chosen user and exposes channel distribution', async () => {
     useAuthStore
       .getState()
@@ -348,6 +516,11 @@ describe('model usage dashboard', () => {
     expect(getFlowQuotaDates).toHaveBeenCalledWith(
       expect.objectContaining({ username: 'alice' }),
       true
+    )
+    expect(getModelUsageSummary).toHaveBeenCalledWith(
+      expect.objectContaining({ username: 'alice' }),
+      true,
+      expect.any(AbortSignal)
     )
     expect(
       screen.queryByRole('table', { name: 'API key distribution' })

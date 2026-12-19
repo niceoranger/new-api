@@ -10,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func parseFlowQuotaTimeRange(c *gin.Context) (int64, int64, bool) {
+func parseQuotaTimeRange(c *gin.Context) (int64, int64, bool) {
 	startTimestamp, err := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	if err != nil || startTimestamp <= 0 {
 		common.ApiErrorMsg(c, "invalid start_timestamp")
@@ -82,8 +82,37 @@ func GetUserQuotaDates(c *gin.Context) {
 	return
 }
 
+func GetUserModelUsageSummary(c *gin.Context) {
+	// Even an administrator using the self route only has access to their own records.
+	getModelUsageSummary(c, common.RoleCommonUser)
+}
+
+func GetAllModelUsageSummary(c *gin.Context) {
+	getModelUsageSummary(c, c.GetInt("role"))
+}
+
+func getModelUsageSummary(c *gin.Context, role int) {
+	start, end, ok := parseQuotaTimeRange(c)
+	if !ok {
+		return
+	}
+	end = min(end, common.GetTimestamp())
+	if role < common.RoleAdminUser {
+		if _, err := limitLogTimeRange(start, end); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
+	summary, err := model.GetModelUsageSummary(c.Request.Context(), start, end, c.Query("username"), c.GetInt("id"), role)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, summary)
+}
+
 func GetAllFlowQuotaDates(c *gin.Context) {
-	startTimestamp, endTimestamp, ok := parseFlowQuotaTimeRange(c)
+	startTimestamp, endTimestamp, ok := parseQuotaTimeRange(c)
 	if !ok {
 		return
 	}
@@ -103,7 +132,7 @@ func GetAllFlowQuotaDates(c *gin.Context) {
 
 func GetUserFlowQuotaDates(c *gin.Context) {
 	userId := c.GetInt("id")
-	startTimestamp, endTimestamp, ok := parseFlowQuotaTimeRange(c)
+	startTimestamp, endTimestamp, ok := parseQuotaTimeRange(c)
 	if !ok {
 		return
 	}

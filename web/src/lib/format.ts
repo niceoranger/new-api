@@ -57,12 +57,14 @@ export function formatBytes(
 
 export function formatCompactNumber(
   value: number | null | undefined,
-  locales?: Intl.LocalesArgument
+  locales?: Intl.LocalesArgument,
+  minimumFractionDigits: 0 | 1 | 2 = 0
 ): string {
   if (value == null || Number.isNaN(value as number)) return '-'
   return Intl.NumberFormat(locales, {
     notation: 'compact',
-    maximumFractionDigits: 1,
+    minimumFractionDigits,
+    maximumFractionDigits: Math.max(1, minimumFractionDigits),
   }).format(value as number)
 }
 
@@ -256,6 +258,11 @@ export function formatLogQuota(quota: number): string {
     digitsSmall: 6,
     abbreviate: false,
   })
+}
+
+/** Keep K/M/B units across interface languages, with exact counts below 1K. */
+export function formatTokenVolume(tokens: number, digits: 1 | 2 = 1): string {
+  return formatCompactNumber(tokens, 'en', tokens >= 1000 ? digits : 0)
 }
 
 /**

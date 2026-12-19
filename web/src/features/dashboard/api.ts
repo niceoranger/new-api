@@ -32,6 +32,33 @@ import type {
 // Quota & Usage Data
 // ----------------------------------------------------------------------------
 
+export interface ModelUsageSummary {
+  count: number
+  input_tokens: number
+  output_tokens: number
+  cache_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  quota: number
+  standard_quota: number | null
+  average_use_time: number | null
+}
+
+export async function getModelUsageSummary(
+  params: { start_timestamp: number; end_timestamp: number; username?: string },
+  isAdmin: boolean,
+  signal?: AbortSignal
+) {
+  const endpoint = isAdmin
+    ? '/api/data/model-summary'
+    : '/api/data/model-summary/self'
+  const res = await api.get<{ success: boolean; data: ModelUsageSummary }>(
+    endpoint,
+    { params, signal }
+  )
+  return res.data
+}
+
 // Get user quota data within a time range
 // Admin users get all users' data by default.
 export async function getUserQuotaDates(
